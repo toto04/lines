@@ -1,0 +1,98 @@
+import { motion } from "motion/react";
+import { DEPENDABOT, plural } from "../../shared/logic";
+import { select, useModel } from "../state";
+import { Face, Go, Mini, planStyle } from "../ui/bits";
+
+export function People() {
+  const m = useModel();
+  const week = new Date(m.now - 7 * 864e5).toISOString();
+  const mine = m.duties(m.w.me).todo;
+  const names = [...new Set(m.pulls.flatMap((p) => [p.author, ...p.requested]))].filter((u) => u !== DEPENDABOT && u !== "ghost");
+  const rows = names
+    .map((u) => {
+      const own = m.pulls.filter((p) => p.author === u);
+      const merged = own.filter((p) => p.merged && p.merged > week);
+      const c = new Map<string, number>();
+      for (const p of merged) c.set(p.plan, (c.get(p.plan) ?? 0) + 1);
+      return {
+        u,
+        merged,
+        open: own.filter((p) => p.state === "open").length,
+        plans: [...c].sort((a, b) => b[1] - a[1]),
+        d: m.duties(u),
+        owe: u === m.w.me ? [] : mine.filter((t) => m.byKey.get(t.key)?.author === u),
+      };
+    })
+    .filter((x) => x.merged.length + x.open + x.d.todo.length)
+    .sort((a, b) => b.merged.length - a.merged.length || b.open - a.open);
+  return (
+    <>
+      <header className="plain-hero">
+        <h1>
+          <span>Who is on what</span>
+        </h1>
+        <p className="soft">The ring shows where each person’s merges went this week. Below it, what they have to do now.</p>
+      </header>
+      <div className="persons">
+        {rows.map((x, i) => {
+          let at = 0;
+          const wheel = x.plans.map(([p, n]) => {
+            const a = at;
+            at += (n / x.merged.length) * 100;
+            return `var(--${m.plans.get(p)?.color ?? "stream"}) ${a + 1}% ${at - 1}%, transparent ${at - 1}% ${at + 1}%`;
+          });
+          return (
+            <motion.article
+              key={x.u}
+              className="person glass card"
+              data-key={`person:${x.u}`}
+              initial={{ opacity: 0, y: 24, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              transition={{ delay: i * 0.05, type: "spring", stiffness: 260, damping: 24 }}
+              onClick={() => select(`person:${x.u}`)}
+            >
+              <header>
+                <span className="wheel" style={{ background: wheel.length ? `conic-gradient(${wheel.join(",")})` : "var(--rule)" }}>
+                  <Face u={x.u} size={58} />
+                </span>
+                <span>
+                  <b>{x.u}</b>
+                  <small>
+                    {x.merged.length} merged, {x.open} open
+                  </small>
+                </span>
+              </header>
+              {x.plans.length > 0 && (
+                <div className="tags">
+                  {x.plans.slice(0, 4).map(([p, n]) => (
+                    <Go key={p} k={`plan:${p}`}>
+                      <i style={planStyle(m.plans.get(p))} />
+                      {m.plans.get(p)?.name} <b>{n}</b>
+                    </Go>
+                  ))}
+                </div>
+              )}
+              {x.owe.length > 0 && (
+                <div className="owe">
+                  <small>Waits on you</small>
+                  {x.owe.map((t) => (
+                    <Mini key={t.key} k={t.key} act={t.act} />
+                  ))}
+                </div>
+              )}
+              <div>
+                {x.d.todo.slice(0, 4).map((t) => (
+                  <Mini key={t.key} k={t.key} act={t.act} />
+                ))}
+                {!x.d.todo.length && !x.owe.length && (
+                  <span className="soft">{x.d.parked.length ? plural(x.d.parked.length, "parked PR") : "Nothing to do on open PRs"}</span>
+                )}
+                {x.d.todo.length > 4 && <span className="soft">and {x.d.todo.length - 4} more</span>}
+              </div>
+            </motion.article>
+          );
+        })}
+      </div>
+    </>
+  );
+}

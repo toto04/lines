@@ -1,0 +1,202 @@
+import { motion } from "motion/react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { refText } from "../../shared/logic";
+import type { Key, RunKind } from "../../shared/types";
+import { type Composer, github, go, select, send, set, toast, useModel, useUI, VIEWS } from "../state";
+import { KIND, useDispatcher } from "../views/Agents";
+import { Chip, cx, Face, Mark, Ring } from "./bits";
+import { sparksFrom } from "./effects";
+import { Icon } from "./icons";
+import { Pattern } from "./Pattern";
+
+function Dialog({ label, className, onClose, children }: { label: string; className?: string; onClose: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    ref.current?.showModal();
+  }, []);
+  return (
+    // biome-ignore lint/a11y/useKeyWithClickEvents: Escape already closes a dialog
+    <dialog
+      ref={ref}
+      aria-label={label}
+      className={className}
+      onClose={onClose}
+      onClick={(e) => e.target === e.currentTarget && e.currentTarget.close()}
+    >
+      {children}
+    </dialog>
+  );
+}
+
+interface Hit {
+  id: string;
+  mark: ReactNode;
+  name: string;
+  side: string;
+  run: () => void;
+}
+export function Finder() {
+  const m = useModel();
+  const sel = useUI((s) => s.sel);
+  const [q, setQ] = useState("");
+  const [at, setAt] = useState(0);
+  const list = useRef<HTMLDivElement>(null);
+  const hits = useMemo<Hit[]>(() => {
+    const words = q.trim().toLowerCase().split(/\s+/);
+    const hit = (s: string) => words.every((w) => s.toLowerCase().includes(w));
+    const thing = (k: Key, side: string, text = m.title(k) ?? k): Hit => {
+      const p = m.pull(k);
+      const n = p && m.need(p);
+      return { id: k, mark: n ? <Chip a={n.act} /> : <Mark k={k} />, name: text, side, run: () => select(k) };
+    };
+    const out: Hit[] = [];
+    if (q.trim()) {
+      for (const p of m.w.plans)
+        if (hit(p.name)) out.push({ id: p.id, mark: <Ring id={p.id} />, name: p.name, side: "plan", run: () => select(`plan:${p.id}`) });
+      for (const u of new Set(m.pulls.map((p) => p.author)))
+        if (hit(u)) out.push({ id: u, mark: <Face u={u} size={26} />, name: u, side: "person", run: () => select(`person:${u}`) });
+      for (const t of m.w.tasks) if (hit(`${t.title} ${t.who}`)) out.push(thing(`task:${t.id}`, "outside GitHub"));
+      out.push(
+        ...m.w.items
+          .filter((i) => hit(`${i.key} ${i.title} ${i.author} ${m.plans.get(i.plan)?.name}`))
+          .sort((a, b) => Number(m.isOpen(b.key)) - Number(m.isOpen(a.key)) || (a.updated < b.updated ? 1 : -1))
+          .slice(0, 18)
+          .map((i) => thing(i.key, refText(i.key))),
+      );
+    }
+    const cmd = (name: string, icon: string, run: () => void): Hit => ({ id: name, mark: <Icon n={icon} />, name, side: "command", run });
+    const cmds = [
+      ...(sel && m.commands(sel).length
+        ? m
+            .commands(sel)
+            .filter((c) => c !== "rabbit-trigger")
+            .map((c) =>
+              cmd(`${c === "work" ? "Hand over" : KIND[c]}: ${m.title(sel)}`, "agent", () =>
+                set({ find: false, compose: { key: sel, kind: c } }),
+              ),
+            )
+        : []),
+      ...(sel && github(sel)
+        ? [cmd(`Open ${refText(sel)} on GitHub`, "out", () => window.open(github(sel) as string, "_blank", "noopener"))]
+        : []),
+      ...VIEWS.map((v) => cmd(`Go to ${v.name}`, v.id, () => go(v.id))),
+      cmd("New task for an agent", "plus", () => set({ find: false, compose: { key: null, kind: "custom" } })),
+      cmd("Read GitHub again now", "time", () => void send("sync").then((ok) => ok && toast("Reading GitHub"))),
+    ];
+    return [...out, ...cmds.filter((c) => hit(c.name))];
+  }, [q, m, sel]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: follows the highlighted line
+  useEffect(() => {
+    list.current?.querySelector(".on")?.scrollIntoView({ block: "nearest" });
+  }, [at]);
+  const pick = (h?: Hit) => {
+    if (!h) return;
+    set({ find: false });
+    h.run();
+  };
+  return (
+    <Dialog label="Find or do anything" className="finder" onClose={() => set({ find: false })}>
+      <label>
+        <Icon n="find" />
+        <input
+          value={q}
+          placeholder="A PR, issue, plan, person or command"
+          autoComplete="off"
+          onChange={(e) => {
+            setQ(e.target.value);
+            setAt(0);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              setAt((at + (e.key === "ArrowDown" ? 1 : -1) + hits.length) % Math.max(1, hits.length));
+            } else if (e.key === "Enter") {
+              e.preventDefault();
+              pick(hits[at]);
+            }
+          }}
+        />
+      </label>
+      <div className="hits" ref={list}>
+        {hits.map((h, i) => (
+          <button
+            key={h.id}
+            type="button"
+            className={cx(i === at && "on")}
+            onPointerMove={() => i !== at && setAt(i)}
+            onClick={() => pick(h)}
+          >
+            {i === at && <motion.i layoutId="hit" transition={{ type: "spring", stiffness: 700, damping: 45 }} />}
+            <span className="m">{h.mark}</span>
+            <span className="n">{h.name}</span>
+            <small>{h.side}</small>
+          </button>
+        ))}
+        {!hits.length && <p className="empty">No match. Try a repo name or a number.</p>}
+      </div>
+    </Dialog>
+  );
+}
+
+const NOTE: Partial<Record<RunKind, string>> = {
+  review: "The review appears on GitHub under your name, like the ones your agents already post.",
+  "rabbit-fix": "The agent pushes to the pull request’s branch and answers under your name.",
+};
+export function Compose({ c }: { c: Composer }) {
+  const m = useModel();
+  const link = useDispatcher();
+  const [text, setText] = useState(() => (c.key ? m.brief(c.kind, c.key) : ""));
+  const [busy, setBusy] = useState(false);
+  const submit = async (el: Element) => {
+    const sparks = sparksFrom(el, "--agent");
+    setBusy(true);
+    const ok = await send("runs", { kind: c.kind, on: c.key, brief: text });
+    setBusy(false);
+    if (!ok) return;
+    sparks();
+    set({ compose: null });
+    toast(link.on ? "On its way to Naydra" : "Saved. It goes out when Naydra connects.");
+  };
+  return (
+    <Dialog label="Tell an agent" className="compose" onClose={() => set({ compose: null })}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit(e.currentTarget.querySelector("[type=submit]") ?? e.currentTarget);
+        }}
+      >
+        <header className="a-agent">
+          <Pattern act="agent" />
+          <Icon n="agent" />
+          <div>
+            <b>{c.key ? KIND[c.kind] : "New task for an agent"}</b>
+            {c.key && <span>{m.title(c.key)}</span>}
+          </div>
+        </header>
+        <label>
+          What it should do
+          <textarea
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            rows={6}
+            required
+            maxLength={8000}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) e.currentTarget.form?.requestSubmit();
+            }}
+          />
+        </label>
+        {NOTE[c.kind] && <p className="soft">{NOTE[c.kind]}</p>}
+        <footer>
+          <button type="button" className="btn" onClick={() => set({ compose: null })}>
+            Cancel
+          </button>
+          <button type="submit" className="btn p a-agent" disabled={busy || !text.trim()}>
+            <Icon n="send" />
+            Send to Naydra
+          </button>
+        </footer>
+      </form>
+    </Dialog>
+  );
+}

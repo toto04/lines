@@ -1,0 +1,323 @@
+/** Every route. Built around plain Request → Response so tests can call it without a port. */
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { existsSync } from "node:fs";
+import { join, normalize } from "node:path";
+import { z } from "zod";
+import type { Run } from "../shared/types";
+import { Denied, type Role } from "./auth";
+import { handleMcp } from "./mcp";
+import { Conflict, NotFound, type Store } from "./store";
+import { rabbitTick } from "./sync";
+
+export interface Job {
+  type: "launch" | "comment" | "say" | "stop";
+  id: string;
+  run: string;
+  title?: string;
+  repo?: string;
+  number?: number;
+  text?: string;
+  thread?: string;
+}
+
+const KEY = /^(?:[\w.-]+#\d+|task:[\w-]+)$/;
+const Body = {
+  run: z.object({
+    kind: z.enum(["review", "rabbit-fix", "rabbit-trigger", "prepare", "work", "custom"]),
+    on: z.string().regex(KEY).nullable(),
+    brief: z.string().max(8000).optional(),
+  }),
+  answer: z.object({ text: z.string().min(1).max(2000) }),
+  task: z.object({ state: z.enum(["todo", "asked", "done"]) }),
+  addTask: z.object({
+    title: z.string().min(2).max(120),
+    who: z.string().min(1).max(40).default("You"),
+    why: z.string().max(160).default(""),
+    detail: z.string().max(3000).default(""),
+    from: z
+      .string()
+      .regex(/^[\w.-]+#\d+$/)
+      .nullable()
+      .default(null),
+    plan: z.string().max(60).optional(),
+  }),
+  mine: z.object({ key: z.string().max(120), text: z.string().max(8000) }),
+  update: z.object({
+    run: z.string(),
+    state: z.enum(["working", "reported", "failed"]).optional(),
+    thread: z.string().max(300).optional(),
+    summary: z.string().max(4000).optional(),
+    error: z.string().max(1000).optional(),
+  }),
+  sent: z.object({ id: z.string() }),
+};
+
+const json = (v: unknown, status = 200) => Response.json(v, { status, headers: { "cache-control": "no-store" } });
+const TYPES: Record<string, string> = {
+  html: "text/html; charset=utf-8",
+  js: "text/javascript",
+  css: "text/css",
+  svg: "image/svg+xml",
+  png: "image/png",
+  woff2: "font/woff2",
+  webmanifest: "application/manifest+json",
+  json: "application/json",
+};
+const SECURITY = {
+  "content-security-policy":
+    "default-src 'self'; img-src 'self' data: https://github.com https://avatars.githubusercontent.com; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "same-origin",
+};
+
+export interface AppOptions {
+  store: Store;
+  auth: (req: Request) => Promise<Role>;
+  /** Ask GitHub now. */
+  poke: () => unknown;
+  dist: string;
+  webhookSecret: string;
+  pollMs?: number;
+}
+
+export function createApp(o: AppOptions) {
+  const { store } = o;
+  const read = async <T>(req: Request, s: z.ZodType<T>): Promise<T> => s.parse(await req.json());
+
+  /** What the dispatcher should do now. Claims comments, because posting one twice would be visible to everybody. */
+  function jobs(): Job[] {
+    rabbitTick(store);
+    const out: Job[] = store.outbox().map((x) => ({ type: x.type, id: x.id, run: x.run, thread: x.thread, text: x.text }));
+    for (const r of store.activeRuns()) {
+      if (r.state !== "queued") continue;
+      const m = r.on ? /^([\w.-]+)#(\d+)$/.exec(r.on) : null;
+      const at = m ? { repo: m[1], number: Number(m[2]) } : {};
+      if (r.kind === "rabbit-trigger") {
+        store.updateRun(r.id, { state: "working" });
+        out.push({ type: "comment", id: r.id, run: r.id, text: r.brief, ...at });
+      } else {
+        const from = r.on?.startsWith("task:") ? store.model().task(r.on)?.from : null;
+        out.push({
+          type: "launch",
+          id: r.id,
+          run: r.id,
+          title: r.title,
+          text: r.brief,
+          ...at,
+          ...(from ? { repo: from.split("#")[0] } : {}),
+        });
+      }
+    }
+    return out;
+  }
+
+  async function poll(signal: AbortSignal) {
+    store.set("dispatcherAt", new Date().toISOString());
+    let list = jobs();
+    if (!list.length) {
+      await new Promise<void>((done) => {
+        const end = () => {
+          off();
+          clearTimeout(t);
+          done();
+        };
+        const off = store.onChange(end);
+        const t = setTimeout(end, o.pollMs ?? 25_000);
+        signal.addEventListener("abort", end, { once: true });
+      });
+      if (signal.aborted) return { jobs: [], watch: [] };
+      list = jobs();
+    }
+    return {
+      jobs: list,
+      watch: store
+        .activeRuns()
+        .filter((r) => r.thread && r.state === "working")
+        .map((r) => ({ run: r.id, thread: r.thread })),
+    };
+  }
+
+  function events(signal: AbortSignal) {
+    const enc = new TextEncoder();
+    let stop = () => {};
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        const say = (s: string) => {
+          try {
+            c.enqueue(enc.encode(s));
+          } catch {
+            stop();
+          }
+        };
+        const tell = () => say(`data: ${store.version}\n\n`);
+        const off = store.onChange(tell);
+        const beat = setInterval(() => say(": beat\n\n"), 20_000);
+        stop = () => {
+          off();
+          clearInterval(beat);
+        };
+        signal.addEventListener("abort", stop, { once: true });
+        tell();
+      },
+      cancel: () => stop(),
+    });
+    return new Response(body, {
+      headers: { "content-type": "text/event-stream", "cache-control": "no-cache, no-transform", "x-accel-buffering": "no" },
+    });
+  }
+
+  function createRun(b: z.infer<typeof Body.run>): Run {
+    const m = store.model();
+    if (b.on && m.title(b.on) === undefined) throw new NotFound(`${b.on} isn't in Lines`);
+    if (b.kind === "rabbit-trigger") {
+      const p = b.on ? m.pull(b.on) : undefined;
+      if (p?.state !== "open") throw new Conflict("Only open pull requests can be reviewed");
+      const r = store.addRun({
+        kind: b.kind,
+        on: b.on,
+        title: p.title,
+        brief: m.brief(b.kind, p.key),
+        state: "scheduled",
+        notBefore: p.rabbit?.lifts ?? null,
+      });
+      rabbitTick(store);
+      return store.getRun(r.id);
+    }
+    const brief = b.brief?.trim() || (b.on ? m.brief(b.kind, b.on) : "");
+    if (!brief) throw new Conflict("The brief is empty");
+    return store.addRun({ kind: b.kind, on: b.on, title: (b.on && m.title(b.on)) || (brief.split("\n")[0] ?? "").slice(0, 90), brief });
+  }
+
+  async function file(path: string): Promise<Response> {
+    const p = normalize(path).replace(/^(\.\.[/\\])+/, "");
+    const full = join(o.dist, p === "/" ? "index.html" : p);
+    const found = full.startsWith(o.dist) && existsSync(full) && !full.endsWith("/");
+    if (!found && /\.\w+$/.test(p)) return new Response("Not found", { status: 404 });
+    const f = Bun.file(found ? full : join(o.dist, "index.html"));
+    if (!(await f.exists())) return new Response("The web app isn't built yet. Run `bun run build`.", { status: 503 });
+    const type = TYPES[(found ? full : "index.html").split(".").pop() ?? ""] ?? "application/octet-stream";
+    return new Response(f, {
+      headers: {
+        ...SECURITY,
+        "content-type": type,
+        "cache-control": p.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache",
+      },
+    });
+  }
+
+  async function webhook(req: Request): Promise<Response> {
+    if (!o.webhookSecret) return new Response("Not found", { status: 404 });
+    const body = await req.text();
+    const want = Buffer.from(`sha256=${createHmac("sha256", o.webhookSecret).update(body).digest("hex")}`);
+    const got = Buffer.from(req.headers.get("x-hub-signature-256") ?? "");
+    if (want.length !== got.length || !timingSafeEqual(want, got)) return new Response("Bad signature", { status: 401 });
+    o.poke();
+    return new Response(null, { status: 202 });
+  }
+
+  async function route(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+    const at = `${req.method} ${url.pathname}`;
+    if (at === "GET /healthz") return json({ ok: true });
+    if (at === "POST /webhooks/github") return webhook(req);
+
+    const role = await o.auth(req);
+    const only = (...r: Role[]) => {
+      if (!r.includes(role)) throw new Denied("This token can't do that", 403);
+    };
+    if (url.pathname === "/mcp") {
+      only("agent");
+      return handleMcp(store, req);
+    }
+    if (at === "GET /api/widget") return json(store.model().widget());
+    if (url.pathname.startsWith("/api/dispatch/")) {
+      only("agent");
+      if (at === "GET /api/dispatch/poll") return json(await poll(req.signal));
+      if (at === "POST /api/dispatch/sent") {
+        store.sent((await read(req, Body.sent)).id);
+        return json({ ok: true });
+      }
+      if (at === "POST /api/dispatch/update") {
+        const { run, ...p } = await read(req, Body.update);
+        const r = store.getRun(run);
+        // The agent's own report wins over what the dispatcher sees from outside.
+        const over = ["reported", "failed", "cancelled"].includes(r.state);
+        return json(store.updateRun(run, over ? { thread: p.thread ?? r.thread } : { ...p, seen: false }));
+      }
+      return json({ error: "Not found" }, 404);
+    }
+
+    only("user");
+    if (req.method === "GET") {
+      if (url.pathname === "/api/world") {
+        store.seen();
+        const tag = `"${store.version}"`;
+        // `now` moves on every call, so the tag follows the data instead of the bytes.
+        if (req.headers.get("if-none-match") === tag) return new Response(null, { status: 304, headers: { etag: tag } });
+        const gz = Bun.gzipSync(Buffer.from(JSON.stringify(store.world())));
+        return new Response(gz, {
+          headers: { "content-type": "application/json", "content-encoding": "gzip", etag: tag, "cache-control": "private, no-cache" },
+        });
+      }
+      if (url.pathname === "/api/events") return events(req.signal);
+      if (url.pathname.startsWith("/api/")) return json({ error: "Not found" }, 404);
+      return file(url.pathname);
+    }
+
+    // A custom header can't be sent from another site without permission, so this stops forged requests.
+    if (req.headers.get("x-lines") !== "1") throw new Denied("Missing header", 403);
+    if (at === "POST /api/seen") {
+      store.seen();
+      return json({ ok: true });
+    }
+    if (at === "POST /api/sync") {
+      o.poke();
+      return json({ ok: true }, 202);
+    }
+    if (at === "POST /api/runs") return json(createRun(await read(req, Body.run)), 201);
+    if (at === "POST /api/tasks") {
+      const b = await read(req, Body.addTask);
+      const plan = b.plan ?? (b.from ? store.model().planOf(b.from) : undefined) ?? "other";
+      return json(
+        store.addTask({
+          ...b,
+          plan,
+          kind: b.who.toLowerCase() === "you" ? "hand" : "decide",
+          gates: [],
+          message: null,
+          origin: "you",
+          run: null,
+        }),
+        201,
+      );
+    }
+    if (at === "PUT /api/mine") {
+      const b = await read(req, Body.mine);
+      store.note(b.key, b.text);
+      return json({ ok: true });
+    }
+    const m = /^\/api\/(runs|tasks|questions)\/([\w-]+)(?:\/(\w+))?$/.exec(url.pathname);
+    if (m && req.method === "POST") {
+      const [, what, id, verb] = m as unknown as [string, string, string, string | undefined];
+      if (what === "runs" && verb === "cancel") return json(store.cancelRun(id));
+      if (what === "runs" && verb === "seen") return json(store.updateRun(id, { seen: true }));
+      if (what === "tasks" && !verb) return json(store.updateTask(id, await read(req, Body.task)));
+      if (what === "questions" && verb === "answer") return json(store.answer(id, (await read(req, Body.answer)).text));
+    }
+    return json({ error: "Not found" }, 404);
+  }
+
+  return async (req: Request): Promise<Response> => {
+    try {
+      return await route(req);
+    } catch (e) {
+      if (e instanceof Denied) return json({ error: e.message }, e.status);
+      if (e instanceof NotFound) return json({ error: e.message }, 404);
+      if (e instanceof Conflict) return json({ error: e.message }, 409);
+      if (e instanceof z.ZodError) return json({ error: z.prettifyError(e) }, 400);
+      if (e instanceof SyntaxError) return json({ error: "The body isn't valid JSON" }, 400);
+      console.error(e);
+      return json({ error: "Something broke in Lines" }, 500);
+    }
+  };
+}

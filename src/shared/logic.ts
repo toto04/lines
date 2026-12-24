@@ -1,0 +1,453 @@
+/** What everything means. No drawing and no I/O: the server, the widgets, the MCP and the page all use this file. */
+import type { Action, Issue, Item, Key, Plan, Pull, Run, RunKind, Task, Widget, World } from "./types";
+
+const HOUR = 36e5;
+export const DEPENDABOT = "dependabot";
+export const uniq = <T>(a: T[]) => [...new Set(a)];
+export const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+export const refText = (k: Key) => k.replace("#", " #");
+
+export function age(t: string | null, now = Date.now()): string {
+  if (!t) return "never";
+  const h = (now - +new Date(t)) / HOUR;
+  if (h < 0.02) return "just now";
+  if (h < 1) return `${Math.round(h * 60)} min ago`;
+  if (h < 24) return `${Math.round(h)}h ago`;
+  if (h < 336) return `${Math.round(h / 24)}d ago`;
+  if (h < 1440) return `${Math.round(h / 168)} weeks ago`;
+  return `${Math.round(h / 730)} months ago`;
+}
+
+export interface Need {
+  act: Action;
+  verb: string;
+  why: string;
+  /** Logins that have to act. */
+  by: string[];
+}
+export interface Duty extends Need {
+  key: Key;
+  /** Open issues that wait on this. */
+  weight: number;
+  /** For things you wait on: who has the ball. */
+  on?: string;
+}
+export type IssueState = "done" | "pr" | "ready" | "blocked";
+export interface Stop {
+  issue: Issue;
+  state: IssueState;
+  depth: number;
+}
+
+const RANK: Action[] = ["merge", "review", "ask", "fix", "decide", "hand"];
+
+/** Indexes a world once and answers every question about it. */
+export class Model {
+  readonly byKey = new Map<Key, Item>();
+  readonly plans = new Map<string, Plan>();
+  readonly tasks = new Map<string, Task>();
+  readonly runs = new Map<string, Run>();
+  readonly now: number;
+  readonly pulls: Pull[] = [];
+  readonly issues: Issue[] = [];
+  private opens = new Map<Key, Key[]>();
+  private solvers = new Map<Key, Pull[]>();
+  private mentions = new Map<Key, Key[]>();
+  private lineCache = new Map<string, Stop[]>();
+  private needCache = new Map<Key, Need | null>();
+
+  constructor(readonly w: World) {
+    this.now = +new Date(w.now);
+    for (const p of w.plans) this.plans.set(p.id, p);
+    for (const t of w.tasks) this.tasks.set(t.id, t);
+    for (const r of w.runs) this.runs.set(r.id, r);
+    const push = <V>(m: Map<Key, V[]>, k: Key, v: V) => {
+      const l = m.get(k);
+      if (l) l.push(v);
+      else m.set(k, [v]);
+    };
+    for (const i of w.items) {
+      this.byKey.set(i.key, i);
+      if (i.type === "issue") {
+        this.issues.push(i);
+        for (const b of i.blockedBy) push(this.opens, b, i.key);
+      } else {
+        this.pulls.push(i);
+        for (const c of i.closes) push(this.solvers, c, i);
+        for (const r of i.refs) push(this.mentions, r, i.key);
+      }
+    }
+  }
+
+  issue = (k: Key) => {
+    const i = this.byKey.get(k);
+    return i?.type === "issue" ? i : undefined;
+  };
+  pull = (k: Key) => {
+    const i = this.byKey.get(k);
+    return i?.type === "pull" ? i : undefined;
+  };
+  task = (k: Key) => (k.startsWith("task:") ? this.tasks.get(k.slice(5)) : undefined);
+  run = (k: Key) => (k.startsWith("run:") ? this.runs.get(k.slice(4)) : undefined);
+  isOpen = (k: Key) => {
+    const i = this.byKey.get(k);
+    return !!i && (i.type === "issue" ? i.open : i.state === "open");
+  };
+  solving = (k: Key) => this.solvers.get(k) ?? [];
+  mentionedBy = (k: Key) => this.mentions.get(k) ?? [];
+  blockers = (i: Issue) => i.blockedBy.filter(this.isOpen);
+  dependents = (k: Key) => (this.opens.get(k) ?? []).filter(this.isOpen);
+
+  title(k: Key): string | undefined {
+    if (k.startsWith("plan:")) return this.plans.get(k.slice(5))?.name;
+    if (k.startsWith("person:")) return k.slice(7);
+    return this.task(k)?.title ?? this.run(k)?.title ?? this.byKey.get(k)?.title;
+  }
+  planOf(k: Key): string | undefined {
+    if (k.startsWith("plan:")) return k.slice(5);
+    const r = this.run(k);
+    if (r) return r.on ? this.planOf(r.on) : undefined;
+    return this.task(k)?.plan ?? this.byKey.get(k)?.plan;
+  }
+
+  state(i: Issue): IssueState {
+    if (!i.open) return "done";
+    if (this.solving(i.key).some((p) => p.state === "open")) return "pr";
+    const waits = this.w.tasks.some((t) => t.state !== "done" && t.gates.includes(i.key));
+    return waits || this.blockers(i).length ? "blocked" : "ready";
+  }
+
+  /** Every open issue that can't finish before this one. */
+  behind(k: Key): number {
+    const seen = new Set<Key>();
+    const t = this.task(k);
+    const q = t ? [...t.gates] : [...(this.pull(k)?.closes ?? [k])];
+    if (t) for (const g of t.gates) if (this.isOpen(g)) seen.add(g);
+    while (q.length)
+      for (const d of this.dependents(q.pop() as Key))
+        if (!seen.has(d)) {
+          seen.add(d);
+          q.push(d);
+        }
+    seen.delete(k);
+    return seen.size;
+  }
+
+  private depth(i: Issue, seen: Key[] = []): number {
+    if (seen.includes(i.key)) return 0;
+    return Math.max(
+      0,
+      ...this.blockers(i).map((b) => {
+        const x = this.issue(b);
+        return x ? 1 + this.depth(x, [...seen, i.key]) : 1;
+      }),
+    );
+  }
+
+  /** A plan's issues in travel order: done, being solved, can start, blocked. */
+  line(plan: string): Stop[] {
+    const hit = this.lineCache.get(plan);
+    if (hit) return hit;
+    const o = { done: 0, pr: 1, ready: 2, blocked: 3 };
+    const l = this.issues
+      .filter((i) => i.tree && i.plan === plan)
+      .map((issue) => ({ issue, state: this.state(issue), depth: this.depth(issue) }))
+      .sort(
+        (a, b) =>
+          o[a.state] - o[b.state] ||
+          (a.state === "done"
+            ? (a.issue.closed ?? "") < (b.issue.closed ?? "")
+              ? -1
+              : 1
+            : a.depth - b.depth || this.behind(b.issue.key) - this.behind(a.issue.key)),
+      );
+    this.lineCache.set(plan, l);
+    return l;
+  }
+
+  /** What an open PR needs, and from whom. */
+  need(p: Pull): Need | null {
+    if (p.state !== "open") return null;
+    const hit = this.needCache.get(p.key);
+    if (hit) return hit;
+    const n = this.computeNeed(p);
+    this.needCache.set(p.key, n);
+    return n;
+  }
+
+  private computeNeed(p: Pull): Need {
+    const A = (act: Action, verb: string, why: string, by: string[] = [p.author]): Need => ({ act, verb, why, by });
+    if (p.author === DEPENDABOT)
+      return p.checks === "FAILURE" ? A("fix", "Failing", "checks are failing", []) : A("review", "Update", "checks pass", []);
+    const last = p.lastCommit ?? p.updated;
+    const lastAge = `last commit ${age(last, this.now)}`;
+    if (p.draft) return A("draft", "Draft", lastAge);
+    if ((this.now - +new Date(last)) / HOUR > 720) return A("stop", "Parked", `${p.conflicts ? "has conflicts, " : ""}${lastAge}`);
+    const cr = p.reviews.find((r) => r.state === "CHANGES_REQUESTED");
+    if (cr)
+      return last > cr.at
+        ? A("review", "Look again", "new commits since the changes were requested", [cr.by])
+        : A("fix", "Make changes", `${cr.by} asked for changes`);
+    const open = p.threads + (p.rabbit?.open ?? 0);
+    if (p.conflicts) return A("fix", "Fix conflicts", open ? `and ${plural(open, "open comment")}` : "it can’t be merged until then");
+    if (p.checks === "FAILURE") return A("fix", "Fix checks", "checks are failing");
+    if (p.decision === "APPROVED")
+      return open
+        ? A("fix", "Answer", `approved, with ${plural(open, "open comment")}`)
+        : A(
+            "merge",
+            "Merge",
+            p.checks === "PENDING" ? "approved, checks are running" : p.checks ? "approved, checks pass" : "approved, no checks",
+          );
+    if (p.threads) return A("fix", "Answer", plural(open, "open comment"));
+    if (p.rabbit?.open) return A("fix", "Answer rabbit", `${plural(p.rabbit.open, "CodeRabbit comment")} open`);
+    if (p.requested.length) return A("review", "Review", `asked ${age(last, this.now)}`, p.requested);
+    return A(
+      "ask",
+      "Ask for review",
+      p.reviews.some((r) => r.state === "DISMISSED") ? "the last review was dismissed" : "no reviewer is set",
+    );
+  }
+
+  duties(u: string): { todo: Duty[]; wait: Duty[]; parked: Duty[] } {
+    const todo: Duty[] = [];
+    const wait: Duty[] = [];
+    const parked: Duty[] = [];
+    for (const p of this.pulls) {
+      const n = this.need(p);
+      if (!n || p.author === DEPENDABOT) continue;
+      const x: Duty = { key: p.key, ...n, weight: this.behind(p.key) };
+      const asked = p.requested.includes(u) || p.reviews.some((r) => r.by === u && r.state === "CHANGES_REQUESTED");
+      if (n.act === "draft" || n.act === "stop") {
+        if (p.author === u) parked.push(x);
+        else if (p.requested.includes(u) && n.act === "draft")
+          wait.push({ ...x, act: "wait", on: p.author, why: "has to finish the draft" });
+      } else if (n.by.includes(u)) todo.push(x);
+      else if (p.author === u) wait.push({ ...x, act: "wait", on: n.by.join(", "), why: "has to review it" });
+      else if (asked)
+        wait.push({
+          ...x,
+          act: "wait",
+          on: p.author,
+          why: n.verb === "Make changes" ? "has to make your changes" : n.act === "merge" ? "can merge it" : `has to act first: ${n.why}`,
+        });
+    }
+    if (u === this.w.me)
+      for (const t of this.w.tasks) {
+        if (t.state === "done") continue;
+        const x: Duty = {
+          key: `task:${t.id}`,
+          act: t.kind,
+          verb: t.kind === "hand" ? "Do by hand" : `Ask ${t.who}`,
+          why: t.why,
+          by: [u],
+          weight: this.behind(`task:${t.id}`),
+        };
+        if (t.state === "todo") todo.push(x);
+        else wait.push({ ...x, act: "wait", on: t.who, why: "has to answer" });
+      }
+    const size = (k: Key) => this.pull(k)?.lines ?? 0;
+    todo.sort((a, b) => b.weight - a.weight || RANK.indexOf(a.act) - RANK.indexOf(b.act) || size(a.key) - size(b.key));
+    return { todo, wait, parked };
+  }
+
+  /** Issues nobody has started and nothing blocks, most useful first. */
+  ready(): { key: Key; weight: number }[] {
+    const busy = new Set(this.w.tasks.filter((t) => t.state !== "done").map((t) => t.from));
+    const handed = new Set(this.w.runs.filter((r) => !["reported", "failed", "cancelled"].includes(r.state)).map((r) => r.on));
+    return this.issues
+      .filter((i) => i.tree && !i.assignees.length && !busy.has(i.key) && !handed.has(i.key) && this.state(i) === "ready")
+      .map((i) => ({ key: i.key, weight: this.behind(i.key) }))
+      .sort((a, b) => b.weight - a.weight);
+  }
+
+  tasksOn = (k: Key) => this.w.tasks.filter((t) => t.from === k || t.gates.includes(k));
+  runsOn = (k: Key) => this.w.runs.filter((r) => r.on === k);
+  notesOn = (k: Key) => this.w.notes.filter((n) => n.on === k);
+  question = (run: string) => this.w.questions.find((q) => q.run === run && !q.answer);
+
+  team(plan: string): string[] {
+    const c = new Map<string, number>();
+    for (const p of this.pulls)
+      if (p.plan === plan && p.author !== DEPENDABOT && p.state !== "closed") c.set(p.author, (c.get(p.author) ?? 0) + 1);
+    return [...c].sort((a, b) => b[1] - a[1]).map(([u]) => u);
+  }
+  waitsOn(plan: string): string[] {
+    return uniq(
+      this.line(plan)
+        .filter((s) => s.state !== "done")
+        .flatMap((s) => this.blockers(s.issue))
+        .map((b) => this.byKey.get(b)?.plan ?? plan)
+        .filter((p) => p !== plan),
+    );
+  }
+
+  /** Everything directly connected, for hover. */
+  near(k: Key): Set<Key> {
+    const s = new Set<Key>([k]);
+    const add = (...a: (Key | null | undefined)[]) => {
+      for (const x of a) if (x) s.add(x);
+    };
+    if (k.startsWith("plan:")) {
+      const f = k.slice(5);
+      for (const i of this.w.items) if (i.plan === f) s.add(i.key);
+      for (const t of this.w.tasks) if (t.plan === f) s.add(`task:${t.id}`);
+      for (const p of this.waitsOn(f)) s.add(`plan:${p}`);
+      return s;
+    }
+    if (k.startsWith("person:")) {
+      const u = k.slice(7);
+      for (const i of this.w.items) if (i.author === u || (i.type === "pull" && i.requested.includes(u))) add(i.key, `plan:${i.plan}`);
+      return s;
+    }
+    const t = this.task(k);
+    if (t) {
+      add(t.from, ...t.gates, `plan:${t.plan}`);
+      return s;
+    }
+    const r = this.run(k);
+    if (r) {
+      if (r.on) for (const x of this.near(r.on)) s.add(x);
+      return s;
+    }
+    const i = this.byKey.get(k);
+    if (!i) return s;
+    add(`plan:${i.plan}`, `person:${i.author}`, ...this.dependents(k), ...this.mentionedBy(k));
+    add(...this.solving(k).map((p) => p.key), ...this.tasksOn(k).map((x) => `task:${x.id}`), ...this.runsOn(k).map((x) => `run:${x.id}`));
+    if (i.type === "issue") add(...i.blockedBy);
+    else {
+      add(...i.closes, ...i.refs);
+      for (const c of i.closes) add(...this.dependents(c));
+    }
+    return s;
+  }
+
+  /** Everything before and after an issue, limited to `keys` (the map). */
+  path(k: Key, keys: Set<Key>): Set<Key> {
+    const on = new Set<Key>([k]);
+    const before = (x: Key) => [
+      ...(this.issue(x)?.blockedBy ?? []),
+      ...this.w.tasks.filter((t) => t.gates.includes(x)).map((t) => `task:${t.id}`),
+    ];
+    const after = (x: Key) => this.task(x)?.gates ?? this.opens.get(x) ?? [];
+    for (const step of [before, after]) {
+      const seen = new Set<Key>([k]);
+      const q = [k];
+      while (q.length)
+        for (const n of step(q.pop() as Key))
+          if (keys.has(n) && !seen.has(n)) {
+            seen.add(n);
+            on.add(n);
+            q.push(n);
+          }
+    }
+    return on;
+  }
+
+  /** What happened since `since`. */
+  since(since: string) {
+    return {
+      merged: this.pulls.filter((p) => p.merged && p.merged > since).sort((a, b) => ((a.merged ?? "") < (b.merged ?? "") ? 1 : -1)),
+      opened: this.w.items.filter((i) => i.created > since && this.isOpen(i.key)),
+      closed: this.issues.filter((i) => !i.open && (i.closed ?? "") > since),
+    };
+  }
+
+  /** The commands that make sense for a key, most useful first. */
+  commands(k: Key): RunKind[] {
+    const p = this.pull(k);
+    if (p) {
+      if (p.state !== "open") return [];
+      const out: RunKind[] = ["review"];
+      if (p.rabbit?.open) out.unshift("rabbit-fix");
+      if (
+        p.rabbit &&
+        (p.rabbit.state === "limited" ||
+          p.rabbit.state === "paused" ||
+          p.rabbit.state === "skipped" ||
+          (p.rabbit.stale && p.rabbit.state !== "running"))
+      )
+        out.push("rabbit-trigger");
+      return [...out, "work"];
+    }
+    if (this.task(k)) return ["prepare"];
+    return this.issue(k)?.open ? ["work"] : [];
+  }
+
+  /** The brief an agent gets. The user can edit it before sending. */
+  brief(kind: RunKind, k: Key): string {
+    const url = this.pull(k) ? keyUrl(k)?.replace("/issues/", "/pull/") : keyUrl(k);
+    const at = url ? `${k} (${url})` : k;
+    const p = this.pull(k);
+    if (kind === "review")
+      return `Review ${at} and post your findings as comments on the pull request, the way you usually do for me. Read the existing comments first, including CodeRabbit's, and don't repeat them. Don't approve, request changes or merge.`;
+    if (kind === "rabbit-fix")
+      return `Handle CodeRabbit's ${plural(p?.rabbit?.open ?? 0, "open comment")} on ${at}. Check each one against the code. Fix the valid ones, push to the pull request's branch and resolve their threads. For the ones that are wrong, answer with one short reason and resolve them. Run the project's checks before pushing. Don't merge.`;
+    if (kind === "rabbit-trigger") return `Comment "${rabbitCommand(p)}" on ${at}.`;
+    const t = this.task(k);
+    if (t)
+      return `Prepare everything needed for "${t.title}"${t.from ? ` (${t.from})` : ""}. Write what ${t.who === "You" ? "I need" : `${t.who} needs`} to know on one page, with the options and what each one means. Don't contact anyone.`;
+    if (p) {
+      const n = this.need(p);
+      return n?.act === "fix"
+        ? `Bring ${at} back to a mergeable state: ${n.verb.toLowerCase()} (${n.why}). Keep its scope as it is. Don't merge it.`
+        : `Look at ${at} and tell me if it's worth finishing, what is missing, and what has changed on main since.`;
+    }
+    const i = this.issue(k);
+    if (!i) return "";
+    return this.state(i) === "blocked"
+      ? `Work out what ${at} still needs before it can start (it waits on ${this.blockers(i).join(", ") || "a decision"}), and write the plan for it.`
+      : `Work on ${at}: ${i.title}. Open a draft pull request that closes it.`;
+  }
+
+  widget(): Widget {
+    const { todo } = this.duties(this.w.me);
+    const counts: Widget["counts"] = {};
+    for (const d of todo) {
+      const a = d.act === "hand" ? "decide" : d.act;
+      counts[a] = (counts[a] ?? 0) + 1;
+    }
+    return {
+      at: this.w.now,
+      total: todo.length,
+      counts,
+      next: todo.slice(0, 8).map((d) => ({
+        key: d.key,
+        action: d.act,
+        verb: d.verb,
+        title: this.title(d.key) ?? d.key,
+        why: d.why,
+        plan: this.planOf(d.key) ?? "",
+        url: `/#now/${encodeURIComponent(d.key)}`,
+      })),
+      plans: this.w.plans
+        .filter((p) => p.road)
+        .map((p) => {
+          const l = this.line(p.id);
+          const n = (s: IssueState) => l.filter((x) => x.state === s).length;
+          return {
+            id: p.id,
+            name: p.name,
+            code: p.code,
+            color: p.color ?? "stream",
+            done: n("done"),
+            total: l.length,
+            blocked: n("blocked"),
+          };
+        })
+        .filter((p) => p.done < p.total),
+      agents: {
+        working: this.w.runs.filter((r) => r.state === "working").length,
+        waiting: this.w.runs.filter((r) => r.state === "question" || (r.state === "reported" && !r.seen)).length,
+      },
+    };
+  }
+}
+
+export function keyUrl(k: Key): string | null {
+  const m = /^([\w.-]+)#(\d+)$/.exec(k);
+  // GitHub redirects /issues/N to /pull/N when N is a pull request.
+  return m ? `https://github.com/PoliNetworkOrg/${m[1]}/issues/${m[2]}` : null;
+}
+
+export const rabbitCommand = (p?: Pull) => (p?.rabbit?.state === "paused" ? "@coderabbitai resume" : "@coderabbitai review");

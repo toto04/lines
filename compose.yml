@@ -1,0 +1,20 @@
+# A starting point for Nayru. Adapt the network and the volume to the conventions in nayru-cd.
+services:
+  lines:
+    image: ghcr.io/toto04/lines:latest
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      # A bind mount works too, if uid 1000 can write to the folder.
+      - lines-data:/data
+    # No published port: cloudflared reaches it on a shared network as http://lines:3000.
+    expose:
+      - "3000"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  lines-data:

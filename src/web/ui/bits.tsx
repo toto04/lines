@@ -1,0 +1,398 @@
+/** Small pieces every view uses. A solid sign is an action, a ring is a plan, a stop is an issue, a capsule is a PR. */
+import { AnimatePresence, motion } from "motion/react";
+import { type CSSProperties, type ReactNode, useEffect, useState } from "react";
+import { type Duty, plural, refText } from "../../shared/logic";
+import type { Action, Key, Plan, Rabbit } from "../../shared/types";
+import { github, select, set, toPlan, useModel, useUI } from "../state";
+import { Icon } from "./icons";
+import { Pattern } from "./Pattern";
+
+export const planStyle = (p?: Plan) => ({ "--c": `var(--${p?.color ?? "stream"})` }) as CSSProperties;
+export const cx = (...a: (string | false | null | undefined)[]) => a.filter(Boolean).join(" ");
+
+export function Ring({ id, size = "" }: { id: string; size?: "" | "m" | "l" }) {
+  const p = useModel().plans.get(id);
+  return p ? (
+    <span className={cx("ring", size)} style={planStyle(p)} title={p.name}>
+      {p.code}
+    </span>
+  ) : null;
+}
+export function Face({ u, size = 28 }: { u: string; size?: number }) {
+  const [bad, setBad] = useState(false);
+  return bad || u === "ghost" ? (
+    <span className="face" style={{ width: size, height: size }} title={u}>
+      {u.slice(0, 2)}
+    </span>
+  ) : (
+    <img
+      className="face"
+      src={`https://github.com/${encodeURIComponent(u)}.png?size=${size * 2}`}
+      width={size}
+      height={size}
+      alt={u}
+      title={u}
+      loading="lazy"
+      onError={() => setBad(true)}
+    />
+  );
+}
+export const Chip = ({ a, children }: { a: Action; children?: ReactNode }) => (
+  <span className={`chip a-${a}`}>{children ?? <Icon n={a} />}</span>
+);
+
+export function Sign({ act, verb, big }: { act: Action; verb?: string; big?: boolean }) {
+  return (
+    <div className={cx("sign", `a-${act}`, big && "big")}>
+      <Pattern act={act} />
+      <Icon n={act} />
+      {verb && <span>{verb}</span>}
+    </div>
+  );
+}
+
+/** Anything that leads to something else. */
+export function Go({ k, className, children, title }: { k: Key; className?: string; children: ReactNode; title?: string }) {
+  return (
+    <button
+      type="button"
+      className={cx("go", className)}
+      data-key={k}
+      title={title}
+      onClick={(e) => {
+        e.stopPropagation();
+        select(k, { from: e.currentTarget });
+      }}
+    >
+      {children}
+    </button>
+  );
+}
+export function GitHubLink({ k, children }: { k: Key; children?: ReactNode }) {
+  const u = github(k);
+  if (!u) return null;
+  return (
+    <a
+      className={children ? "btn" : "square"}
+      href={u}
+      target="_blank"
+      rel="noopener"
+      aria-label={children ? undefined : `Open ${refText(k)} on GitHub`}
+      title="Open on GitHub"
+      onClick={(e) => e.stopPropagation()}
+    >
+      <Icon n="out" />
+      {children}
+    </a>
+  );
+}
+
+/** PR → issue → plan. Every part leads somewhere. */
+export function Chain({ k, weight = 0 }: { k: Key; weight?: number }) {
+  const m = useModel();
+  const t = m.task(k);
+  const p = m.pull(k);
+  const plan = m.plans.get(m.planOf(k) ?? "");
+  return (
+    <div className="chain" style={planStyle(plan)}>
+      {t ? (
+        t.from && (
+          <span>
+            <Go k={t.from}>{refText(t.from)}</Go>
+          </span>
+        )
+      ) : (
+        <span>{refText(k)}</span>
+      )}
+      {p?.closes.slice(0, 2).map((c) => (
+        <span key={c}>
+          closes&nbsp;<Go k={c}>{refText(c)}</Go>
+        </span>
+      ))}
+      {plan && (
+        <span>
+          <Go k={`plan:${plan.id}`} className="tag">
+            <Ring id={plan.id} />
+            {plan.name}
+          </Go>
+        </span>
+      )}
+      {weight > 0 && <span className="opens">{weight === 1 ? "1 issue waits" : `${weight} issues wait`} on it</span>}
+    </div>
+  );
+}
+
+/** One plan as a line of stops. `max` shortens the done part into one bar. */
+export function Strip({ id, max }: { id: string; max?: number }) {
+  const m = useModel();
+  const l = m.line(id);
+  const done = l.filter((s) => s.state === "done").length;
+  const rest = l.filter((s) => s.state !== "done");
+  return (
+    <span className={cx("strip", !!max && "short")} style={planStyle(m.plans.get(id))}>
+      {max
+        ? done > 0 && <span className="st fill" style={{ "--n": Math.max(1, Math.round((done / l.length) * max)) } as CSSProperties} />
+        : null}
+      {(max ? rest.slice(0, max) : l).map((s) => (
+        <span key={s.issue.key} className={`st ${s.state}`} title={`${refText(s.issue.key)} ${s.issue.title}`}>
+          <i />
+        </span>
+      ))}
+    </span>
+  );
+}
+
+export function Mark({ k }: { k: Key }) {
+  const m = useModel();
+  if (k.startsWith("plan:")) return <Ring id={k.slice(5)} />;
+  if (k.startsWith("person:")) return <Face u={k.slice(7)} />;
+  if (k.startsWith("run:")) return <Chip a="agent" />;
+  return (
+    <svg className="mark" viewBox="0 0 28 28" aria-hidden="true">
+      <Glyph k={k} m={m} />
+    </svg>
+  );
+}
+export function Glyph({ k, m }: { k: Key; m: ReturnType<typeof useModel> }) {
+  if (k.startsWith("task:")) return <path d="M14 4l10 10-10 10L4 14z" fill="url(#g-decide)" />;
+  const i = m.byKey.get(k);
+  if (!i) return null;
+  const c = `var(--${m.plans.get(i.plan)?.color ?? "stream"})`;
+  if (i.type === "pull")
+    return (
+      <rect
+        x="3"
+        y="8"
+        width="22"
+        height="12"
+        rx="6"
+        fill={i.state === "open" ? "var(--panel)" : c}
+        stroke={i.state === "closed" ? "var(--stream)" : c}
+        strokeWidth="3.5"
+      />
+    );
+  const s = m.state(i);
+  return (
+    <circle
+      cx="14"
+      cy="14"
+      r={s === "blocked" ? 6 : 8}
+      fill={s === "done" ? c : s === "pr" ? "var(--ink)" : "var(--panel)"}
+      stroke={s === "blocked" ? "var(--stream)" : c}
+      strokeWidth={s === "blocked" ? 3 : 4}
+    />
+  );
+}
+
+/* CodeRabbit */
+export function useNow(every = 1000) {
+  const [n, setN] = useState(Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setN(Date.now()), every);
+    return () => clearInterval(t);
+  }, [every]);
+  return n;
+}
+export const countdown = (to: string, now: number) => {
+  const s = Math.max(0, Math.round((+new Date(to) - now) / 1000));
+  return s >= 3600
+    ? `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`
+    : s >= 60
+      ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`
+      : `${s}s`;
+};
+export function rabbitText(r: Rabbit, now = Date.now()): { short: string; long: string; tone: string } {
+  const open = r.open ? ` ${plural(r.open, "comment")} still open.` : "";
+  switch (r.state) {
+    case "clean":
+      return { short: "", long: r.total ? `All ${plural(r.total, "comment")} resolved.` : "Reviewed, no comments.", tone: "clean" };
+    case "found":
+      return {
+        short: String(r.open),
+        long: `${plural(r.open, "comment")} open${r.total > r.open ? `, ${r.total - r.open} resolved` : ""}.${r.stale ? " It hasn’t looked at the latest commits." : ""}`,
+        tone: "found",
+      };
+    case "running":
+      return { short: "", long: `Reviewing now.${open}`, tone: "running" };
+    case "limited":
+      return r.lifts && +new Date(r.lifts) > now
+        ? { short: countdown(r.lifts, now), long: `Out of reviews for now.${open}`, tone: "limited" }
+        : { short: "ready", long: `The rate limit is over, but it hasn’t reviewed yet.${open}`, tone: "asleep" };
+    case "paused":
+      return { short: r.open ? String(r.open) : "", long: `Paused after many commits.${open}`, tone: r.open ? "found" : "asleep" };
+    case "skipped":
+      return { short: r.open ? String(r.open) : "", long: `Waits to be asked for a review.${open}`, tone: r.open ? "found" : "asleep" };
+    default:
+      return { short: "", long: r.stale ? "Hasn’t looked at the latest commits." : "Hasn’t looked at this yet.", tone: "asleep" };
+  }
+}
+/** A pill with ears. Up and wiggling: working. Folded: asleep. */
+export function RabbitBadge({ r, large }: { r: Rabbit; large?: boolean }) {
+  const now = useNow(r.state === "limited" ? 1000 : 60_000);
+  const t = rabbitText(r, now);
+  return (
+    <span className={cx("rabbit", t.tone, large && "large")} title={`CodeRabbit: ${t.long}`}>
+      <svg viewBox="0 0 30 34" aria-hidden="true">
+        <g className="ear l">
+          <path d="M10 17C5 12 4 3 8 2s6 8 5.500 14z" />
+          <path className="in" d="M10.200 13C7.800 10 7.300 6 8.500 5.400s2.700 3.600 2.700 7z" />
+        </g>
+        <g className="ear r">
+          <path d="M20 17c5-5 6-14 2-15s-6 8-5.500 14z" />
+          <path className="in" d="M19.800 13c2.400-3 2.900-7 1.700-7.600s-2.700 3.600-2.700 7z" />
+        </g>
+        <ellipse className="head" cx="15" cy="23" rx="10.500" ry="9.500" />
+        {t.tone === "clean" ? (
+          <path className="face-line" d="M10.500 23l3.200 3.200 6-6.400" />
+        ) : t.tone === "asleep" ? (
+          <path className="face-line" d="M9.500 22.500h3.400M17 22.500h3.400" />
+        ) : (
+          <>
+            <circle className="eye" cx="11.300" cy="22" r="1.500" />
+            <circle className="eye" cx="18.700" cy="22" r="1.500" />
+          </>
+        )}
+      </svg>
+      {t.short && <b>{t.short}</b>}
+      <span className="sr">CodeRabbit: {t.long}</span>
+    </span>
+  );
+}
+
+/** Departure-board digits. */
+export function Flaps({ n, pad = 1 }: { n: number; pad?: number }) {
+  const ds = String(n).padStart(pad, "0").split("");
+  return (
+    <span className="flaps">
+      <span className="sr">{n}</span>
+      {ds.map((d, i) => (
+        <span className="flap" key={ds.length - i} aria-hidden="true">
+          <AnimatePresence initial mode="popLayout">
+            <motion.span
+              key={d}
+              initial={{ rotateX: 88, y: "-32%" }}
+              animate={{ rotateX: 0, y: 0 }}
+              exit={{ rotateX: -88, y: "32%" }}
+              transition={{ type: "spring", stiffness: 260, damping: 22, delay: i * 0.07 }}
+            >
+              {d}
+            </motion.span>
+          </AnimatePresence>
+        </span>
+      ))}
+    </span>
+  );
+}
+
+export function Row({ d, min, index = 0 }: { d: Duty; min?: boolean; index?: number }) {
+  const m = useModel();
+  const on = useUI((s) => s.sel === d.key);
+  const p = m.pull(d.key);
+  const run = m.runsOn(d.key).find((r) => ["working", "queued", "question", "scheduled"].includes(r.state));
+  return (
+    <motion.article
+      layout="position"
+      className={cx("row", `a-${d.act}`, min && "min", on && "sel")}
+      data-key={d.key}
+      tabIndex={0}
+      initial={{ opacity: 0, y: 16 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, x: 90, transition: { duration: 0.24 } }}
+      transition={{ duration: 0.36, delay: Math.min(index, 12) * 0.032, ease: [0.2, 0.8, 0.2, 1] }}
+      onClick={(e) => select(d.key, { from: e.currentTarget })}
+      onKeyDown={(e) => {
+        if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
+          e.preventDefault();
+          select(d.key, { from: e.currentTarget });
+        }
+      }}
+    >
+      <Sign act={d.act} verb={min ? undefined : d.verb} />
+      <div className="bd">
+        <div className="t">{m.title(d.key)}</div>
+        <div className="why">
+          {min && d.on && <b>{d.on} </b>}
+          {d.why}
+          {!min && p?.lines ? `, ${p.lines.toLocaleString("en")} lines` : ""}
+        </div>
+        {!min && <Chain k={d.key} weight={d.weight} />}
+      </div>
+      <div className="e">
+        {run && (
+          <span className="busy" title="An agent is on it">
+            <Icon n="agent" />
+          </span>
+        )}
+        {p?.rabbit && <RabbitBadge r={p.rabbit} />}
+        {p && (
+          <Go k={`person:${p.author}`} title={p.author}>
+            <Face u={p.author} />
+          </Go>
+        )}
+        <GitHubLink k={d.key} />
+      </div>
+    </motion.article>
+  );
+}
+/** One line: a mark, a name, a way there. */
+export const Mini = ({ k, act, children }: { k: Key; act?: Action; children?: ReactNode }) => {
+  const m = useModel();
+  return (
+    <Go k={k} className="mini">
+      {act ? <Chip a={act} /> : <Mark k={k} />}
+      <span>{children ?? m.title(k)}</span>
+    </Go>
+  );
+};
+export function HandOff({ k, label = "Hand to an agent", quiet }: { k: Key; label?: string; quiet?: boolean }) {
+  return (
+    <button
+      type="button"
+      className={cx("btn", !quiet && "p a-agent")}
+      onClick={(e) => {
+        e.stopPropagation();
+        set({ compose: { key: k, kind: k.startsWith("task:") ? "prepare" : "work" } });
+      }}
+    >
+      <Icon n="agent" />
+      {label}
+    </button>
+  );
+}
+export const Section = ({ title, side, children }: { title: string; side?: ReactNode; children: ReactNode }) => (
+  <section className="sec">
+    <header>
+      <h2>{title}</h2>
+      {side}
+    </header>
+    {children}
+  </section>
+);
+export function Seg<T extends string | number>({
+  value,
+  options,
+  onChange,
+  label,
+}: {
+  value: T;
+  options: [T, string][];
+  onChange: (v: T) => void;
+  label: string;
+}) {
+  return (
+    <span className="seg" role="group" aria-label={label}>
+      {options.map(([v, l]) => (
+        <button key={v} type="button" aria-pressed={v === value} onClick={() => onChange(v)}>
+          {v === value && <motion.i layoutId={`seg-${label}`} transition={{ type: "spring", stiffness: 500, damping: 38 }} />}
+          <span>{l}</span>
+        </button>
+      ))}
+    </span>
+  );
+}
+export const PlanButton = ({ id, children }: { id: string; children: ReactNode }) => (
+  <button type="button" className="btn" onClick={() => toPlan(id)}>
+    <Icon n="plans" />
+    {children}
+  </button>
+);

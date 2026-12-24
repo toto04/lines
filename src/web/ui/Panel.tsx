@@ -1,0 +1,691 @@
+/** Everything about one thing, and the way to everything next to it. */
+import { AnimatePresence, motion } from "motion/react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { age, type Model, plural, refText, uniq } from "../../shared/logic";
+import type { Action, Issue, Key, Pull, RunKind, Task } from "../../shared/types";
+import { back, close, send, set, toast, useModel, useUI } from "../state";
+import { KIND, RunCard } from "../views/Agents";
+import {
+  countdown,
+  cx,
+  Face,
+  GitHubLink,
+  Go,
+  HandOff,
+  Mark,
+  Mini,
+  PlanButton,
+  planStyle,
+  RabbitBadge,
+  Ring,
+  rabbitText,
+  Strip,
+  useNow,
+} from "./bits";
+import { sparksFrom } from "./effects";
+import { Icon } from "./icons";
+import { Pattern } from "./Pattern";
+
+const Banner = ({ act, title, children }: { act: Action; title: string; children: ReactNode }) => (
+  <div className={`banner a-${act}`}>
+    <Pattern act={act} />
+    <Icon n={act} />
+    <div>
+      <b>{title}</b>
+      <span>{children}</span>
+    </div>
+  </div>
+);
+const Block = ({ title, side, children }: { title: string; side?: ReactNode; children: ReactNode }) => (
+  <section>
+    <h3>
+      {title}
+      {side && <span className="soft">{side}</span>}
+    </h3>
+    {children}
+  </section>
+);
+
+interface Step {
+  k: Key;
+  rel: string;
+  me?: boolean;
+  dash?: boolean;
+}
+function Route({ steps }: { steps: Step[] }) {
+  const m = useModel();
+  return (
+    <div className="route">
+      {steps.map((s, i) => {
+        const body = (
+          <>
+            <span className="mk">
+              <Mark k={s.k} />
+            </span>
+            <span className="x">
+              <small>{s.rel}</small>
+              <b>{m.title(s.k)}</b>
+            </span>
+          </>
+        );
+        return (
+          <motion.div
+            key={s.k + s.rel}
+            className={cx("step", s.me && "me", s.dash && "dash")}
+            style={planStyle(m.plans.get(m.planOf(s.k) ?? ""))}
+            initial={{ opacity: 0, x: 18 }}
+            animate={{ opacity: 1, x: 0 }}
+            transition={{ delay: 0.05 + i * 0.045, duration: 0.3 }}
+          >
+            {s.me ? <div className="go">{body}</div> : <Go k={s.k}>{body}</Go>}
+          </motion.div>
+        );
+      })}
+    </div>
+  );
+}
+
+function MyNote({ k }: { k: Key }) {
+  const saved = useModel().w.mine[k] ?? "";
+  const [v, setV] = useState(saved);
+  const last = useRef(saved);
+  const now = useRef(v);
+  now.current = v;
+  useEffect(() => {
+    if (v === last.current) return;
+    const t = setTimeout(() => {
+      last.current = v;
+      void send("mine", { key: k, text: v }, "PUT");
+    }, 700);
+    return () => clearTimeout(t);
+  }, [v, k]);
+  // Closing the panel must not lose the last words.
+  useEffect(
+    () => () => {
+      if (now.current !== last.current) void send("mine", { key: k, text: now.current }, "PUT");
+    },
+    [k],
+  );
+  return (
+    <Block title="Your note">
+      <textarea
+        value={v}
+        onChange={(e) => setV(e.target.value)}
+        placeholder="Agents that work on this can read it"
+        aria-label="Your note"
+      />
+    </Block>
+  );
+}
+
+const DO: Record<RunKind, [string, string]> = {
+  "rabbit-fix": ["fix", "Fix its comments and push"],
+  review: ["review", "Review it and post"],
+  "rabbit-trigger": ["clock", "Ask CodeRabbit again"],
+  work: ["agent", "Something else"],
+  prepare: ["agent", "Have an agent prepare it"],
+  custom: ["agent", "New task"],
+};
+/** The orders you can give about a pull request. */
+function Deck({ p }: { p: Pull }) {
+  const m = useModel();
+  const now = useNow();
+  const active = m
+    .runsOn(p.key)
+    .filter((r) => ["scheduled", "queued", "working", "question"].includes(r.state))
+    .map((r) => r.kind);
+  return (
+    <Block title="Tell an agent">
+      <div className="deck">
+        {m.commands(p.key).map((kind) => {
+          const [icon, label] = DO[kind];
+          const lifts = kind === "rabbit-trigger" && p.rabbit?.lifts && +new Date(p.rabbit.lifts) > now ? p.rabbit.lifts : null;
+          const on = kind !== "work" && active.includes(kind);
+          return (
+            <button
+              key={kind}
+              type="button"
+              disabled={on}
+              onClick={async (e) => {
+                // Nothing to write for this one: it is a single fixed comment.
+                if (kind !== "rabbit-trigger") return set({ compose: { key: p.key, kind } });
+                const sparks = sparksFrom(e.currentTarget, "--ask");
+                if (await send("runs", { kind, on: p.key })) {
+                  sparks();
+                  toast(lifts ? "It goes out when the limit lifts" : "On its way to CodeRabbit");
+                }
+              }}
+            >
+              <Icon n={icon} />
+              <span>
+                {label}
+                {on && <small>Already sent</small>}
+                {lifts && !on && <small>in {countdown(lifts, now)}, when the limit lifts</small>}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </Block>
+  );
+}
+function RabbitCard({ p }: { p: Pull }) {
+  const now = useNow(p.rabbit?.state === "limited" ? 1000 : 60_000);
+  const [all, setAll] = useState(false);
+  const r = p.rabbit;
+  if (!r) return null;
+  const t = rabbitText(r, now);
+  return (
+    <section className={cx("rabbit-card", t.tone)}>
+      <header>
+        <RabbitBadge r={r} large />
+        <div>
+          <h3>CodeRabbit</h3>
+          <p>{t.long}</p>
+        </div>
+      </header>
+      {r.total > 0 && (
+        <div className="meter" title={`${r.total - r.open} of ${r.total} resolved`}>
+          <i style={{ width: `${((r.total - r.open) / r.total) * 100}%` }} />
+        </div>
+      )}
+      {r.findings.slice(0, all ? 40 : 3).map((f) => (
+        <a key={f.url} className="finding" href={f.url} target="_blank" rel="noopener">
+          <i className={f.severity ?? ""} title={f.severity ?? undefined} />
+          <span>
+            {f.title}
+            <small>
+              {f.path.split("/").slice(-2).join("/")}
+              {f.line ? `:${f.line}` : ""}
+            </small>
+          </span>
+        </a>
+      ))}
+      {r.findings.length > 3 && (
+        <button type="button" className="quiet" onClick={() => setAll(!all)}>
+          {all ? "Show fewer" : `Show all ${r.findings.length}`}
+        </button>
+      )}
+    </section>
+  );
+}
+
+const Kind = ({ children }: { children: ReactNode }) => <div className="kind">{children}</div>;
+const Runs = ({ m, k }: { m: Model; k: Key }) => {
+  const l = m
+    .runsOn(k)
+    .filter((r) => r.state !== "cancelled")
+    .slice(0, 5);
+  return l.length ? (
+    <Block title="Agents on this">
+      {l.map((r) => (
+        <Mini key={r.id} k={`run:${r.id}`} act={r.state === "failed" ? "fix" : "agent"}>
+          {KIND[r.kind]},{" "}
+          {
+            (
+              {
+                question: "needs an answer",
+                reported: "reported back",
+                failed: "couldn’t do it",
+                scheduled: "scheduled",
+                queued: "waiting for Naydra",
+                working: "working",
+                cancelled: "",
+              } as const
+            )[r.state]
+          }
+        </Mini>
+      ))}
+    </Block>
+  ) : null;
+};
+const Notes = ({ m, k }: { m: Model; k: Key }) => {
+  const l = k.startsWith("run:") ? m.w.notes.filter((n) => n.run === k.slice(4)) : m.notesOn(k);
+  return l.length ? (
+    <Block title="Notes from agents">
+      {l.slice(0, 8).map((n) => (
+        <p key={n.id} className={`said ${n.kind}`}>
+          {n.text}
+          <small>{age(n.created, m.now)}</small>
+        </p>
+      ))}
+    </Block>
+  ) : null;
+};
+
+function PlanBody({ id }: { id: string }) {
+  const m = useModel();
+  const p = m.plans.get(id);
+  const open = m.pulls.filter((x) => x.plan === id && x.state === "open");
+  const tasks = m.w.tasks.filter((t) => t.plan === id && t.state !== "done");
+  const now = m.line(id).filter((s) => s.state === "ready" || s.state === "pr");
+  return (
+    <>
+      <div className="crest" style={planStyle(p)}>
+        <Ring id={id} size="l" />
+        <h2>{p?.name}</h2>
+      </div>
+      {p?.road && <Strip id={id} max={14} />}
+      <div className="btns">
+        <PlanButton id={id}>{p?.road ? "Open the map" : "Open"}</PlanButton>
+        <button type="button" className="btn" onClick={() => set({ view: "time", by: "plan", sheet: false })}>
+          <Icon n="time" />
+          Timeline
+        </button>
+        {p?.root && <GitHubLink k={p.root}>Plan issue</GitHubLink>}
+      </div>
+      {tasks.length > 0 && (
+        <Block title="Outside GitHub">
+          {tasks.map((t) => (
+            <Mini key={t.id} k={`task:${t.id}`} act={t.kind} />
+          ))}
+        </Block>
+      )}
+      {open.length > 0 && (
+        <Block title="Open pull requests">
+          {open.map((x) => (
+            <Mini key={x.key} k={x.key} act={m.need(x)?.act} />
+          ))}
+        </Block>
+      )}
+      {now.length > 0 && (
+        <Block title="Can move now">
+          <Route
+            steps={now
+              .slice(0, 9)
+              .map((s) => ({ k: s.issue.key, rel: m.behind(s.issue.key) ? `${m.behind(s.issue.key)} wait on it` : refText(s.issue.key) }))}
+          />
+        </Block>
+      )}
+      {m.team(id).length > 0 && (
+        <Block title="Who works on it">
+          <div className="btns">
+            {m
+              .team(id)
+              .slice(0, 8)
+              .map((u) => (
+                <Go key={u} k={`person:${u}`} className="btn">
+                  <Face u={u} size={20} />
+                  {u}
+                </Go>
+              ))}
+          </div>
+        </Block>
+      )}
+    </>
+  );
+}
+function PersonBody({ u }: { u: string }) {
+  const m = useModel();
+  const d = m.duties(u);
+  const plans = uniq(m.pulls.filter((p) => p.author === u).map((p) => p.plan)).slice(0, 8);
+  const list = (title: string, l: typeof d.todo) =>
+    l.length > 0 && (
+      <Block title={title}>
+        {l.map((x) => (
+          <Mini key={x.key} k={x.key} act={x.act} />
+        ))}
+      </Block>
+    );
+  return (
+    <>
+      <div className="crest">
+        <Face u={u} size={58} />
+        <h2>{u}</h2>
+      </div>
+      {list("Has to do", d.todo)}
+      {list("Is waiting on", d.wait)}
+      {list("Can wait", d.parked)}
+      {plans.length > 0 && (
+        <Block title="Works on">
+          <div className="btns">
+            {plans.map((p) => (
+              <Go key={p} k={`plan:${p}`} className="btn">
+                <Ring id={p} />
+                {m.plans.get(p)?.name}
+              </Go>
+            ))}
+          </div>
+        </Block>
+      )}
+    </>
+  );
+}
+function TaskBody({ t }: { t: Task }) {
+  const m = useModel();
+  const k = `task:${t.id}`;
+  const you = t.who.toLowerCase() === "you";
+  const move = async (state: Task["state"], el: Element) => {
+    const sparks = sparksFrom(el, "--decide");
+    if (!(await send(`tasks/${t.id}`, { state }))) return;
+    if (state === "done") sparks();
+    toast(
+      state === "asked"
+        ? "Moved to “You’re waiting on”"
+        : state === "done"
+          ? "Done. Update the issue too, so the others know."
+          : "Back on your list",
+    );
+  };
+  const steps: Step[] = [
+    ...(t.from ? [{ k: t.from, rel: "comes from" }] : []),
+    { k, rel: "this", me: true },
+    ...t.gates
+      .filter((g) => m.byKey.has(g))
+      .map((g) => ({ k: g, rel: m.pull(g) ? "then this pull request can move" : "then this can go ahead", dash: true })),
+    ...(m.plans.has(t.plan) ? [{ k: `plan:${t.plan}`, rel: "part of" }] : []),
+  ];
+  return (
+    <>
+      <Kind>Outside GitHub{t.origin === "agent" && ", added by an agent"}</Kind>
+      <h2>{t.title}</h2>
+      <Banner
+        act={t.state === "todo" ? t.kind : t.state === "asked" ? "wait" : "done"}
+        title={t.state === "todo" ? (you ? "Do by hand" : `Ask ${t.who}`) : t.state === "asked" ? `Waiting on ${t.who}` : "Done"}
+      >
+        {t.why}
+      </Banner>
+      {t.detail && <p className="pre">{t.detail}</p>}
+      <div className="btns">
+        {!you && t.state === "todo" && (
+          <>
+            <HandOff k={k} label="Have an agent prepare it" />
+            <button type="button" className="btn" onClick={(e) => void move("asked", e.currentTarget)}>
+              <Icon n="wait" />I asked
+            </button>
+          </>
+        )}
+        {t.state !== "done" && (
+          <button type="button" className="btn" onClick={(e) => void move("done", e.currentTarget)}>
+            <Icon n="done" />
+            Done
+          </button>
+        )}
+        {t.state !== "todo" && (
+          <button type="button" className="btn" onClick={(e) => void move("todo", e.currentTarget)}>
+            Back to to-do
+          </button>
+        )}
+      </div>
+      {t.message && (
+        <Block
+          title="Message, ready to send"
+          side={
+            <button
+              type="button"
+              className="quiet"
+              onClick={() =>
+                void navigator.clipboard.writeText(t.message ?? "").then(
+                  () => toast("Message copied"),
+                  () => toast("Copying is blocked here. Select the text instead."),
+                )
+              }
+            >
+              <Icon n="copy" />
+              Copy
+            </button>
+          }
+        >
+          <p className="note pre">{t.message}</p>
+        </Block>
+      )}
+      <Block title="What hangs on it">
+        <Route steps={steps} />
+      </Block>
+      <Runs m={m} k={k} />
+      <MyNote key={k} k={k} />
+    </>
+  );
+}
+function PullBody({ p }: { p: Pull }) {
+  const m = useModel();
+  const n = m.need(p);
+  const others = n?.by.filter((u) => u !== m.w.me) ?? [];
+  const opens = uniq(p.closes.flatMap(m.dependents));
+  const road = m.plans.get(p.plan)?.road;
+  const steps: Step[] = [
+    ...m
+      .tasksOn(p.key)
+      .filter((t) => t.gates.includes(p.key) && t.state !== "done")
+      .map((t) => ({ k: `task:${t.id}`, rel: `needs an answer from ${t.who}`, dash: true })),
+    { k: p.key, rel: `this pull request, ${refText(p.key)}`, me: true },
+    ...p.closes.map((c) => ({ k: c, rel: "closes" })),
+    ...opens.slice(0, 6).map((d) => ({ k: d, rel: "then opens the way to", dash: true })),
+    { k: `plan:${p.plan}`, rel: road && p.via !== "closes" ? "probably part of" : "part of" },
+  ];
+  const reviewers = uniq([...p.requested, ...p.reviews.map((r) => r.by)]);
+  return (
+    <>
+      <Kind>
+        <span className="glyph">
+          <Mark k={p.key} />
+        </span>
+        Pull request {refText(p.key)}
+      </Kind>
+      <h2>{p.title}</h2>
+      {n ? (
+        <Banner act={n.act} title={n.verb}>
+          {others.length && !n.by.includes(m.w.me) ? `${others.join(", ")}: ` : ""}
+          {n.why}
+        </Banner>
+      ) : (
+        <Banner act={p.merged ? "done" : "stop"} title={p.merged ? "Merged" : "Closed without merging"}>
+          {age(p.merged ?? p.closed, m.now)}
+        </Banner>
+      )}
+      {p.excerpt && <p>{p.excerpt}</p>}
+      {p.warning && (
+        <div className="caution">
+          <b>The description warns</b>
+          {p.warning}
+        </div>
+      )}
+      <RabbitCard p={p} />
+      {n && <Deck p={p} />}
+      <Block title="How it connects" side={m.behind(p.key) > 1 && `${m.behind(p.key)} wait on it`}>
+        <Route steps={steps} />
+      </Block>
+      <Runs m={m} k={p.key} />
+      <Notes m={m} k={p.key} />
+      <Related m={m} k={p.key} not={p.closes} />
+      <dl>
+        <dt>By</dt>
+        <dd>
+          <Go k={`person:${p.author}`}>
+            <Face u={p.author} size={20} />
+            {p.author}
+          </Go>
+        </dd>
+        {n && (
+          <>
+            <dt>Reviewers</dt>
+            <dd>
+              {reviewers.length
+                ? reviewers.map((u) => (
+                    <Go key={u} k={`person:${u}`}>
+                      <Face u={u} size={20} />
+                      {u}
+                    </Go>
+                  ))
+                : "Nobody asked"}
+            </dd>
+            <dt>Checks</dt>
+            <dd>{p.checks === "SUCCESS" ? "Passing" : p.checks === "FAILURE" ? "Failing" : p.checks === "PENDING" ? "Running" : "None"}</dd>
+          </>
+        )}
+        <dt>Size</dt>
+        <dd>{p.lines.toLocaleString("en")} lines</dd>
+        <dt>Updated</dt>
+        <dd>{age(p.updated, m.now)}</dd>
+      </dl>
+      <MyNote key={p.key} k={p.key} />
+    </>
+  );
+}
+function IssueBody({ i }: { i: Issue }) {
+  const m = useModel();
+  const st = m.state(i);
+  const tasks = m.tasksOn(i.key).filter((t) => t.state !== "done");
+  const gates = tasks.filter((t) => t.gates.includes(i.key));
+  const blockers = m.blockers(i);
+  const waits = blockers.length + gates.length;
+  const B: Record<typeof st, [Action, string, string]> = {
+    done: ["done", "Done", age(i.closed, m.now)],
+    pr: ["review", "In progress", "a pull request is open"],
+    ready: ["start", "Can start", i.assignees.length ? `assigned to ${i.assignees.join(", ")}` : "nobody is on it"],
+    blocked: ["stop", "Blocked", `waits on ${plural(waits, "other thing")}`],
+  };
+  const [act, title, why] = B[st];
+  const steps: Step[] = [
+    ...blockers.map((b) => ({ k: b, rel: "waits on", dash: true })),
+    ...i.blockedBy
+      .filter((b) => !m.isOpen(b))
+      .slice(0, 3)
+      .map((b) => ({ k: b, rel: "came after" })),
+    ...gates.map((t) => ({ k: `task:${t.id}`, rel: `needs an answer from ${t.who}`, dash: true })),
+    { k: i.key, rel: `this issue, ${refText(i.key)}`, me: true },
+    ...m.solving(i.key).map((p) => ({ k: p.key, rel: p.state === "open" ? "being solved by" : p.merged ? "solved by" : "tried in" })),
+    ...m
+      .dependents(i.key)
+      .slice(0, 6)
+      .map((d) => ({ k: d, rel: "then opens the way to", dash: true })),
+    { k: `plan:${i.plan}`, rel: "part of" },
+  ];
+  const from = tasks.filter((t) => t.from === i.key && !t.gates.includes(i.key));
+  return (
+    <>
+      <Kind>
+        <span className="glyph">
+          <Mark k={i.key} />
+        </span>
+        Issue {refText(i.key)}
+      </Kind>
+      <h2>{i.title}</h2>
+      <Banner act={act} title={title}>
+        {why}
+      </Banner>
+      {i.excerpt && <p>{i.excerpt}</p>}
+      {i.open && (
+        <div className="btns">
+          <HandOff k={i.key} />
+        </div>
+      )}
+      <Block title="How it connects" side={m.behind(i.key) > 1 && `${m.behind(i.key)} wait on it`}>
+        <Route steps={steps} />
+      </Block>
+      {from.length > 0 && (
+        <Block title="Outside GitHub">
+          {from.map((t) => (
+            <Mini key={t.id} k={`task:${t.id}`} act={t.kind} />
+          ))}
+        </Block>
+      )}
+      <Runs m={m} k={i.key} />
+      <Notes m={m} k={i.key} />
+      <Related m={m} k={i.key} not={m.solving(i.key).map((p) => p.key)} />
+      <dl>
+        <dt>By</dt>
+        <dd>
+          <Go k={`person:${i.author}`}>
+            <Face u={i.author} size={20} />
+            {i.author}
+          </Go>
+        </dd>
+        <dt>Updated</dt>
+        <dd>{age(i.updated, m.now)}</dd>
+      </dl>
+      <MyNote key={i.key} k={i.key} />
+    </>
+  );
+}
+function Related({ m, k, not }: { m: Model; k: Key; not: Key[] }) {
+  const l = uniq([...(m.pull(k)?.refs ?? []), ...m.mentionedBy(k)])
+    .filter((x) => !not.includes(x))
+    .slice(0, 7);
+  return l.length ? (
+    <Block title="Mentioned together">
+      {l.map((x) => (
+        <Mini key={x} k={x} />
+      ))}
+    </Block>
+  ) : null;
+}
+
+function Body({ k }: { k: Key }) {
+  const m = useModel();
+  if (k.startsWith("plan:")) return <PlanBody id={k.slice(5)} />;
+  if (k.startsWith("person:")) return <PersonBody u={k.slice(7)} />;
+  const t = m.task(k);
+  if (t) return <TaskBody t={t} />;
+  const r = m.run(k);
+  if (r)
+    return (
+      <>
+        <Kind>Agent run</Kind>
+        <RunCard r={r} plain />
+        {r.brief && (
+          <Block title="What you asked">
+            <p className="note pre">{r.brief}</p>
+          </Block>
+        )}
+        <Notes m={m} k={k} />
+        {m.w.tasks.some((x) => x.run === r.id) && (
+          <Block title="Left for you">
+            {m.w.tasks
+              .filter((x) => x.run === r.id)
+              .map((x) => (
+                <Mini key={x.id} k={`task:${x.id}`} act={x.state === "done" ? "done" : x.kind} />
+              ))}
+          </Block>
+        )}
+        {r.on && (
+          <Block title="Working on">
+            <Route
+              steps={[
+                { k: r.on, rel: refText(r.on.replace("task:", "to-do ")) },
+                ...(m.planOf(r.on) ? [{ k: `plan:${m.planOf(r.on)}`, rel: "part of" }] : []),
+              ]}
+            />
+          </Block>
+        )}
+      </>
+    );
+  const i = m.byKey.get(k);
+  if (!i) return <p className="empty">This isn’t in Lines any more.</p>;
+  return i.type === "pull" ? <PullBody p={i} /> : <IssueBody i={i} />;
+}
+
+export function Panel() {
+  const k = useUI((s) => s.sel);
+  const at = useUI((s) => s.at);
+  const len = useUI((s) => s.trail.length);
+  const m = useModel();
+  const box = useRef<HTMLElement>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new item starts from the top
+  useEffect(() => {
+    box.current?.scrollTo(0, 0);
+  }, [k]);
+  if (!k) return null;
+  return (
+    <aside id="panel" ref={box} aria-label="Details" style={planStyle(m.plans.get(m.planOf(k) ?? ""))}>
+      <nav>
+        <button type="button" className="square" disabled={at < 1} onClick={() => back(-1)} aria-label="Back">
+          <Icon n="back" />
+        </button>
+        <button type="button" className="square" disabled={at >= len - 1} onClick={() => back(1)} aria-label="Forward">
+          <Icon n="fwd" />
+        </button>
+        <span className="gap" />
+        <GitHubLink k={k}>Open on GitHub</GitHubLink>
+        <button type="button" className="square" onClick={close} aria-label="Close details">
+          <Icon n="x" />
+        </button>
+      </nav>
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.div key={k} className="body" initial={{ opacity: 0.4 }} animate={{ opacity: 1 }} transition={{ duration: 0.18 }}>
+          <Body k={k} />
+        </motion.div>
+      </AnimatePresence>
+    </aside>
+  );
+}

@@ -1,0 +1,53 @@
+import { afterAll, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { T3 } from "../src/dispatcher/t3";
+
+const root = mkdtempSync(join(tmpdir(), "lines-"));
+for (const r of ["web", "docs"]) mkdirSync(join(root, r, ".git"), { recursive: true });
+afterAll(() => rmSync(root, { recursive: true }));
+
+const calls: { cmd: string; stdin?: string }[] = [];
+const t3 = new T3({
+  roots: [root],
+  scratch: "/scratch",
+  exec: async (cmd, stdin) => {
+    const c = cmd.join(" ");
+    calls.push({ cmd: c, stdin });
+    if (c.includes("thread list")) {
+      if (c.includes("docs")) throw new Error("No T3 Code project matches that path");
+      return "[]";
+    }
+    if (c.includes("thread start")) return JSON.stringify({ threadId: "th1" });
+    if (c.includes("thread show"))
+      return JSON.stringify({
+        thread: { status: "completed", activeRunId: null, pendingRequestCount: 0 },
+        messages: [
+          { role: "assistant", text: "first" },
+          { role: "user", text: "you" },
+          { role: "assistant", text: "last" },
+        ],
+      });
+    return "";
+  },
+});
+
+test("starts threads in a worktree from the fetched default branch", async () => {
+  expect(await t3.launch({ title: "T", message: "-M", repo: "web", base: "dev", run: "r1" })).toBe("th1");
+  expect(calls.slice(-2)).toEqual([
+    { cmd: `git -C ${root}/web fetch --quiet origin dev`, stdin: undefined },
+    { cmd: `t3 thread start --title T --json --worktree origin/dev --branch lines/r1 ${root}/web -`, stdin: "-M" },
+  ]);
+});
+test("runs without a repo go to the scratch project", async () => {
+  await t3.launch({ title: "T", message: "M", run: "r2" });
+  expect(calls.at(-1)?.cmd).toBe("t3 thread start --title T --json /scratch -");
+});
+test("says what to do when T3 Code doesn't know the repo", async () => {
+  expect(t3.launch({ title: "T", message: "M", repo: "docs", run: "r3" })).rejects.toThrow(`Add ${root}/docs as a project`);
+  expect(t3.launch({ title: "T", message: "M", repo: "nope", run: "r4" })).rejects.toThrow("Clone nope");
+});
+test("reads the last thing the agent said", async () => {
+  expect(await t3.status("th1")).toEqual({ running: false, failed: false, last: "last" });
+});

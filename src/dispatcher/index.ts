@@ -1,0 +1,75 @@
+/** Runs on plain Node as well as Bun: no dependencies, only syntax Node can strip, and imports with their extension. */
+import { setTimeout as sleep } from "node:timers/promises";
+import { type Comment, Dispatcher, type Lines } from "./dispatch.ts";
+import { exec, T3 } from "./t3.ts";
+
+const need = (k: string) => {
+  const v = process.env[k];
+  if (!v) throw new Error(`${k} is not set`);
+  return v;
+};
+const base = need("LINES_URL").replace(/\/$/, "");
+const org = process.env.LINES_ORG ?? "PoliNetworkOrg";
+const headers = {
+  authorization: `Bearer ${need("LINES_AGENT_TOKEN")}`,
+  "content-type": "application/json",
+  ...(process.env.ACCESS_CLIENT_ID
+    ? { "cf-access-client-id": process.env.ACCESS_CLIENT_ID, "cf-access-client-secret": need("ACCESS_CLIENT_SECRET") }
+    : {}),
+};
+
+async function api<T>(path: string, body?: unknown): Promise<T> {
+  // Without a valid service token, Cloudflare Access answers with a redirect to its sign-in page.
+  const res = await fetch(`${base}/api/dispatch/${path}`, {
+    method: body ? "POST" : "GET",
+    headers,
+    body: body ? JSON.stringify(body) : undefined,
+    redirect: "manual",
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (!res.ok)
+    throw new Error(
+      `Lines answered ${res.status}${res.status >= 300 && res.status < 400 ? " (Cloudflare Access refused the service token)" : ""}`,
+    );
+  return (await res.json()) as T;
+}
+const lines: Lines = {
+  poll: () => api("poll"),
+  update: async (u) => void (await api("update", u)),
+  sent: async (id) => void (await api("sent", { id })),
+};
+const comment: Comment = async (repo, number, body) => {
+  await exec(["gh", "pr", "comment", String(number), "--repo", `${org}/${repo}`, "--body", body]);
+};
+
+const branches = new Map<string, string>();
+async function defaultBranch(repo: string): Promise<string> {
+  const hit = branches.get(repo);
+  if (hit) return hit;
+  const name = (
+    await exec(["gh", "repo", "view", `${org}/${repo}`, "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"])
+  ).trim();
+  if (!name) throw new Error(`Couldn't read ${repo}'s default branch`);
+  branches.set(repo, name);
+  return name;
+}
+
+const d = new Dispatcher(lines, new T3(), comment, defaultBranch);
+console.log(`Dispatcher: ${base} → T3 Code`);
+let looked = 0;
+let wait = 0;
+for (;;) {
+  try {
+    const { jobs, watch } = await lines.poll();
+    wait = 0;
+    for (const j of jobs) await d.run(j);
+    if (Date.now() - looked > 20_000) {
+      looked = Date.now();
+      await d.watch(watch);
+    }
+  } catch (e) {
+    wait = Math.min(60, wait * 2 || 2);
+    console.error(e instanceof Error ? e.message : e, `(next try in ${wait}s)`);
+    await sleep(wait * 1000);
+  }
+}

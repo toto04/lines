@@ -1,0 +1,43 @@
+const e = process.env;
+const list = (s: string | undefined, d: string[] = []) =>
+  s === undefined
+    ? d
+    : s
+        .split(",")
+        .map((x) => x.trim())
+        .filter(Boolean);
+
+export const env = {
+  port: Number(e.PORT ?? 0),
+  host: e.HOST ?? "127.0.0.1",
+  db: e.LINES_DB ?? "data/lines.sqlite",
+  org: e.LINES_ORG ?? "PoliNetworkOrg",
+  me: e.LINES_ME ?? "toto04",
+  githubToken: e.GITHUB_TOKEN ?? "",
+  /** Repos to leave out. Private ones are always left out unless LINES_PRIVATE_REPOS=1. */
+  skipRepos: list(e.LINES_SKIP_REPOS),
+  privateRepos: e.LINES_PRIVATE_REPOS === "1",
+  pollSeconds: Number(e.LINES_POLL_SECONDS ?? 60),
+  webhookSecret: e.LINES_WEBHOOK_SECRET ?? "",
+  /** "access": every request must carry a valid Cloudflare Access token. "off": local development only. */
+  auth: (e.LINES_AUTH ?? "access") as "access" | "off",
+  accessTeam: (e.ACCESS_TEAM_DOMAIN ?? "").replace(/^https?:\/\//, "").replace(/\/$/, ""),
+  accessAud: e.ACCESS_AUD ?? "",
+  /** People who may use the app. Empty: everybody the Access policy lets through. */
+  emails: list(e.LINES_EMAILS).map((x) => x.toLowerCase()),
+  /** For agents (MCP) and the dispatcher. */
+  agentToken: e.LINES_AGENT_TOKEN ?? "",
+  /** Read-only, for the phone and Mac widgets. */
+  widgetToken: e.LINES_WIDGET_TOKEN ?? "",
+};
+
+export function checkEnv() {
+  const bad: string[] = [];
+  if (!["access", "off"].includes(env.auth)) bad.push("LINES_AUTH must be access or off");
+  if (env.auth === "access" && !(env.accessTeam && env.accessAud))
+    bad.push("ACCESS_TEAM_DOMAIN and ACCESS_AUD are needed with LINES_AUTH=access");
+  if (env.auth === "off" && process.env.NODE_ENV === "production") bad.push("LINES_AUTH=off is for development only");
+  if (env.agentToken && env.agentToken.length < 24) bad.push("LINES_AGENT_TOKEN is too short (24 characters or more)");
+  if (env.widgetToken && env.widgetToken.length < 24) bad.push("LINES_WIDGET_TOKEN is too short (24 characters or more)");
+  if (bad.length) throw new Error(`Configuration problem:\n- ${bad.join("\n- ")}`);
+}
