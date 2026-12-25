@@ -52,7 +52,8 @@ async function gql<T>(query: string, variables: Record<string, unknown>): Promis
       return body.data;
     }
     last = body?.errors?.[0]?.message ?? `HTTP ${res.status}`;
-    if (body?.errors?.some((x) => x.type === "RATE_LIMITED" || /rate limit/i.test(x.message))) throw new GitHubError("GitHub's rate limit is used up");
+    if (body?.errors?.some((x) => x.type === "RATE_LIMITED" || /rate limit/i.test(x.message)))
+      throw new GitHubError("GitHub's rate limit is used up");
   }
   throw new GitHubError(`GitHub didn't answer: ${last}`);
 }
