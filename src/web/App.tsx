@@ -4,7 +4,7 @@ import { age } from "../shared/logic";
 import { back, close, get, github, go, select, set, start, useModel, useUI, VIEWS, type View, wide } from "./state";
 import { Ambient } from "./ui/Ambient";
 import { Compose, Finder } from "./ui/Dialogs";
-import { Sparks, Tracks } from "./ui/effects";
+import { Sparks, Tracks, useSteadyTaps } from "./ui/effects";
 import { Icon } from "./ui/icons";
 import { Panel } from "./ui/Panel";
 import { Agents } from "./views/Agents";
@@ -75,6 +75,7 @@ function Shell() {
   const main = useRef<HTMLElement>(null);
   const need = m.duties(m.w.me).todo.length;
   const wait = m.widget().agents.waiting;
+  useSteadyTaps();
   // biome-ignore lint/correctness/useExhaustiveDependencies: every view starts from the top
   useEffect(() => {
     main.current?.scrollTo(0, 0);

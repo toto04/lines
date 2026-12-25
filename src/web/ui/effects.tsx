@@ -83,6 +83,39 @@ export function Tracks({ root }: { root: React.RefObject<HTMLElement | null> }) 
   );
 }
 
+/**
+ * A finger that stops a gliding list doesn't mean to open what is under it, but iOS sends the click all the same. The sheet
+ * then opened in the middle of a scroll.
+ */
+export function useSteadyTaps() {
+  useEffect(() => {
+    let list: Node | null = null;
+    let moved = 0;
+    let stopped = Number.NEGATIVE_INFINITY;
+    const scroll = (e: Event) => {
+      list = e.target as Node;
+      moved = performance.now();
+    };
+    const down = (e: PointerEvent) => {
+      const t = performance.now();
+      stopped = e.pointerType === "touch" && t - moved < 100 && list?.contains(e.target as Node) ? t : Number.NEGATIVE_INFINITY;
+    };
+    const click = (e: MouseEvent) => {
+      if (performance.now() - stopped > 700) return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    document.addEventListener("scroll", scroll, { capture: true, passive: true });
+    document.addEventListener("pointerdown", down, true);
+    document.addEventListener("click", click, true);
+    return () => {
+      document.removeEventListener("scroll", scroll, true);
+      document.removeEventListener("pointerdown", down, true);
+      document.removeEventListener("click", click, true);
+    };
+  }, []);
+}
+
 let shoot: (x: number, y: number, color: string) => void = () => {};
 /** Little trains leaving in every direction. Call it at the click and run the result later: the button may be gone by then. */
 export function sparksFrom(el: Element, color: string) {

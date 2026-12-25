@@ -71,13 +71,26 @@ export function Now() {
             </motion.button>
           ))}
       </div>
+      {filter && (
+        <div className="only">
+          <span>
+            Only <b>{LABEL[filter]}</b>: {list.length} of {d.todo.length}
+          </span>
+          <button type="button" className="btn" onClick={() => set({ filter: null })}>
+            <Icon n="x" />
+            Show everything
+          </button>
+        </div>
+      )}
       <div className="rows">
         <AnimatePresence mode="popLayout">
           {list.map((x, i) => (
             <Row key={x.key} d={x} index={i} />
           ))}
         </AnimatePresence>
-        {!list.length && <p className="empty">Nothing here. Take something from “Ready to hand off”.</p>}
+        {!list.length && (
+          <p className="empty">{filter ? "Nothing left here." : "Nothing here. Take something from “Ready to hand off”."}</p>
+        )}
       </div>
       {!filter && (
         <>
