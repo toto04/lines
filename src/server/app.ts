@@ -3,14 +3,16 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join, normalize } from "node:path";
 import { z } from "zod";
+import { isActive } from "../shared/logic";
 import type { Run } from "../shared/types";
 import { Denied, type Role } from "./auth";
+import { follow, followTick, fullBrief, roleOf } from "./follow";
 import { handleMcp } from "./mcp";
 import { Conflict, NotFound, type Store } from "./store";
 import { rabbitTick } from "./sync";
 
 export interface Job {
-  type: "launch" | "comment" | "say" | "stop";
+  type: "launch" | "comment" | "say" | "stop" | "wake" | "ask-review";
   id: string;
   run: string;
   title?: string;
@@ -20,20 +22,32 @@ export interface Job {
   thread?: string;
 }
 
+export interface Watched {
+  run: string;
+  thread: string;
+  /** What Lines knows already, so the dispatcher only reports changes. */
+  waiting: boolean;
+  link: boolean;
+}
+
+const LOGIN = /^[a-z\d](?:[a-z\d-]{0,38})$/i;
 const KEY = /^(?:[\w.-]+#\d+|task:[\w-]+)$/;
 const Body = {
   run: z.object({
-    kind: z.enum(["review", "rabbit-fix", "rabbit-trigger", "prepare", "work", "custom"]),
+    kind: z.enum(["review", "look-after", "ask-review", "rabbit-fix", "rabbit-trigger", "prepare", "work", "custom"]),
     on: z.string().regex(KEY).nullable(),
     brief: z.string().max(8000).optional(),
+    /** Stay with the pull request until it's approved (reviews) or merged. */
+    follow: z.boolean().optional(),
   }),
+  watch: z.object({ on: z.boolean() }),
   answer: z.object({ text: z.string().min(1).max(2000) }),
   task: z.object({ state: z.enum(["todo", "asked", "done"]) }),
   addTask: z.object({
     title: z.string().min(2).max(120),
     who: z.string().min(1).max(40).default("You"),
     why: z.string().max(160).default(""),
-    detail: z.string().max(3000).default(""),
+    detail: z.string().max(6000).default(""),
     from: z
       .string()
       .regex(/^[\w.-]+#\d+$/)
@@ -48,8 +62,13 @@ const Body = {
     thread: z.string().max(300).optional(),
     summary: z.string().max(4000).optional(),
     error: z.string().max(1000).optional(),
+    waiting: z.boolean().optional(),
+    link: z
+      .url({ protocol: /^https$/ })
+      .max(500)
+      .optional(),
   }),
-  sent: z.object({ id: z.string() }),
+  sent: z.object({ id: z.string(), busy: z.boolean().optional() }),
 };
 
 const json = (v: unknown, status = 200) => Response.json(v, { status, headers: { "cache-control": "no-store" } });
@@ -87,6 +106,7 @@ export function createApp(o: AppOptions) {
   /** What the dispatcher should do now. Claims comments, because posting one twice would be visible to everybody. */
   function jobs(): Job[] {
     rabbitTick(store);
+    followTick(store);
     const out: Job[] = store.outbox().map((x) => ({ type: x.type, id: x.id, run: x.run, thread: x.thread, text: x.text }));
     for (const r of store.activeRuns()) {
       if (r.state !== "queued") continue;
@@ -95,6 +115,10 @@ export function createApp(o: AppOptions) {
       if (r.kind === "rabbit-trigger") {
         store.updateRun(r.id, { state: "working" });
         out.push({ type: "comment", id: r.id, run: r.id, text: r.brief, ...at });
+      } else if (r.kind === "ask-review") {
+        if (store.world().dispatcher.old) continue;
+        store.updateRun(r.id, { state: "working" });
+        out.push({ type: "ask-review", id: r.id, run: r.id, text: r.brief, ...at });
       } else {
         const from = r.on?.startsWith("task:") ? store.model().task(r.on)?.from : null;
         out.push({
@@ -102,7 +126,7 @@ export function createApp(o: AppOptions) {
           id: r.id,
           run: r.id,
           title: r.title,
-          text: r.brief,
+          text: fullBrief(store.model(), r),
           ...at,
           ...(from ? { repo: from.split("#")[0] } : {}),
         });
@@ -111,8 +135,9 @@ export function createApp(o: AppOptions) {
     return out;
   }
 
-  async function poll(signal: AbortSignal) {
+  async function poll(signal: AbortSignal, version: string) {
     store.set("dispatcherAt", new Date().toISOString());
+    store.set("dispatcherV", version);
     let list = jobs();
     if (!list.length) {
       await new Promise<void>((done) => {
@@ -133,7 +158,7 @@ export function createApp(o: AppOptions) {
       watch: store
         .activeRuns()
         .filter((r) => r.thread && r.state === "working")
-        .map((r) => ({ run: r.id, thread: r.thread })),
+        .map((r): Watched => ({ run: r.id, thread: r.thread as string, waiting: r.waiting, link: !!r.link })),
     };
   }
 
@@ -183,9 +208,57 @@ export function createApp(o: AppOptions) {
       rabbitTick(store);
       return store.getRun(r.id);
     }
+    if (b.kind === "ask-review") {
+      const p = b.on ? m.pull(b.on) : undefined;
+      const who = b.brief?.trim() ?? "";
+      if (p?.state !== "open") throw new Conflict("Only open pull requests can be reviewed");
+      if (!LOGIN.test(who) || !m.w.team.includes(who)) throw new Conflict(`${who || "Nobody"} isn't on the team`);
+      if (who === p.author) throw new Conflict("The author can't review their own pull request");
+      if (m.w.dispatcher.old) throw new Conflict("Naydra has to update its dispatcher first");
+      return store.addRun({ kind: b.kind, on: b.on, title: p.title, brief: who });
+    }
     const brief = b.brief?.trim() || (b.on ? m.brief(b.kind, b.on) : "");
     if (!brief) throw new Conflict("The brief is empty");
-    return store.addRun({ kind: b.kind, on: b.on, title: (b.on && m.title(b.on)) || (brief.split("\n")[0] ?? "").slice(0, 90), brief });
+    const run = { kind: b.kind, on: b.on, title: (b.on && m.title(b.on)) || (brief.split("\n")[0] ?? "").slice(0, 90), brief };
+    const p = b.on ? m.pull(b.on) : undefined;
+    const stay = b.follow ?? true;
+    const since = new Date().toISOString();
+    if (b.kind === "review" && p)
+      return store.addRun({ ...run, pr: p.key, follow: stay && !p.outside ? follow("reviewer", { since, sha: p.head }) : null });
+    if (b.kind === "work" && b.on && m.issue(b.on)) return store.addRun({ ...run, follow: stay ? follow("author", { since }) : null });
+    if (b.kind === "look-after") {
+      if (p?.state !== "open" || p.author !== m.w.me) throw new Conflict("Agents only look after your own open pull requests");
+      if (!stay) return store.addRun({ ...run, pr: p.key });
+      // The agent that wrote it knows it best, so its thread goes on. Without one, a new agent starts at the first thing to do.
+      const wrote = m.w.runs.find((r) => r.pr === p.key && r.thread && r.kind !== "review" && r.state !== "cancelled");
+      const r = store.addRun({
+        ...run,
+        pr: p.key,
+        state: "watching",
+        follow: follow("author"),
+        thread: wrote?.thread ?? null,
+        link: wrote?.link ?? null,
+      });
+      followTick(store);
+      return store.getRun(r.id);
+    }
+    return store.addRun({ ...run, pr: p?.key ?? null });
+  }
+
+  /** Starts or stops watching the pull request of a run that already exists. */
+  function watch(id: string, on: boolean): Run {
+    const r = store.getRun(id);
+    if (!on) return store.updateRun(id, { follow: null, ...(r.state === "watching" ? { state: "reported" as const, seen: true } : {}) });
+    const p = r.pr ? store.model().pull(r.pr) : undefined;
+    const as = roleOf(r);
+    if (!r.thread || p?.state !== "open" || p.outside || (as === "author" && p.author !== store.me))
+      throw new Conflict("There is no open pull request to watch");
+    if (store.activeRuns().some((x) => x.id !== id && x.pr === r.pr && x.follow?.as === as))
+      throw new Conflict("An agent is already on this");
+    if (isActive(r)) return store.updateRun(id, { follow: follow(as, { since: r.updated, sha: p.head }) });
+    store.updateRun(id, { state: "watching", error: null, seen: true, follow: follow(as) });
+    followTick(store);
+    return store.getRun(id);
   }
 
   async function file(path: string): Promise<Response> {
@@ -227,22 +300,30 @@ export function createApp(o: AppOptions) {
     };
     if (url.pathname === "/mcp") {
       only("agent");
-      return handleMcp(store, req);
+      return handleMcp(store, req, o.poke);
     }
     if (at === "GET /api/widget") return json(store.model().widget());
     if (url.pathname.startsWith("/api/dispatch/")) {
       only("agent");
-      if (at === "GET /api/dispatch/poll") return json(await poll(req.signal));
+      if (at === "GET /api/dispatch/poll") return json(await poll(req.signal, url.searchParams.get("v") ?? "1"));
       if (at === "POST /api/dispatch/sent") {
-        store.sent((await read(req, Body.sent)).id);
+        const s = await read(req, Body.sent);
+        if (s.busy) store.notNow(s.id);
+        else store.sent(s.id);
         return json({ ok: true });
       }
       if (at === "POST /api/dispatch/update") {
         const { run, ...p } = await read(req, Body.update);
         const r = store.getRun(run);
         // The agent's own report wins over what the dispatcher sees from outside.
-        const over = ["reported", "failed", "cancelled"].includes(r.state);
-        return json(store.updateRun(run, over ? { thread: p.thread ?? r.thread } : { ...p, seen: false }));
+        if (!isActive(r) || r.state === "watching")
+          return json(store.updateRun(run, { thread: p.thread ?? r.thread, link: p.link ?? r.link }));
+        if (p.state !== "reported") return json(store.updateRun(run, { ...p, ...(p.state ? { seen: false } : {}) }));
+        const done = r.kind === "ask-review";
+        const now = store.report(run, { summary: p.summary ?? "Finished without a report." });
+        o.poke();
+        // The page shows the new reviewer. There is nothing else to read.
+        return json(done ? store.updateRun(run, { seen: true }) : now);
       }
       return json({ error: "Not found" }, 404);
     }
@@ -301,6 +382,7 @@ export function createApp(o: AppOptions) {
       const [, what, id, verb] = m as unknown as [string, string, string, string | undefined];
       if (what === "runs" && verb === "cancel") return json(store.cancelRun(id));
       if (what === "runs" && verb === "seen") return json(store.updateRun(id, { seen: true }));
+      if (what === "runs" && verb === "watch") return json(watch(id, (await read(req, Body.watch)).on));
       if (what === "tasks" && !verb) return json(store.updateTask(id, await read(req, Body.task)));
       if (what === "questions" && verb === "answer") return json(store.answer(id, (await read(req, Body.answer)).text));
     }

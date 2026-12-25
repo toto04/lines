@@ -28,6 +28,10 @@ Look at UI changes in dark, light and at 390 px wide before you call them done.
 
 - Conventional commits.
 - Meaning goes in `src/shared/logic.ts`, never in a component. The page, the widgets and the MCP server must agree.
+- GitHub allows 5,000 points an hour for everything the user's account does, the agents' `gh` included. Count what a query costs (`rateLimit { cost }`) before you add a field to one that runs every minute. `gh api rate_limit` lags behind.
+- Don't use GitHub's search to find changes: with `type: ISSUE` it answers with an empty list unless the query says `is:pr` or `is:issue`.
+- When the fragments in `src/server/github.ts` ask for something new, raise `SHAPE` in `sync.ts`.
+- A job type the running dispatcher doesn't know has to wait for its version (`DISPATCHER` in `store.ts`). The server updates first, the box later.
 - `src/server/derive.ts` is pure: GitHub's data in, items out.
 - Colour has meaning. Action colours (`--merge`, `--review`, …) are only for actions, plan colours only for plans.
 - Every animation stops with `prefers-reduced-motion`.
@@ -35,7 +39,9 @@ Look at UI changes in dark, light and at 390 px wide before you call them done.
 
 ## Never
 
-- Write to GitHub from the server. The user wants to read and open only. Merging may come later.
-- Let the dispatcher post anything except the two CodeRabbit commands.
+- Write to GitHub from the server. Merging may come later.
+- Let the dispatcher do anything on GitHub except post the two CodeRabbit commands and ask a team member for a review that the user picked.
+- Let anybody outside the team or CodeRabbit wake an agent, or put what people wrote on GitHub into a message for one. The repos are public. See `src/server/follow.ts`.
+- Match a pull request to a run by its branch name alone. The author has to be the user, because a fork can use any name.
 - Set `LINES_AUTH=off` anywhere but on a development machine.
 - Put production data in fixtures.

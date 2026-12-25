@@ -40,6 +40,17 @@ export interface RawThread {
   path: string;
   line: number | null;
   comments: Nodes<{ author: { login: string } | null; body: string; url: string }>;
+  latest: Nodes<{ author: { login: string } | null; createdAt: string }>;
+}
+export interface RawReview {
+  author: { login: string } | null;
+  state: string;
+  submittedAt: string | null;
+  url?: string;
+  /** Shortened when it is read. `findings` counts what CodeRabbit wrote only there. */
+  body?: string;
+  findings?: number;
+  commit?: { oid: string } | null;
 }
 export interface RawPull extends RawBase {
   __typename: "PullRequest";
@@ -52,10 +63,42 @@ export interface RawPull extends RawBase {
   reviewDecision: string | null;
   closingIssuesReferences: Nodes<Ref>;
   reviewRequests: Nodes<{ requestedReviewer: { login?: string } | null }>;
-  latestReviews: Nodes<{ author: { login: string } | null; state: string; submittedAt: string | null }>;
+  latestReviews: Nodes<RawReview>;
+  /** Approvals and requested changes. They still count after the same person only comments. */
+  opinions: Nodes<RawReview>;
   reviewThreads: Nodes<RawThread>;
   comments: Nodes<{ author: { login: string } | null; body: string; updatedAt: string }>;
+  recent: Nodes<{ author: { login: string } | null; createdAt: string; url: string }>;
+  headRefName: string;
+  headRefOid: string | null;
+  isCrossRepository: boolean;
   commits: Nodes<{ commit: { committedDate: string; statusCheckRollup: { state: string; contexts: Nodes<RawContext> } | null } }>;
 }
 export type Raw = RawIssue | RawPull;
 export const rawKey = (r: Ref) => `${r.repository.name}#${r.number}`;
+
+const none = { nodes: [] };
+/** Fills in what the short fragment leaves out, and keeps only what matters of the long review texts. */
+export function tidy(r: Raw): Raw {
+  if (r.__typename === "Issue") return r;
+  const latestReviews = {
+    nodes: r.latestReviews.nodes.map(
+      (v) =>
+        v && {
+          ...v,
+          body: v.body?.trim().slice(0, 60),
+          findings: v.findings ?? v.body?.match(/<!-- actionable-architecture-row:start -->/g)?.length ?? 0,
+        },
+    ),
+  };
+  return {
+    ...r,
+    latestReviews,
+    reviewRequests: r.reviewRequests ?? none,
+    opinions: r.opinions ?? none,
+    reviewThreads: r.reviewThreads ?? none,
+    comments: r.comments ?? none,
+    recent: r.recent ?? none,
+    commits: r.commits ?? none,
+  };
+}

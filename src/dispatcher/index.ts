@@ -1,6 +1,6 @@
 /** Runs on plain Node as well as Bun: no dependencies, only syntax Node can strip, and imports with their extension. */
 import { setTimeout as sleep } from "node:timers/promises";
-import { type Comment, Dispatcher, type Lines } from "./dispatch.ts";
+import { type AskReview, type Comment, Dispatcher, type Lines } from "./dispatch.ts";
 import { relay } from "./relay.ts";
 import { exec, T3 } from "./t3.ts";
 
@@ -35,12 +35,26 @@ async function api<T>(path: string, body?: unknown): Promise<T> {
   return (await res.json()) as T;
 }
 const lines: Lines = {
-  poll: () => api("poll"),
+  // Lines keeps back what a version can't do yet: 2 can wake agents and ask for reviews.
+  poll: () => api("poll?v=2"),
   update: async (u) => void (await api("update", u)),
-  sent: async (id) => void (await api("sent", { id })),
+  sent: async (id, busy) => void (await api("sent", { id, busy })),
 };
 const comment: Comment = async (repo, number, body) => {
   await exec(["gh", "pr", "comment", String(number), "--repo", `${org}/${repo}`, "--body", body]);
+};
+
+const askReview: AskReview = async (repo, number, login) => {
+  await exec([
+    "gh",
+    "api",
+    "--silent",
+    "--method",
+    "POST",
+    `repos/${org}/${repo}/pulls/${number}/requested_reviewers`,
+    "-f",
+    `reviewers[]=${login}`,
+  ]);
 };
 
 const branches = new Map<string, string>();
@@ -55,7 +69,7 @@ async function defaultBranch(repo: string): Promise<string> {
   return name;
 }
 
-const d = new Dispatcher(lines, new T3(), comment, defaultBranch);
+const d = new Dispatcher(lines, new T3(), comment, defaultBranch, askReview);
 console.log(`Dispatcher: ${base} → T3 Code`);
 // Optional: the Lines MCP server for the agents on this machine, at http://127.0.0.1:<port>/mcp.
 const port = process.env.LINES_MCP_PORT;

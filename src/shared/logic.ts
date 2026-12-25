@@ -3,6 +3,8 @@ import type { Action, Issue, Item, Key, Plan, Pull, Run, RunKind, Task, Widget, 
 
 const HOUR = 36e5;
 export const DEPENDABOT = "dependabot";
+/** Who has the ball when an agent does. */
+export const AGENT = "your agent";
 export const uniq = <T>(a: T[]) => [...new Set(a)];
 export const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 export const refText = (k: Key) => k.replace("#", " #");
@@ -38,6 +40,8 @@ export interface Stop {
   state: IssueState;
   depth: number;
 }
+
+export const isActive = (r: Run) => ["scheduled", "queued", "working", "question", "watching"].includes(r.state);
 
 const RANK: Action[] = ["merge", "review", "ask", "fix", "decide", "hand"];
 
@@ -209,6 +213,30 @@ export class Model {
     );
   }
 
+  /** The agent that stays with a pull request, or works on it now. */
+  helper(p: Pull): Run | undefined {
+    return this.w.runs.find((r) => r.pr === p.key && isActive(r) && r.kind !== "ask-review");
+  }
+  /** What the agent on a PR does about its need. Nothing: it's still yours. */
+  private handled(p: Pull, n: Need): { on: string; why: string } | null {
+    const r = this.w.runs.find(
+      (x) => x.pr === p.key && isActive(x) && x.kind !== "ask-review" && (x.kind === "review") === (n.act === "review"),
+    );
+    if (!r || (n.act !== "fix" && n.act !== "review")) return null;
+    if (r.state !== "watching") return { on: AGENT, why: n.act === "fix" ? "is on it" : "is reviewing it" };
+    const f = r.follow;
+    if (!f) return null;
+    if (n.act === "review") return p.head && p.head !== f.sha ? { on: AGENT, why: "will look at the new commits" } : null;
+    // It had its turn on this commit and the problem is still there.
+    if ((p.conflicts && f.clash === p.head) || (p.checks === "FAILURE" && f.failed === p.head)) return null;
+    const theirs = p.talk.filter((t) => t.last !== p.author);
+    if (p.conflicts || p.checks === "FAILURE" || theirs.some((t) => t.at > f.since)) return { on: AGENT, why: "will take care of it" };
+    // It left a thread without an answer, so it needs you.
+    if (theirs.some((t) => t.kind === "thread")) return null;
+    const read = uniq(p.talk.filter((t) => t.kind === "thread" && t.last === p.author).map((t) => t.from)).filter((u) => u !== p.author);
+    return read.length ? { on: read.join(", "), why: "has an answer to read" } : null;
+  }
+
   duties(u: string): { todo: Duty[]; wait: Duty[]; parked: Duty[] } {
     const todo: Duty[] = [];
     const wait: Duty[] = [];
@@ -222,8 +250,11 @@ export class Model {
         if (p.author === u) parked.push(x);
         else if (p.requested.includes(u) && n.act === "draft")
           wait.push({ ...x, act: "wait", on: p.author, why: "has to finish the draft" });
-      } else if (n.by.includes(u)) todo.push(x);
-      else if (p.author === u) wait.push({ ...x, act: "wait", on: n.by.join(", "), why: "has to review it" });
+      } else if (n.by.includes(u)) {
+        const h = u === this.w.me ? this.handled(p, n) : null;
+        if (h) wait.push({ ...x, act: "wait", ...h });
+        else todo.push(x);
+      } else if (p.author === u) wait.push({ ...x, act: "wait", on: n.by.join(", "), why: "has to review it" });
       else if (asked)
         wait.push({
           ...x,
@@ -254,7 +285,7 @@ export class Model {
   /** Issues nobody has started and nothing blocks, most useful first. */
   ready(): { key: Key; weight: number }[] {
     const busy = new Set(this.w.tasks.filter((t) => t.state !== "done").map((t) => t.from));
-    const handed = new Set(this.w.runs.filter((r) => !["reported", "failed", "cancelled"].includes(r.state)).map((r) => r.on));
+    const handed = new Set(this.w.runs.filter((r) => isActive(r)).map((r) => r.on));
     return this.issues
       .filter((i) => i.tree && !i.assignees.length && !busy.has(i.key) && !handed.has(i.key) && this.state(i) === "ready")
       .map((i) => ({ key: i.key, weight: this.behind(i.key) }))
@@ -262,7 +293,23 @@ export class Model {
   }
 
   tasksOn = (k: Key) => this.w.tasks.filter((t) => t.from === k || t.gates.includes(k));
-  runsOn = (k: Key) => this.w.runs.filter((r) => r.on === k);
+  runsOn = (k: Key) => this.w.runs.filter((r) => (r.on === k || r.pr === k) && r.kind !== "ask-review");
+  /** Logins whose review request is on its way to GitHub. */
+  asking = (k: Key) => this.w.runs.filter((r) => r.kind === "ask-review" && r.on === k && isActive(r)).map((r) => r.brief);
+  /** Who could review a PR: its repo's usual reviewers, then everybody else. */
+  candidates(p: Pull): string[] {
+    const repo = p.key.split("#")[0] ?? "";
+    const known = new Set(this.w.team);
+    return uniq([...(this.w.reviewers[repo] ?? []), ...this.w.team]).filter((u) => known.has(u) && u !== p.author && u !== this.w.me);
+  }
+  /** Runs that wait for you: a question, something to confirm in T3 Code, or a report you haven't read. */
+  waiting = () =>
+    this.w.runs.filter(
+      (r) =>
+        r.state === "question" ||
+        r.waiting ||
+        (["reported", "watching", "failed"].includes(r.state) && !r.seen && !!(r.summary || r.error)),
+    );
   notesOn = (k: Key) => this.w.notes.filter((n) => n.on === k);
   question = (run: string) => this.w.questions.find((q) => q.run === run && !q.answer);
 
@@ -358,8 +405,12 @@ export class Model {
     const p = this.pull(k);
     if (p) {
       if (p.state !== "open") return [];
-      const out: RunKind[] = ["review"];
-      if (p.rabbit?.open) out.unshift("rabbit-fix");
+      const on = new Set(this.w.runs.filter((r) => r.pr === k && isActive(r)).map((r) => (r.kind === "review" ? "review" : "write")));
+      const out: RunKind[] = [];
+      if (p.author === this.w.me) {
+        if (!on.has("write")) out.push("look-after");
+      } else if (p.rabbit?.open && !p.outside) out.push("rabbit-fix");
+      if (!on.has("review")) out.push("review");
       if (
         p.rabbit &&
         (p.rabbit.state === "limited" ||
@@ -380,7 +431,9 @@ export class Model {
     const at = url ? `${k} (${url})` : k;
     const p = this.pull(k);
     if (kind === "review")
-      return `Review ${at} and post your findings as comments on the pull request, the way you usually do for me. Read the existing comments first, including CodeRabbit's, and don't repeat them. Don't approve, request changes or merge.`;
+      return `Review ${at} and post your findings on the pull request, the way you usually do for me. Read the existing comments first, including CodeRabbit's, and don't repeat them. Don't merge.`;
+    if (kind === "look-after")
+      return `Look after ${at} for me until it can be merged: open review comments from CodeRabbit and the team, failing checks, conflicts. Keep its scope as it is.`;
     if (kind === "rabbit-fix")
       return `Handle CodeRabbit's ${plural(p?.rabbit?.open ?? 0, "open comment")} on ${at}. Check each one against the code. Fix the valid ones, push to the pull request's branch and resolve their threads. For the ones that are wrong, answer with one short reason and resolve them. Run the project's checks before pushing. Don't merge.`;
     if (kind === "rabbit-trigger") return `Comment "${rabbitCommand(p)}" on ${at}.`;
@@ -397,7 +450,7 @@ export class Model {
     if (!i) return "";
     return this.state(i) === "blocked"
       ? `Work out what ${at} still needs before it can start (it waits on ${this.blockers(i).join(", ") || "a decision"}), and write the plan for it.`
-      : `Work on ${at}: ${i.title}. Open a draft pull request that closes it.`;
+      : `Work on ${at}: ${i.title}. Open a pull request that closes it, ready for review and not a draft.`;
   }
 
   widget(): Widget {
@@ -438,7 +491,7 @@ export class Model {
         .filter((p) => p.done < p.total),
       agents: {
         working: this.w.runs.filter((r) => r.state === "working").length,
-        waiting: this.w.runs.filter((r) => r.state === "question" || (r.state === "reported" && !r.seen)).length,
+        waiting: this.waiting().length,
       },
     };
   }
@@ -448,6 +501,17 @@ export function keyUrl(k: Key): string | null {
   const m = /^([\w.-]+)#(\d+)$/.exec(k);
   // GitHub redirects /issues/N to /pull/N when N is a pull request.
   return m ? `https://github.com/PoliNetworkOrg/${m[1]}/issues/${m[2]}` : null;
+}
+
+/** The PR or issue a plain GitHub link points to. Links to a comment or a file lead further than Lines can. */
+export function thingIn(url: string): Key | null {
+  const m = /^https:\/\/github\.com\/PoliNetworkOrg\/([\w.-]+)\/(?:pull|issues)\/(\d+)\/?$/i.exec(url);
+  return m ? `${m[1]}#${m[2]}` : null;
+}
+/** The PR a GitHub link points to, if it's one of the organization's. */
+export function pullIn(url: string): Key | null {
+  const m = /^https:\/\/github\.com\/PoliNetworkOrg\/([\w.-]+)\/pull\/(\d+)(?:[/?#]|$)/i.exec(url);
+  return m ? `${m[1]}#${m[2]}` : null;
 }
 
 export const rabbitCommand = (p?: Pull) => (p?.rabbit?.state === "paused" ? "@coderabbitai resume" : "@coderabbitai review");

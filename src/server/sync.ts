@@ -2,15 +2,19 @@
 import { rabbitCommand } from "../shared/logic";
 import type { Run } from "../shared/types";
 import { env } from "./env";
-import { fetchAll, fetchPulls, fetchSince, quota } from "./github";
+import { followTick } from "./follow";
+import { changedIds, fetchAll, fetchByIds, fetchTeam, pulses, quota } from "./github";
 import type { Store } from "./store";
 
 const FULL_EVERY = 24 * 36e5;
+/** Raise it when the fragments in github.ts ask for something new, so that everything is read again once. */
+const SHAPE = "2";
 const TRIGGER_TIMEOUT = 20 * 60_000;
 
 export class Syncer {
   private running: Promise<void> | null = null;
   private again = false;
+  private pulse = new Map<string, string>();
   constructor(private store: Store) {}
 
   start() {
@@ -19,7 +23,10 @@ export class Syncer {
       setTimeout(loop, env.pollSeconds * 1000);
     };
     void loop();
-    setInterval(() => rabbitTick(this.store), 20_000);
+    setInterval(() => {
+      rabbitTick(this.store);
+      followTick(this.store);
+    }, 20_000);
   }
 
   /** Reads now. Calls that arrive in the middle share one more read after it. */
@@ -52,15 +59,18 @@ export class Syncer {
     try {
       if (!env.githubToken) throw new Error("GITHUB_TOKEN is not set");
       if (quota.remaining < 300 && new Date(quota.resetAt) > started) throw new Error(`Waiting for GitHub's quota until ${quota.resetAt}`);
-      if (!full || +started - +new Date(full) > FULL_EVERY) {
+      if (!full || store.get("shape") !== SHAPE || +started - +new Date(full) > FULL_EVERY) {
+        const team = await fetchTeam();
+        if (team.length) store.setTeam(team);
         diff += store.saveRaw(await fetchAll(60)).length;
+        store.set("shape", SHAPE);
         store.set("fullAt", started.toISOString());
       } else {
-        // Search can lag behind by a few minutes, so every read overlaps the previous one.
-        const since = new Date(+new Date(store.sync.at ?? full) - 5 * 60_000).toISOString();
-        const open = store.openPullIds();
-        const [a, b] = await Promise.all([fetchSince(since), fetchPulls(open)]);
-        diff += store.saveRaw([...a, ...b]).length;
+        const [a, now] = await Promise.all([changedIds(store.stamp, full), pulses(store.openPullIds())]);
+        const ids = new Set(a.ids);
+        for (const [id, p] of now) if (this.pulse.get(id) !== p) ids.add(id);
+        diff += store.saveRaw([...a.raws, ...(await fetchByIds([...ids]))]).length;
+        for (const [id, p] of now) this.pulse.set(id, p);
       }
       store.set("syncAt", started.toISOString());
     } catch (e) {
@@ -71,6 +81,7 @@ export class Syncer {
     store.sync = { at: error ? was.at : started.toISOString(), error, busy: false };
     if (diff || was.busy || was.error !== error) store.changed();
     rabbitTick(store);
+    followTick(store);
   }
 }
 

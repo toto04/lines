@@ -1,9 +1,10 @@
 /** Small pieces every view uses. A solid sign is an action, a ring is a plan, a stop is an issue, a capsule is a PR. */
 import { AnimatePresence, motion } from "motion/react";
-import { type CSSProperties, type ReactNode, useEffect, useState } from "react";
-import { type Duty, plural, refText } from "../../shared/logic";
-import type { Action, Key, Plan, Rabbit } from "../../shared/types";
-import { github, select, set, toPlan, useModel, useUI } from "../state";
+import { type CSSProperties, lazy, type ReactNode, Suspense, useEffect, useState } from "react";
+import { type Duty, isActive, plural, refText } from "../../shared/logic";
+import type { Action, Key, Plan, Pull, Rabbit } from "../../shared/types";
+import { github, select, send, set, toast, toPlan, useModel, useUI } from "../state";
+import { sparksFrom } from "./effects";
 import { Icon } from "./icons";
 import { Pattern } from "./Pattern";
 
@@ -40,6 +41,64 @@ export function Face({ u, size = 28 }: { u: string; size?: number }) {
 export const Chip = ({ a, children }: { a: Action; children?: ReactNode }) => (
   <span className={`chip a-${a}`}>{children ?? <Icon n={a} />}</span>
 );
+
+const Markdown = lazy(() => import("./Markdown"));
+/** Text by an agent or by you, as Markdown. It reads fine as plain text until the parser is there. */
+export const Md = ({ text, className }: { text: string; className?: string }) => (
+  <div className={cx("md", className)}>
+    <Suspense fallback={<p className="pre">{text}</p>}>
+      <Markdown text={text} />
+    </Suspense>
+  </div>
+);
+
+/** One tap asks somebody for a review on GitHub. */
+export function AskReview({ p, max = 4 }: { p: Pull; max?: number }) {
+  const m = useModel();
+  const [all, setAll] = useState(false);
+  const asking = m.asking(p.key);
+  const people = m.candidates(p).filter((u) => !p.requested.includes(u));
+  if (!people.length) return null;
+  return (
+    <div className="ask-row">
+      {people.slice(0, all ? 40 : max).map((u) => {
+        const on = asking.includes(u);
+        return (
+          <button
+            key={u}
+            type="button"
+            className={cx("btn", on && "on")}
+            disabled={on}
+            title={`Ask ${u} for a review on GitHub`}
+            onClick={async (e) => {
+              e.stopPropagation();
+              const sparks = sparksFrom(e.currentTarget, "--ask");
+              if (await send("runs", { kind: "ask-review", on: p.key, brief: u })) {
+                sparks();
+                toast(`Asking ${u} for a review`);
+              }
+            }}
+          >
+            <Face u={u} size={22} />
+            {on ? "Asking…" : u}
+          </button>
+        );
+      })}
+      {people.length > max && (
+        <button
+          type="button"
+          className="quiet"
+          onClick={(e) => {
+            e.stopPropagation();
+            setAll(!all);
+          }}
+        >
+          {all ? "Fewer" : `${people.length - max} more`}
+        </button>
+      )}
+    </div>
+  );
+}
 
 export function Sign({ act, verb, big }: { act: Action; verb?: string; big?: boolean }) {
   return (
@@ -202,14 +261,18 @@ export const countdown = (to: string, now: number) => {
       : `${s}s`;
 };
 export function rabbitText(r: Rabbit, now = Date.now()): { short: string; long: string; tone: string } {
-  const open = r.open ? ` ${plural(r.open, "comment")} still open.` : "";
+  const open = `${r.open ? ` ${plural(r.open, "comment")} still open.` : ""}${r.extra ? ` ${plural(r.extra, "more finding")} in its review’s text.` : ""}`;
   switch (r.state) {
     case "clean":
-      return { short: "", long: r.total ? `All ${plural(r.total, "comment")} resolved.` : "Reviewed, no comments.", tone: "clean" };
+      return {
+        short: "",
+        long: `${r.total ? `All ${plural(r.total, "comment")} resolved.` : "Reviewed, no comments."}${open}`,
+        tone: "clean",
+      };
     case "found":
       return {
         short: String(r.open),
-        long: `${plural(r.open, "comment")} open${r.total > r.open ? `, ${r.total - r.open} resolved` : ""}.${r.stale ? " It hasn’t looked at the latest commits." : ""}`,
+        long: `${plural(r.open, "comment")} open${r.total > r.open ? `, ${r.total - r.open} resolved` : ""}.${r.stale ? " It hasn’t looked at the latest commits." : ""}${r.extra ? ` ${plural(r.extra, "more finding")} in its review’s text.` : ""}`,
         tone: "found",
       };
     case "running":
@@ -288,7 +351,7 @@ export function Row({ d, min, index = 0 }: { d: Duty; min?: boolean; index?: num
   const m = useModel();
   const on = useUI((s) => s.sel === d.key);
   const p = m.pull(d.key);
-  const run = m.runsOn(d.key).find((r) => ["working", "queued", "question", "scheduled"].includes(r.state));
+  const run = m.runsOn(d.key).find(isActive);
   return (
     <motion.article
       layout="position"
@@ -316,10 +379,11 @@ export function Row({ d, min, index = 0 }: { d: Duty; min?: boolean; index?: num
           {!min && p?.lines ? `, ${p.lines.toLocaleString("en")} lines` : ""}
         </div>
         {!min && <Chain k={d.key} weight={d.weight} />}
+        {!min && d.act === "ask" && p && <AskReview p={p} max={3} />}
       </div>
       <div className="e">
         {run && (
-          <span className="busy" title="An agent is on it">
+          <span className="busy" title={run.state === "watching" ? "An agent looks after it" : "An agent is on it"}>
             <Icon n="agent" />
           </span>
         )}

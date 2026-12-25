@@ -1,6 +1,6 @@
 /** Turns GitHub's data into items with a plan, a CodeRabbit state and a short text. Pure functions. */
 import { MIN_SUB_ISSUES, type PlanConfig, ROADS, SPARE_COLORS, STREAMS } from "../../config/plans";
-import type { Finding, Item, Plan, Pull, Rabbit, RabbitState, Review } from "../shared/types";
+import type { Finding, Item, Plan, Pull, Rabbit, RabbitState, Review, Talk } from "../shared/types";
 import { type Raw, type RawIssue, type RawPull, rawKey } from "./raw";
 
 const RABBIT = "coderabbitai";
@@ -94,6 +94,8 @@ export function rabbit(p: RawPull): Rabbit {
     else if ((check.status && check.status !== "COMPLETED") || check.state === "PENDING") state = "running";
     else state = open.length ? "found" : "clean";
   } else if (open.length) state = "found";
+  // They can't be resolved, so they count until the commit they are about is replaced.
+  const wrote = some(p.latestReviews).find((r) => r.author?.login === RABBIT);
   const said = state === "limited" ? comment.find((c) => /available in/i.test(c.body)) : undefined;
   return {
     state,
@@ -105,6 +107,65 @@ export function rabbit(p: RawPull): Rabbit {
       .map(finding)
       .filter((x) => x !== null)
       .slice(0, 40),
+    extra: wrote?.commit && wrote.commit.oid === p.headRefOid ? (wrote.findings ?? 0) : 0,
+  };
+}
+
+/** The latest review of each person. Commenting after an approval or a request for changes doesn't take it back. */
+function reviews(p: RawPull): Review[] {
+  const opinion = new Map(some(p.opinions).map((v) => [login(v), v.state]));
+  return some(p.latestReviews)
+    .filter((v) => v.author && !BOTS.has(v.author.login))
+    .map((v) => ({
+      by: login(v),
+      state: ((v.state === "COMMENTED" && opinion.get(login(v))) || v.state) as Review["state"],
+      at: v.submittedAt ?? p.updatedAt,
+      commit: v.commit?.oid ?? null,
+    }));
+}
+
+/** What the team and CodeRabbit said. Everybody else is left out on purpose: see `Talk`. */
+function talk(p: RawPull, team: Set<string>): Talk[] {
+  const out: Talk[] = [];
+  const add = (kind: Talk["kind"], from: string, last: string, at: string | null, url?: string) => {
+    if (at && url && (team.has(last) || (last === RABBIT && kind !== "comment"))) out.push({ kind, from, last, at, url });
+  };
+  for (const t of some(p.reviewThreads)) {
+    const first = t.comments.nodes[0];
+    const last = t.latest?.nodes[0];
+    if (!t.isResolved && first && last) add("thread", login(first), login(last), last.createdAt, first.url);
+  }
+  for (const v of some(p.latestReviews)) {
+    const by = login(v);
+    // A review without a text of its own only carries threads. "LGTM" needs no answer.
+    const says =
+      by === RABBIT ? !!v.findings : v.state === "CHANGES_REQUESTED" || (v.body?.length ?? 0) > (v.state === "APPROVED" ? 20 : 0);
+    if (says) add("review", by, by, v.submittedAt, v.url);
+  }
+  for (const c of some(p.recent)) add("comment", login(c), login(c), c.createdAt, c.url);
+  return out;
+}
+
+/** Who reviews what, most often first. */
+export function reviewers(raws: Raw[], team: string[]): { team: string[]; reviewers: Record<string, string[]> } {
+  const known = new Set(team);
+  const all = new Map<string, number>();
+  const repos = new Map<string, Map<string, number>>();
+  for (const p of raws) {
+    if (p.__typename !== "PullRequest") continue;
+    const repo = repos.get(p.repository.name) ?? new Map<string, number>();
+    repos.set(p.repository.name, repo);
+    for (const v of some(p.latestReviews)) {
+      const u = login(v);
+      if (!known.has(u) || u === login(p)) continue;
+      all.set(u, (all.get(u) ?? 0) + 1);
+      repo.set(u, (repo.get(u) ?? 0) + 1);
+    }
+  }
+  const order = (m: Map<string, number>) => [...m].sort((a, b) => b[1] - a[1]).map(([u]) => u);
+  return {
+    team: [...new Set([...order(all), ...team])],
+    reviewers: Object.fromEntries([...repos].filter(([, m]) => m.size).map(([r, m]) => [r, order(m)])),
   };
 }
 
@@ -119,7 +180,8 @@ function mentions(p: RawPull, known: Map<string, Raw>): string[] {
   return [...out];
 }
 
-export function derive(raws: Raw[], now = Date.now()): { plans: Plan[]; items: Item[] } {
+export function derive(raws: Raw[], team: string[] = [], now = Date.now()): { plans: Plan[]; items: Item[] } {
+  const known = new Set(team);
   const all = new Map(raws.map((r) => [rawKey(r), r]));
   const roads: (PlanConfig & { auto?: boolean })[] = [...ROADS];
   const rootPlan = new Map<string, string>();
@@ -247,12 +309,12 @@ export function derive(raws: Raw[], now = Date.now()): { plans: Plan[]; items: I
       conflicts: r.mergeable === "CONFLICTING",
       decision: r.reviewDecision,
       lastCommit: commit?.committedDate ?? null,
+      branch: r.headRefName ?? "",
+      head: r.headRefOid ?? null,
+      outside: !!r.isCrossRepository && !known.has(login(r)),
+      talk: open ? talk(r, known) : [],
       requested: open ? some(r.reviewRequests).flatMap((q) => q.requestedReviewer?.login ?? []) : [],
-      reviews: open
-        ? some(r.latestReviews)
-            .filter((v) => v.author && !BOTS.has(v.author.login))
-            .map((v): Review => ({ by: v.author?.login ?? "ghost", state: v.state as Review["state"], at: v.submittedAt ?? r.updatedAt }))
-        : [],
+      reviews: open ? reviews(r) : [],
       threads: open ? some(r.reviewThreads).filter((t) => !t.isResolved && t.comments.nodes[0]?.author?.login !== RABBIT).length : 0,
       rabbit: open && login(r) !== "dependabot" ? rabbit(r) : null,
       warning: open ? warning(r.body) : null,

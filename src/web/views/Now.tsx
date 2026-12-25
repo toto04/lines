@@ -24,9 +24,7 @@ export function Now() {
   const n: Partial<Record<Action, number>> = {};
   for (const x of d.todo) n[group(x.act)] = (n[group(x.act)] ?? 0) + 1;
   const list = d.todo.filter((x) => !filter || group(x.act) === filter);
-  const back = m.w.runs.filter(
-    (r) => r.state === "question" || (["reported", "failed"].includes(r.state) && !r.seen && r.kind !== "rabbit-trigger"),
-  );
+  const back = m.waiting().filter((r) => r.kind !== "rabbit-trigger");
   const away = m.since(m.w.awaySince);
   const human = away.merged.filter((p) => p.author !== DEPENDABOT);
   const moved = m.w.plans

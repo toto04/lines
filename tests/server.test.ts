@@ -119,7 +119,17 @@ describe("runs", () => {
     await mcp("lines_report", { run: run.id, summary: "Reviewed. Two findings posted." });
     // The dispatcher notices the end later. It must not replace the agent's report.
     await call("POST", "/api/dispatch/update", { run: run.id, state: "reported", summary: "last message" }, agent);
-    expect(s.getRun(run.id)).toMatchObject({ state: "reported", summary: "Reviewed. Two findings posted.", seen: false });
+    expect(s.getRun(run.id)).toMatchObject({ state: "watching", summary: "Reviewed. Two findings posted.", seen: false });
+    await mcp("lines_report", { run: run.id, summary: "Everything is fixed.", finished: true });
+    expect(s.getRun(run.id)).toMatchObject({ state: "reported", summary: "Everything is fixed." });
+  });
+  test("a report says which pull request came out of it", async () => {
+    const s = store(issue("web#1"));
+    const { call, mcp } = setup(s);
+    const run = (await call("POST", "/api/runs", { kind: "work", on: "web#1" })).body as Run;
+    const links = [{ label: "Pull request", url: "https://github.com/PoliNetworkOrg/web/pull/7#issuecomment-1" }];
+    expect((await mcp("lines_report", { run: run.id, summary: "Opened it.", links })).text).toContain("End your turn");
+    expect(s.getRun(run.id)).toMatchObject({ state: "watching", pr: "web#7" });
   });
   test("a cancelled run stops its thread and refuses more notes", async () => {
     const s = store();
@@ -199,12 +209,12 @@ describe("dispatcher", () => {
     const lines: Lines = {
       poll: async () => ({ jobs: [], watch: [] }),
       update: async (u) => void log.push(u),
-      sent: async (id) => void log.push({ sent: id }),
+      sent: async (id, busy) => void log.push(busy ? { busy: id } : { sent: id }),
     };
     const t3: Threads = {
       launch: async (l) => (log.push({ launch: [l.repo, l.base, l.run] }), "th9"),
       say: async (...a) => void log.push({ say: a }),
-      status: async () => ({ running: false, failed: false, last: "All done" }),
+      status: async () => ({ running: false, waiting: false, link: null, failed: false, last: "All done" }),
       ...t,
     };
     return {
@@ -214,6 +224,7 @@ describe("dispatcher", () => {
         t3,
         async (...a) => void log.push({ comment: a }),
         async () => "dev",
+        async (...a) => void log.push({ ask: a }),
       ),
     };
   };
@@ -244,9 +255,42 @@ describe("dispatcher", () => {
   });
   test("an agent that ends without a report is closed on the second look", async () => {
     const { d, log } = make();
-    await d.watch([{ run: "r", thread: "t" }]);
+    const list = [{ run: "r", thread: "t", waiting: false, link: true }];
+    await d.watch(list);
     expect(log).toEqual([]);
-    await d.watch([{ run: "r", thread: "t" }]);
+    await d.watch(list);
     expect(log).toEqual([{ run: "r", state: "reported", summary: "All done" }]);
+  });
+  test("a wake-up never lands in a thread that is busy or shows a question", async () => {
+    const job = { type: "wake", id: "o1", run: "r", thread: "t", text: "News" } as const;
+    const busy = make({ status: async () => ({ running: true, waiting: true, link: null, failed: false, last: null }) });
+    await busy.d.run(job);
+    expect(busy.log).toEqual([{ busy: "o1" }]);
+    const free = make();
+    await free.d.run(job);
+    expect(free.log).toEqual([{ say: ["t", "News"] }, { sent: "o1" }]);
+  });
+  test("a deleted thread doesn't hold up the others forever", async () => {
+    const { d, log } = make({
+      say: async () => {
+        throw new Error("No such thread");
+      },
+    });
+    const job = { type: "say", id: "o1", run: "r", thread: "t", text: "Hi" } as const;
+    for (let i = 0; i < 4; i++) expect(d.run(job)).rejects.toThrow("No such thread");
+    await d.run(job);
+    expect(log).toMatchObject([{ sent: "o1" }, { run: "r", state: "failed" }]);
+  });
+  test("tells Lines that a thread waits for the user, once", async () => {
+    const { d, log } = make({ status: async () => ({ running: true, waiting: true, link: "https://t3/x", failed: false, last: null }) });
+    await d.watch([{ run: "r", thread: "t", waiting: false, link: false }]);
+    await d.watch([{ run: "r", thread: "t", waiting: true, link: true }]);
+    expect(log).toEqual([{ run: "r", waiting: true, link: "https://t3/x" }]);
+  });
+  test("asks for reviews, but only real logins", async () => {
+    const { d, log } = make();
+    await d.run({ type: "ask-review", id: "r", run: "r", repo: "web", number: 1, text: "anna" });
+    await d.run({ type: "ask-review", id: "r", run: "r", repo: "web", number: 1, text: "a -f x=y" });
+    expect(log).toMatchObject([{ ask: ["web", 1, "anna"] }, { state: "reported" }, { state: "failed" }]);
   });
 });

@@ -36,7 +36,7 @@ export interface State {
 }
 
 const PREFS = "lines-prefs";
-const CACHE = "lines-world";
+const CACHE = "lines-world-2";
 const stored = <T>(k: string): Partial<T> => {
   try {
     return JSON.parse(localStorage.getItem(k) ?? "{}") as Partial<T>;
@@ -104,7 +104,7 @@ export function select(key: Key, o: { from?: Element | null; history?: boolean; 
   const trail = o.history || key === s.trail[s.at] ? s.trail : [...s.trail.slice(0, s.at + 1), key];
   const at = o.history ? s.at : trail.length - 1;
   const run = m.run(key);
-  if (run && !run.seen && ["reported", "failed"].includes(run.state)) void send(`runs/${run.id}/seen`);
+  if (run && !run.seen && ["reported", "watching", "failed"].includes(run.state)) void send(`runs/${run.id}/seen`);
   const plan = s.view === "plans" ? m.planOf(key) : undefined;
   const done = () => {
     set({ sel: key, trail, at, sheet: !o.quiet, find: false, ...(plan ? { plan } : {}) });

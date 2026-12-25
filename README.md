@@ -12,10 +12,26 @@ GitHub ──read──▶ Lines (Nayru, behind Cloudflare Access) ◀── you
                    └── dispatcher ──▶ T3 Code ──▶ agents (all on Naydra)
 ```
 
-- **Server** (`src/server`): Bun and SQLite. Reads GitHub every minute and never writes to it.
+- **Server** (`src/server`): Bun and SQLite. Reads GitHub every minute and never writes to it. It asks each repo for its latest changes and only reads those in full, about 400 of the 5,000 points an hour that GitHub allows.
 - **Rules** (`src/shared/logic.ts`): what needs whom, what blocks what. The page, the widgets and the MCP server all use this one file.
 - **Page** (`src/web`): React.
-- **Dispatcher** (`src/dispatcher`): runs on Naydra and only connects outward. It starts T3 Code threads, passes your answers on, and posts CodeRabbit's `review` and `resume` commands. It posts nothing else by itself.
+- **Dispatcher** (`src/dispatcher`): runs on Naydra and only connects outward. It starts T3 Code threads, passes your answers on, posts CodeRabbit's `review` and `resume` commands, and asks people for the reviews you pick. It does nothing else on GitHub by itself.
+
+## Agents that stay with a pull request
+
+An agent ends its turn when its work is posted. From then on Lines watches the pull request, which costs nothing, and writes to the same T3 Code thread when there is something to do (`src/server/follow.ts`).
+
+|          | Wakes up for                                                   | Ends when                                  |
+| -------- | -------------------------------------------------------------- | ------------------------------------------ |
+| Reviewer | new commits, answers in its own threads                        | it approves, or the pull request is closed |
+| Author   | comments by the team and CodeRabbit, failing checks, conflicts | it's merged or closed                      |
+
+- Lines waits until two minutes pass without a change, so several comments make one round. At most three agents are awake at once this way, and one stops after ten rounds until you say "Keep watching".
+- If the thread is busy, for example because you are talking to it, Lines tries again five minutes later.
+- Only people who can be assigned issues in the organization, and CodeRabbit, wake an agent. Messages carry links, never the text of a comment.
+- Pull requests from outside the team are read once. Their code isn't run, and nobody approves them for you.
+- GitHub doesn't let you approve or request changes on your own pull requests, so there a reviewer only comments. It and the author wake each other until the reviewer finds nothing more.
+- What you write yourself on your own pull request wakes nobody: agents use your account, so Lines can't tell you apart. Write in the thread instead.
 
 ## Plans
 

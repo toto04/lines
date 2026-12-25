@@ -1,4 +1,4 @@
-import type { RawIssue, RawPull } from "../src/server/raw";
+import type { RawIssue, RawPull, RawReview } from "../src/server/raw";
 import { Store } from "../src/server/store";
 
 const day = (n: number) => new Date(Date.now() - n * 864e5).toISOString();
@@ -47,6 +47,15 @@ export function pull(
     requested: string[];
     rabbit: RabbitOptions;
     draft: boolean;
+    branch: string;
+    head: string;
+    fork: boolean;
+    checks: string;
+    updated: string;
+    threads: { from: string; last?: string; at?: string; resolved?: boolean }[];
+    reviews: RawReview[];
+    opinions: RawReview[];
+    comments: { from: string; at?: string }[];
   }> = {},
 ): RawPull {
   const r = o.rabbit;
@@ -54,6 +63,7 @@ export function pull(
     isResolved,
     path: "src/a.ts",
     line: 3,
+    latest: nodes([{ author: { login: "coderabbitai" }, createdAt: day(1) }]),
     comments: nodes([
       { author: { login: "coderabbitai" }, body: "_⚠️ Issue_ | _🟠 Major_\n\n**Close the file.**\n\nText.", url: "https://github.com/x" },
     ]),
@@ -65,7 +75,7 @@ export function pull(
     ...ref(k),
     title: o.title ?? `feat: pull ${k}`,
     createdAt: day(3),
-    updatedAt: day(1),
+    updatedAt: o.updated ?? day(1),
     closedAt: done ? day(1) : null,
     mergedAt: done ? day(1) : null,
     body: o.body ?? "",
@@ -78,10 +88,26 @@ export function pull(
     reviewDecision: o.decision ?? null,
     closingIssuesReferences: nodes((o.closes ?? []).map(ref)),
     reviewRequests: nodes((o.requested ?? []).map((login) => ({ requestedReviewer: { login } }))),
-    latestReviews: nodes([]),
+    latestReviews: nodes(o.reviews ?? []),
+    opinions: nodes(o.opinions ?? []),
+    headRefName: o.branch ?? "feature",
+    headRefOid: o.head ?? "aaaaaaaaaa",
+    isCrossRepository: !!o.fork,
+    recent: nodes(
+      (o.comments ?? []).map((c, i) => ({
+        author: { login: c.from },
+        createdAt: c.at ?? new Date().toISOString(),
+        url: `https://github.com/c${i}`,
+      })),
+    ),
     reviewThreads: nodes([
       ...Array.from({ length: r?.open ?? 0 }, () => thread(false)),
       ...Array.from({ length: r?.resolved ?? 0 }, () => thread(true)),
+      ...(o.threads ?? []).map((t, i) => ({
+        ...thread(!!t.resolved),
+        comments: nodes([{ author: { login: t.from }, body: "Hm.", url: `https://github.com/t${i}` }]),
+        latest: nodes([{ author: { login: t.last ?? t.from }, createdAt: t.at ?? new Date().toISOString() }]),
+      })),
     ]),
     comments: nodes(
       r?.comment ? [{ author: { login: "coderabbitai" }, body: r.comment, updatedAt: r.at ?? new Date().toISOString() }] : [],
@@ -91,7 +117,7 @@ export function pull(
         commit: {
           committedDate: day(1),
           statusCheckRollup: {
-            state: "SUCCESS",
+            state: o.checks ?? "SUCCESS",
             contexts: nodes(
               r?.title
                 ? [{ __typename: "CheckRun", name: "CodeRabbit", title: r.title, status: r.status ?? "COMPLETED", conclusion: "SUCCESS" }]
