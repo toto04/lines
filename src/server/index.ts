@@ -25,3 +25,11 @@ const server = Bun.serve({
 });
 console.log(`Lines on http://${server.hostname}:${server.port} (${store.size} issues and PRs stored)`);
 syncer.start();
+
+// The server is the container's first process, which ignores these signals unless it asks for them. Docker would wait 30
+// seconds and then kill it.
+for (const signal of ["SIGTERM", "SIGINT"] as const)
+  process.on(signal, () => {
+    store.db.close();
+    process.exit(0);
+  });
