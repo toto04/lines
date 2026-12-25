@@ -2,11 +2,14 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { Model } from "../shared/logic";
-import type { Key, Note, Question, Run, RunKind, Task, World } from "../shared/types";
-import { derive } from "./derive";
-import { type Raw, rawKey } from "./raw";
+import { isActive, Model } from "../shared/logic";
+import type { Follow, Key, Note, Question, Run, RunKind, Task, World } from "../shared/types";
+import { derive, reviewers } from "./derive";
+import { type Raw, rawKey, tidy } from "./raw";
 
+/** The first dispatcher that can wake agents and ask for reviews says 2. */
+export const DISPATCHER = 2;
+const BUSY_WAIT = 5 * 60_000;
 const AWAY_AFTER = 45 * 60_000;
 export class NotFound extends Error {}
 export class Conflict extends Error {}
@@ -18,14 +21,19 @@ export interface Outgoing {
   id: string;
   run: string;
   thread: string;
-  type: "say" | "stop";
+  /** wake: only if the agent isn't doing something else. The user may be talking to it. */
+  type: "say" | "stop" | "wake";
   text: string;
+  /** For a wake: how things were before, in case the agent is busy and it has to be tried again. */
+  was?: Follow | null;
 }
 
 export class Store {
   readonly db: Database;
   private raws = new Map<Key, Raw>();
-  private derived: ReturnType<typeof derive> | null = null;
+  private stamps = new Map<string, string>();
+  private people: string[] = [];
+  private derived: (ReturnType<typeof derive> & ReturnType<typeof reviewers>) | null = null;
   private listeners = new Set<() => void>();
   version = Date.now();
   sync: World["sync"] = { at: null, error: null, busy: false };
@@ -44,9 +52,11 @@ export class Store {
     this.db.run("CREATE TABLE IF NOT EXISTS mine(key TEXT PRIMARY KEY, text TEXT NOT NULL)");
     this.db.run("CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT NOT NULL)");
     for (const r of this.db.query("SELECT json FROM gh").all() as { json: string }[]) {
-      const raw = JSON.parse(r.json) as Raw;
+      const raw = tidy(JSON.parse(r.json) as Raw);
       this.raws.set(rawKey(raw), raw);
+      this.stamps.set(raw.id, raw.updatedAt);
     }
+    this.people = JSON.parse(this.get("team") ?? "[]");
     this.sync.at = this.get("syncAt");
   }
 
@@ -95,6 +105,7 @@ export class Store {
         const j = JSON.stringify(r);
         if (old && JSON.stringify(old) === j) continue;
         this.raws.set(k, r);
+        this.stamps.set(r.id, r.updatedAt);
         q.run(k, j);
         diff.push(k);
       }
@@ -102,24 +113,40 @@ export class Store {
     if (diff.length) this.derived = null;
     return diff;
   }
+  /** When the stored copy of an issue or PR was last updated on GitHub. */
+  stamp = (id: string) => this.stamps.get(id);
+  setTeam(team: string[]) {
+    this.people = [...new Set([...team, this.me])];
+    this.set("team", JSON.stringify(this.people));
+    this.derived = null;
+  }
+  get team() {
+    return this.people;
+  }
   get size() {
     return this.raws.size;
   }
   openPullIds = () => [...this.raws.values()].filter((r) => r.__typename === "PullRequest" && r.state === "OPEN").map((r) => r.id);
 
   world(): World {
-    const { plans, items } = (this.derived ??= derive([...this.raws.values()]));
+    if (!this.derived) {
+      const raws = [...this.raws.values()];
+      this.derived = { ...derive(raws, this.people), ...reviewers(raws, this.people) };
+    }
+    const { plans, items, team, reviewers: usual } = this.derived;
     return {
       me: this.me,
       now: now(),
       version: this.version,
       sync: this.sync,
-      dispatcher: { at: this.get("dispatcherAt") },
+      dispatcher: { at: this.get("dispatcherAt"), old: Number(this.get("dispatcherV") ?? 1) < DISPATCHER },
       awaySince: this.get("awaySince") ?? new Date(Date.now() - 864e5).toISOString(),
       plans,
       items,
+      team,
+      reviewers: usual,
       tasks: this.all("tasks"),
-      runs: this.all("runs", 100),
+      runs: this.runs().filter((r, i) => i < 100 || isActive(r)),
       questions: this.all("questions", 200),
       notes: this.all("notes", 300),
       mine: Object.fromEntries(
@@ -160,21 +187,21 @@ export class Store {
 
   /* Runs */
   getRun = (i: string) => this.one<Run>("runs", i);
-  addRun(r: { kind: RunKind; on: Key | null; title: string; brief: string; notBefore?: string | null; state?: Run["state"] }): Run {
-    const active = this.all<Run>("runs", 100).find(
-      (x) =>
-        x.on === r.on &&
-        x.kind === r.kind &&
-        r.kind !== "custom" &&
-        r.kind !== "work" &&
-        ["scheduled", "queued", "working", "question"].includes(x.state),
-    );
-    if (active) throw new Conflict("An agent is already on this");
+  addRun(r: { kind: RunKind; on: Key | null; title: string; brief: string } & Partial<Run>): Run {
+    const twin = (x: Run) =>
+      x.on === r.on && x.kind === r.kind && r.kind !== "custom" && r.kind !== "work" && (r.kind !== "ask-review" || x.brief === r.brief);
+    // Two agents that push to the same branch, or review the same commits, would only get in each other's way.
+    const same = (x: Run) => !!r.follow && !!r.pr && x.pr === r.pr && x.follow?.as === r.follow.as;
+    if (this.activeRuns().some((x) => twin(x) || same(x))) throw new Conflict("An agent is already on this");
     const run: Run = {
       id: id("r"),
       state: "queued",
       notBefore: null,
       thread: null,
+      link: null,
+      waiting: false,
+      pr: null,
+      follow: null,
       summary: null,
       links: [],
       error: null,
@@ -189,19 +216,61 @@ export class Store {
   }
   updateRun(i: string, p: Partial<Run>): Run {
     const r = { ...this.getRun(i), ...p, updated: now() };
+    if (r.state !== "working") r.waiting = false;
     this.put("runs", r);
     this.changed();
     return r;
   }
   cancelRun(i: string) {
     const r = this.getRun(i);
-    if (["reported", "failed", "cancelled"].includes(r.state)) throw new Conflict("This run is already over");
-    if (r.thread) this.send(r, "stop", "");
+    if (!isActive(r)) throw new Conflict("This run is already over");
+    for (const x of this.outbox()) if (x.run === i && x.type === "wake") this.sent(x.id);
+    if (r.thread && r.state !== "watching") this.send(r, "stop", "");
     for (const q of this.all<Question>("questions", 200))
       if (q.run === i && !q.answer) this.put("questions", { ...q, answer: "(cancelled)" } as Question);
     return this.updateRun(i, { state: "cancelled" });
   }
-  activeRuns = () => this.all<Run>("runs", 100).filter((r) => ["scheduled", "queued", "working", "question"].includes(r.state));
+  runs = () => this.all<Run>("runs");
+  activeRuns = () => this.runs().filter(isActive);
+
+  /** An agent has finished, for good or for now: with a pull request to follow, Lines keeps watching. */
+  report(i: string, p: { summary: string; links?: Run["links"]; failed?: boolean; finished?: boolean; pr?: Key | null }): Run {
+    const r = this.getRun(i);
+    const on = !!r.follow && !p.failed && !p.finished;
+    const done = this.updateRun(i, {
+      state: p.failed ? "failed" : on ? "watching" : "reported",
+      summary: p.summary,
+      error: p.failed ? p.summary : null,
+      links: p.links ?? r.links,
+      pr: r.pr ?? p.pr ?? null,
+      seen: false,
+    });
+    // Agents write with the user's name. Without this, the one that fixes wouldn't notice what the one that reviews wrote.
+    if (on && done.pr)
+      for (const x of this.activeRuns())
+        if (x.id !== i && x.pr === done.pr && x.follow && x.follow.as !== r.follow?.as)
+          this.updateRun(x.id, { follow: { ...x.follow, nudge: i } });
+    return done;
+  }
+  /** Gives an agent its next round. */
+  wake(i: string, follow: Follow, text: string) {
+    const r = this.getRun(i);
+    if (r.thread) this.send(r, "wake", text, r.follow);
+    this.updateRun(i, r.thread ? { state: "working", notBefore: null, follow } : { state: "queued", notBefore: null, follow, brief: text });
+  }
+  /** The agent was busy with something else. */
+  notNow(o: string, at = Date.now()) {
+    const x = this.one<Outgoing>("outbox", o);
+    this.sent(o);
+    const r = this.getRun(x.run);
+    // It can have reported in the meantime, or been told to stop.
+    if (r.follow && x.was && isActive(r))
+      this.updateRun(r.id, {
+        state: "watching",
+        follow: { ...x.was, nudge: r.follow.nudge ?? x.was.nudge },
+        notBefore: new Date(at + BUSY_WAIT).toISOString(),
+      });
+  }
 
   ask(run: Run, text: string, options: string[]): Question {
     const q: Question = { id: id("q"), run: run.id, on: run.on, text, options, answer: null, created: now() };
@@ -230,8 +299,8 @@ export class Store {
     return full;
   }
 
-  private send(r: Run, type: Outgoing["type"], text: string) {
-    this.put("outbox", { id: id("o"), run: r.id, thread: r.thread as string, type, text } as Outgoing);
+  private send(r: Run, type: Outgoing["type"], text: string, was?: Follow | null) {
+    this.put("outbox", { id: id("o"), run: r.id, thread: r.thread as string, type, text, was } as Outgoing);
   }
   outbox = () => this.all<Outgoing>("outbox").reverse();
   sent(i: string) {

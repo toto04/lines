@@ -1,11 +1,12 @@
 /** Everything about one thing, and the way to everything next to it. */
 import { AnimatePresence, motion } from "motion/react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { age, type Model, plural, refText, uniq } from "../../shared/logic";
+import { age, isActive, type Model, plural, refText, uniq } from "../../shared/logic";
 import type { Action, Issue, Key, Pull, RunKind, Task } from "../../shared/types";
 import { back, close, send, set, toast, useModel, useUI } from "../state";
-import { KIND, RunCard } from "../views/Agents";
+import { face, KIND, PullLine, RunCard } from "../views/Agents";
 import {
+  AskReview,
   countdown,
   cx,
   Face,
@@ -13,6 +14,7 @@ import {
   Go,
   HandOff,
   Mark,
+  Md,
   Mini,
   PlanButton,
   planStyle,
@@ -119,6 +121,8 @@ function MyNote({ k }: { k: Key }) {
 }
 
 const DO: Record<RunKind, [string, string]> = {
+  "look-after": ["agent", "Look after it until it’s merged"],
+  "ask-review": ["ask", "Ask for a review"],
   "rabbit-fix": ["fix", "Fix its comments and push"],
   review: ["review", "Review it and post"],
   "rabbit-trigger": ["clock", "Ask CodeRabbit again"],
@@ -132,7 +136,7 @@ function Deck({ p }: { p: Pull }) {
   const now = useNow();
   const active = m
     .runsOn(p.key)
-    .filter((r) => ["scheduled", "queued", "working", "question"].includes(r.state))
+    .filter(isActive)
     .map((r) => r.kind);
   return (
     <Block title="Tell an agent">
@@ -219,21 +223,8 @@ const Runs = ({ m, k }: { m: Model; k: Key }) => {
   return l.length ? (
     <Block title="Agents on this">
       {l.map((r) => (
-        <Mini key={r.id} k={`run:${r.id}`} act={r.state === "failed" ? "fix" : "agent"}>
-          {KIND[r.kind]},{" "}
-          {
-            (
-              {
-                question: "needs an answer",
-                reported: "reported back",
-                failed: "couldn’t do it",
-                scheduled: "scheduled",
-                queued: "waiting for Naydra",
-                working: "working",
-                cancelled: "",
-              } as const
-            )[r.state]
-          }
+        <Mini key={r.id} k={`run:${r.id}`} act={r.state === "watching" ? "wait" : r.state === "failed" ? "fix" : "agent"}>
+          {KIND[r.kind]}: {face(r)[1]}
         </Mini>
       ))}
     </Block>
@@ -244,10 +235,10 @@ const Notes = ({ m, k }: { m: Model; k: Key }) => {
   return l.length ? (
     <Block title="Notes from agents">
       {l.slice(0, 8).map((n) => (
-        <p key={n.id} className={`said ${n.kind}`}>
-          {n.text}
+        <div key={n.id} className={`said ${n.kind}`}>
+          <Md text={n.text} />
           <small>{age(n.created, m.now)}</small>
-        </p>
+        </div>
       ))}
     </Block>
   ) : null;
@@ -385,7 +376,7 @@ function TaskBody({ t }: { t: Task }) {
       >
         {t.why}
       </Banner>
-      {t.detail && <p className="pre">{t.detail}</p>}
+      {t.detail && <Md text={t.detail} />}
       <div className="btns">
         {!you && t.state === "todo" && (
           <>
@@ -480,6 +471,11 @@ function PullBody({ p }: { p: Pull }) {
           {p.warning}
         </div>
       )}
+      {n && p.author === m.w.me && !p.draft && m.candidates(p).length > 0 && (
+        <Block title="Ask for a review" side={p.requested.length > 0 && `asked ${p.requested.join(", ")}`}>
+          <AskReview p={p} />
+        </Block>
+      )}
       <RabbitCard p={p} />
       {n && <Deck p={p} />}
       <Block title="How it connects" side={m.behind(p.key) > 1 && `${m.behind(p.key)} wait on it`}>
@@ -551,6 +547,8 @@ function IssueBody({ i }: { i: Issue }) {
       .map((d) => ({ k: d, rel: "then opens the way to", dash: true })),
     { k: `plan:${i.plan}`, rel: "part of" },
   ];
+  // A new one may not say yet which issue it closes, but its run does.
+  const pulls = uniq([...m.solving(i.key).map((p) => p.key), ...m.runsOn(i.key).flatMap((r) => r.pr ?? [])]).filter((k) => m.pull(k));
   const from = tasks.filter((t) => t.from === i.key && !t.gates.includes(i.key));
   return (
     <>
@@ -564,6 +562,13 @@ function IssueBody({ i }: { i: Issue }) {
       <Banner act={act} title={title}>
         {why}
       </Banner>
+      {pulls.length > 0 && (
+        <Block title={pulls.length === 1 ? "Its pull request" : "Its pull requests"}>
+          {pulls.map((p) => (
+            <PullLine key={p} m={m} k={p} />
+          ))}
+        </Block>
+      )}
       {i.excerpt && <p>{i.excerpt}</p>}
       {i.open && (
         <div className="btns">
@@ -625,7 +630,7 @@ function Body({ k }: { k: Key }) {
         <RunCard r={r} plain />
         {r.brief && (
           <Block title="What you asked">
-            <p className="note pre">{r.brief}</p>
+            <Md className="note" text={r.brief} />
           </Block>
         )}
         <Notes m={m} k={k} />

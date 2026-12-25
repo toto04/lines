@@ -2,7 +2,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
-import { keyUrl, type Model } from "../shared/logic";
+import { keyUrl, type Model, pullIn } from "../shared/logic";
 import type { Key, Run } from "../shared/types";
 import { Conflict, NotFound, type Store } from "./store";
 
@@ -11,8 +11,10 @@ const INSTRUCTIONS = `Lines is the user's overview of PoliNetwork's work: pull r
 - Start with lines_context to see an item's plan, what it blocks, open to-dos and what other agents already noted.
 - lines_todo: something only a person can do or decide (ask the Direttivo, check with a real account, run something in production). One to-do per action. Include a message ready to send when somebody has to be asked. Check lines_context first so you don't add one twice.
 - lines_note: a fact worth keeping about an item, or progress on long work. Not every step.
-- lines_ask: you can't go on without the user's choice. Then end your turn: the answer arrives as a new message in this thread.
-- lines_report: once, at the end. What changed and what is left, in a few plain sentences.
+- For a choice that is the user's, use your own question tool: Lines shows them that this thread waits. Without one, use lines_ask and end your turn: the answer arrives as a new message in this thread.
+- lines_report: at the end, or at the end of each round if Lines watches a pull request for you. What changed and what is left, in a few plain sentences.
+
+Texts are Markdown. Use links, lists and code blocks where they help, and write PRs and issues as repo#12: Lines turns them into links.
 
 If your brief has a run id, pass it as "run" every time. Write for someone who was away for hours and has ten seconds. Never put secrets or personal data here.`;
 
@@ -41,7 +43,13 @@ function context(m: Model, k: Key) {
           state: i.state,
           needs: need && { action: need.verb, why: need.why, from: need.by },
           closes: i.closes.map(short),
-          codeRabbit: i.rabbit && { state: i.rabbit.state, open: i.rabbit.open, nextReviewAt: i.rabbit.lifts, findings: i.rabbit.findings },
+          codeRabbit: i.rabbit && {
+            state: i.rabbit.state,
+            open: i.rabbit.open,
+            onlyInReviewText: i.rabbit.extra,
+            nextReviewAt: i.rabbit.lifts,
+            findings: i.rabbit.findings,
+          },
           descriptionWarns: i.warning,
         }),
     opensTheWayTo: m.dependents(k).map(short),
@@ -59,7 +67,7 @@ function context(m: Model, k: Key) {
   };
 }
 
-function build(store: Store): McpServer {
+function build(store: Store, poke: () => unknown): McpServer {
   const s = new McpServer({ name: "lines", version: "1.0.0" }, { instructions: INSTRUCTIONS });
   const ok = (v: unknown) => ({ content: [{ type: "text" as const, text: typeof v === "string" ? v : JSON.stringify(v, null, 1) }] });
   /** Mistakes an agent can correct come back as text, not as a protocol error. */
@@ -119,7 +127,11 @@ function build(store: Store): McpServer {
         title: z.string().min(4).max(120).describe('Starts with a verb: "Choose which group signals we may use"'),
         who: z.string().min(2).max(40).describe('Who has to act or answer: "You" (the user), "Direttivo", "DPO", a GitHub login'),
         why: z.string().max(160).describe("Why it matters or what it holds up, in one line"),
-        detail: z.string().max(3000).default("").describe("What they need to know to do it"),
+        detail: z
+          .string()
+          .max(6000)
+          .default("")
+          .describe("What they need to know to do it, in Markdown: numbered steps, links to the exact pages, commands in code blocks"),
         on: key.optional().describe("The PR or issue it comes from"),
         gates: z.array(key).max(20).default([]).describe("PRs and issues that can't move until this is done"),
         message: z
@@ -162,7 +174,7 @@ function build(store: Store): McpServer {
         id: z.string().max(40),
         title: z.string().min(4).max(120).optional(),
         why: z.string().max(160).optional(),
-        detail: z.string().max(3000).optional(),
+        detail: z.string().max(6000).optional(),
         message: z.string().max(4000).optional(),
         gates: z.array(key).max(20).optional(),
         state: z.enum(["todo", "asked", "done"]).optional(),
@@ -247,39 +259,50 @@ function build(store: Store): McpServer {
         title: z.string().max(120).optional().describe("Only without a run id: what you worked on"),
         summary: z.string().min(10).max(2000),
         links: z.array(link).max(8).default([]),
+        pr: key.optional().describe("The pull request you opened"),
+        finished: z.boolean().default(false).describe("Only if Lines watches a pull request for you: stop watching, nothing is left to do"),
         failed: z.boolean().default(false).describe("You couldn't do it. The summary says why."),
       },
     },
-    safe((a: { run?: string; on?: string; title?: string; summary: string; links: z.infer<typeof link>[]; failed: boolean }) => {
-      let r = theRun(a.run);
-      if (r) alive(r);
-      else {
-        const on = known(a.on);
-        r = store.addRun({
-          kind: "custom",
-          on,
-          title: a.title ?? (on ? (store.model().title(on) ?? on) : "Work from T3 Code"),
-          brief: "",
-          state: "working",
-        });
-      }
-      store.updateRun(r.id, {
-        state: a.failed ? "failed" : "reported",
-        summary: a.summary,
-        error: a.failed ? a.summary : null,
-        links: a.links,
-        seen: false,
-      });
-      return "The user has your report";
-    }),
+    safe(
+      (a: {
+        run?: string;
+        on?: string;
+        title?: string;
+        summary: string;
+        links: z.infer<typeof link>[];
+        pr?: string;
+        finished: boolean;
+        failed: boolean;
+      }) => {
+        let r = theRun(a.run);
+        if (r) alive(r);
+        else {
+          const on = known(a.on);
+          r = store.addRun({
+            kind: "custom",
+            on,
+            title: a.title ?? (on ? (store.model().title(on) ?? on) : "Work from T3 Code"),
+            brief: "",
+            state: "working",
+          });
+        }
+        const wrote = r.kind === "review" ? null : (a.pr ?? a.links.map((l) => pullIn(l.url)).find((x) => x !== null));
+        const done = store.report(r.id, { summary: a.summary, links: a.links, failed: a.failed, finished: a.finished, pr: wrote ?? null });
+        poke();
+        return done.state === "watching"
+          ? "The user has your report. End your turn: Lines writes to you here when something happens on the pull request."
+          : "The user has your report";
+      },
+    ),
   );
   return s;
 }
 
 /** Every request gets its own server: nothing to clean up, and any replica can answer. */
-export async function handleMcp(store: Store, req: Request): Promise<Response> {
+export async function handleMcp(store: Store, req: Request, poke: () => unknown): Promise<Response> {
   if (req.method !== "POST") return new Response(null, { status: 405, headers: { allow: "POST" } });
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-  await build(store).connect(transport);
+  await build(store, poke).connect(transport);
   return transport.handleRequest(req);
 }

@@ -16,6 +16,10 @@ export interface Launch {
 export interface ThreadStatus {
   /** Still busy, or waiting for something inside T3 Code. */
   running: boolean;
+  /** It shows a question or a confirmation. */
+  waiting: boolean;
+  /** Opens it in T3 Code. */
+  link: string | null;
   failed: boolean;
   last: string | null;
 }
@@ -106,12 +110,14 @@ export class T3 implements Threads {
   }
   async status(thread: string): Promise<ThreadStatus> {
     const d = JSON.parse(await this.exec(["t3", "thread", "show", thread, "--messages", "4", "--json"])) as {
-      thread: { status: string; activeRunId: string | null; pendingRequestCount: number };
+      thread: { status: string; activeRunId: string | null; pendingRequestCount: number; link?: string };
       messages: { role: string; text: string }[];
     };
     const { status, activeRunId, pendingRequestCount } = d.thread;
     return {
       running: !!activeRunId || pendingRequestCount > 0 || !["completed", "failed", "error", "interrupted", "cancelled"].includes(status),
+      waiting: pendingRequestCount > 0,
+      link: d.thread.link?.startsWith("https://") ? d.thread.link : null,
       failed: status !== "completed",
       last: d.messages.filter((m) => m.role === "assistant").at(-1)?.text ?? null,
     };

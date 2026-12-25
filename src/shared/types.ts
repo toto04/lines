@@ -38,12 +38,31 @@ export interface Rabbit {
   /** Commits were pushed after its last review. */
   stale: boolean;
   findings: Finding[];
+  /** Findings that are only in the text of its latest review. They have no thread, so nobody can resolve them. */
+  extra: number;
 }
 
 export interface Review {
   by: string;
   state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED" | "PENDING";
   at: string;
+  /** When they approved or asked for changes. `at` moves on when they only comment later. */
+  decided: string;
+  /** The commit it looked at. */
+  commit: string | null;
+}
+
+/**
+ * Something on a pull request that waits for a reaction: an open thread, a review or a comment. Only from the team and
+ * CodeRabbit. The repos are public, and nobody else may set an agent in motion.
+ */
+export interface Talk {
+  kind: "thread" | "review" | "comment";
+  from: string;
+  /** Who spoke last. */
+  last: string;
+  at: string;
+  url: string;
 }
 
 interface Base {
@@ -80,6 +99,12 @@ export interface Pull extends Base {
   conflicts: boolean;
   decision: string | null;
   lastCommit: string | null;
+  branch: string;
+  /** The newest commit. */
+  head: string | null;
+  /** From a fork of somebody outside the team. */
+  outside: boolean;
+  talk: Talk[];
   requested: string[];
   reviews: Review[];
   /** Open review threads started by people. CodeRabbit's are in `rabbit`. */
@@ -113,15 +138,33 @@ export interface Task {
   updated: string;
 }
 
-export type RunKind = "review" | "rabbit-fix" | "rabbit-trigger" | "prepare" | "work" | "custom";
+export type RunKind = "review" | "look-after" | "ask-review" | "rabbit-fix" | "rabbit-trigger" | "prepare" | "work" | "custom";
 export type RunState =
   | "scheduled" // waits for `notBefore`
   | "queued" // waits for the dispatcher
   | "working"
   | "question" // waits for the user
+  | "watching" // done for now: Lines wakes it when something happens on its pull request
   | "reported"
   | "failed"
   | "cancelled";
+
+/** How a run stays with its pull request. Lines watches, so the agent costs nothing while it waits. */
+export interface Follow {
+  as: "reviewer" | "author";
+  /** When the user asked for it. An approval from before doesn't end it. */
+  from: string;
+  /** What happened before this has been handed over already. */
+  since: string;
+  /** The newest commit the agent knows. */
+  sha: string | null;
+  /** The commit it was last told failing checks or conflicts about. */
+  failed: string | null;
+  clash: string | null;
+  /** The user's other agent has reviewed the pull request. Its comments carry the user's name, so they need their own signal. */
+  nudge: string | null;
+  rounds: number;
+}
 
 export interface Run {
   id: string;
@@ -133,6 +176,13 @@ export interface Run {
   notBefore: string | null;
   /** T3 Code thread. */
   thread: string | null;
+  /** Opens the thread in T3 Code. */
+  link: string | null;
+  /** The thread shows a question or a confirmation in T3 Code. */
+  waiting: boolean;
+  /** The pull request it opened or takes care of. */
+  pr: Key | null;
+  follow: Follow | null;
   summary: string | null;
   links: { label: string; url: string }[];
   error: string | null;
@@ -166,11 +216,16 @@ export interface World {
   now: string;
   version: number;
   sync: { at: string | null; error: string | null; busy: boolean };
-  dispatcher: { at: string | null };
+  /** `old`: it runs a version that can't wake agents or ask for reviews yet. */
+  dispatcher: { at: string | null; old: boolean };
   /** Start of the time you were away, kept until the next long absence. */
   awaySince: string;
   plans: Plan[];
   items: Item[];
+  /** People who can be asked for a review, the busiest reviewers first. */
+  team: string[];
+  /** Who has reviewed in each repo lately, most often first. */
+  reviewers: Record<string, string[]>;
   tasks: Task[];
   runs: Run[];
   questions: Question[];

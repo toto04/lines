@@ -22,7 +22,7 @@ const t3 = new T3({
     if (c.includes("thread start")) return JSON.stringify({ threadId: "th1" });
     if (c.includes("thread show"))
       return JSON.stringify({
-        thread: { status: "completed", activeRunId: null, pendingRequestCount: 0 },
+        thread: { status: "completed", activeRunId: null, pendingRequestCount: 0, link: "https://app.t3.codes/threads/e/th1" },
         messages: [
           { role: "assistant", text: "first" },
           { role: "user", text: "you" },
@@ -49,5 +49,11 @@ test("says what to do when T3 Code doesn't know the repo", async () => {
   expect(t3.launch({ title: "T", message: "M", repo: "nope", run: "r4" })).rejects.toThrow("Clone nope");
 });
 test("reads the last thing the agent said", async () => {
-  expect(await t3.status("th1")).toEqual({ running: false, failed: false, last: "last" });
+  expect(await t3.status("th1")).toEqual({
+    running: false,
+    waiting: false,
+    failed: false,
+    last: "last",
+    link: "https://app.t3.codes/threads/e/th1",
+  });
 });

@@ -140,6 +140,7 @@ export function Finder() {
 
 const NOTE: Partial<Record<RunKind, string>> = {
   review: "The review appears on GitHub under your name, like the ones your agents already post.",
+  "look-after": "The agent pushes to the pull request’s branch and answers under your name. It never merges.",
   "rabbit-fix": "The agent pushes to the pull request’s branch and answers under your name.",
 };
 export function Compose({ c }: { c: Composer }) {
@@ -147,10 +148,23 @@ export function Compose({ c }: { c: Composer }) {
   const link = useDispatcher();
   const [text, setText] = useState(() => (c.key ? m.brief(c.kind, c.key) : ""));
   const [busy, setBusy] = useState(false);
+  const [stay, setStay] = useState(true);
+  const p = c.key ? m.pull(c.key) : undefined;
+  const mine = p?.author === m.w.me;
+  const follow =
+    c.kind === "review" && p && !p.outside
+      ? mine
+        ? "Look again after every fix, until nothing is left"
+        : "Look again after every fix, then approve it"
+      : c.kind === "look-after"
+        ? "Keep going until it’s merged"
+        : c.kind === "work" && c.key && m.issue(c.key)
+          ? "Then look after the pull request until it’s merged"
+          : null;
   const submit = async (el: Element) => {
     const sparks = sparksFrom(el, "--agent");
     setBusy(true);
-    const ok = await send("runs", { kind: c.kind, on: c.key, brief: text });
+    const ok = await send("runs", { kind: c.kind, on: c.key, brief: text, ...(follow ? { follow: stay } : {}) });
     setBusy(false);
     if (!ok) return;
     sparks();
@@ -186,6 +200,24 @@ export function Compose({ c }: { c: Composer }) {
             }}
           />
         </label>
+        {follow && (
+          <label className="switch">
+            <input type="checkbox" role="switch" aria-checked={stay} checked={stay} onChange={(e) => setStay(e.target.checked)} />
+            <span>
+              {follow}
+              <small>
+                {c.kind === "review"
+                  ? mine
+                    ? "GitHub doesn’t let you approve your own pull request, so it only comments."
+                    : "It wakes up for new commits and answers. T3 Code asks you before it approves."
+                  : "It wakes up for comments from CodeRabbit and the team, failing checks and conflicts."}
+              </small>
+            </span>
+          </label>
+        )}
+        {p?.outside && c.kind === "review" && (
+          <p className="soft">The author isn’t on the team: the agent only reads the code and never approves it.</p>
+        )}
         {NOTE[c.kind] && <p className="soft">{NOTE[c.kind]}</p>}
         <footer>
           <button type="button" className="btn" onClick={() => set({ compose: null })}>
