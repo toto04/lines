@@ -35,6 +35,7 @@ Look at UI changes in dark, light and at 390 px wide before you call them done.
 - `src/server/derive.ts` is pure: GitHub's data in, items out.
 - Colour has meaning. Action colours (`--merge`, `--review`, …) are only for actions, plan colours only for plans.
 - Every animation stops with `prefers-reduced-motion`.
+- Hover effects on cards go inside `@media (hover: hover)`. On a phone every touch would set them off.
 - React effects must not return the result of `scrollTo` or `scrollIntoView`. New browsers return a promise there, and React then tries to call it.
 
 ## Never
