@@ -20,6 +20,7 @@ const RABBIT = "coderabbitai";
 
 export const follow = (as: Follow["as"], o: Partial<Follow> = {}): Follow => ({
   as,
+  from: new Date().toISOString(),
   since: "",
   sha: null,
   failed: null,
@@ -96,6 +97,10 @@ export function fullBrief(m: Model, r: Run): string {
   // A run that starts with a wake-up has all of this in its text already.
   if (r.follow?.rounds) return r.brief;
   if (r.kind === "review" && p) out.push(reviewerRules(p, m.w.me));
+  else if (p?.outside)
+    out.push(
+      `The author isn't on the team. Only read the code: don't check it out, install it or run it. If something has to change, tell me what instead of changing it.`,
+    );
   if (r.kind === "look-after") out.push(AUTHOR_RULES);
   if (r.follow) out.push(watched(r, p ? "the pull request" : "the pull request you open"));
   return out.join("\n\n");
@@ -104,10 +109,12 @@ export function fullBrief(m: Model, r: Run): string {
 export function wakeText(m: Model, r: Run, p: Pull, list: string[]): string {
   const at = `${p.key} (${prUrl(p)})`;
   const reviewer = r.follow?.as === "reviewer";
-  // The first round of a run that has only watched so far: the user's own words come first.
-  const head = r.follow?.rounds
-    ? `There is news on ${at}, which you ${reviewer ? "review" : "look after"} for me:`
-    : `${r.brief}\n\nOpen now:`;
+  // The first round of a run that has only watched so far: the user's own words come first. A run that has worked already
+  // did what its brief says, and "open a pull request" must not reach it twice.
+  const head =
+    r.kind === "look-after" && !r.follow?.rounds && !r.summary
+      ? `${r.brief}\n\nOpen now:`
+      : `There is news on ${at}, which you ${reviewer ? "review" : "look after"} for me:`;
   return [
     `${head}\n${list.map((l) => `- ${l}`).join("\n")}`,
     reviewer ? `${AGAIN} ${reviewerRules(p, m.w.me)}` : AUTHOR_RULES,
@@ -148,7 +155,7 @@ export function followTick(store: Store, at = Date.now()) {
       if (store.sync.at && +new Date(store.sync.at) > +new Date(r.updated) + MIN) store.updateRun(r.id, { state: "reported" });
       continue;
     }
-    const approved = f.as === "reviewer" && p.reviews.some((v) => v.by === me && v.state === "APPROVED" && v.at > r.created);
+    const approved = f.as === "reviewer" && p.reviews.some((v) => v.by === me && v.state === "APPROVED" && v.decided > f.from);
     if (p.state !== "open" || approved || p.outside || (f.as === "author" && p.author !== me)) {
       store.updateRun(r.id, { state: "reported", follow: null });
       continue;
@@ -157,6 +164,8 @@ export function followTick(store: Store, at = Date.now()) {
     // One at a time: a review of half a fix helps nobody.
     const other = (x: Run) => x.id !== r.id && x.pr === p.key && ["queued", "working"].includes(x.state) && x.kind !== "ask-review";
     if (store.activeRuns().some(other)) continue;
+    // What the agents did in the last round has to be in the copy of GitHub first. Otherwise it looks like news.
+    if ((f.since || f.rounds || f.nudge) && store.sync.at && store.sync.at < r.updated) continue;
     const list = news(m, p, f);
     if (!list.length) continue;
     // Right after the user asked, there is nothing to wait for.

@@ -113,27 +113,33 @@ export function rabbit(p: RawPull): Rabbit {
 
 /** The latest review of each person. Commenting after an approval or a request for changes doesn't take it back. */
 function reviews(p: RawPull): Review[] {
-  const opinion = new Map(some(p.opinions).map((v) => [login(v), v.state]));
+  const opinions = new Map(some(p.opinions).map((v) => [login(v), v]));
   return some(p.latestReviews)
     .filter((v) => v.author && !BOTS.has(v.author.login))
-    .map((v) => ({
-      by: login(v),
-      state: ((v.state === "COMMENTED" && opinion.get(login(v))) || v.state) as Review["state"],
-      at: v.submittedAt ?? p.updatedAt,
-      commit: v.commit?.oid ?? null,
-    }));
+    .map((v) => {
+      const opinion = (v.state === "COMMENTED" && opinions.get(login(v))) || v;
+      return {
+        by: login(v),
+        state: opinion.state as Review["state"],
+        at: v.submittedAt ?? p.updatedAt,
+        decided: opinion.submittedAt ?? p.updatedAt,
+        commit: v.commit?.oid ?? null,
+      };
+    });
 }
 
 /** What the team and CodeRabbit said. Everybody else is left out on purpose: see `Talk`. */
 function talk(p: RawPull, team: Set<string>): Talk[] {
   const out: Talk[] = [];
   const add = (kind: Talk["kind"], from: string, last: string, at: string | null, url?: string) => {
-    if (at && url && (team.has(last) || (last === RABBIT && kind !== "comment"))) out.push({ kind, from, last, at, url });
+    // CodeRabbit answers anybody who mentions it, so in a stranger's thread its answer doesn't count either.
+    const counts = team.has(last) || (last === RABBIT && kind !== "comment" && (from === RABBIT || team.has(from)));
+    if (at && url && counts) out.push({ kind, from, last, at, url });
   };
   for (const t of some(p.reviewThreads)) {
     const first = t.comments.nodes[0];
     const last = t.latest?.nodes[0];
-    if (!t.isResolved && first && last) add("thread", login(first), login(last), last.createdAt, first.url);
+    if (!t.isResolved && first && last) add("thread", login(first), login(last), last.publishedAt ?? last.createdAt, first.url);
   }
   for (const v of some(p.latestReviews)) {
     const by = login(v);

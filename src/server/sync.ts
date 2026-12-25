@@ -8,7 +8,7 @@ import type { Store } from "./store";
 
 const FULL_EVERY = 24 * 36e5;
 /** Raise it when the fragments in github.ts ask for something new, so that everything is read again once. */
-const SHAPE = "2";
+const SHAPE = "3";
 const TRIGGER_TIMEOUT = 20 * 60_000;
 
 export class Syncer {
@@ -60,7 +60,7 @@ export class Syncer {
       if (!env.githubToken) throw new Error("GITHUB_TOKEN is not set");
       if (quota.remaining < 300 && new Date(quota.resetAt) > started) throw new Error(`Waiting for GitHub's quota until ${quota.resetAt}`);
       if (!full || store.get("shape") !== SHAPE || +started - +new Date(full) > FULL_EVERY) {
-        const team = await fetchTeam();
+        const team = await fetchTeam(store.team);
         if (team.length) store.setTeam(team);
         diff += store.saveRaw(await fetchAll(60)).length;
         store.set("shape", SHAPE);

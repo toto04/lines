@@ -79,8 +79,9 @@ let wait = 0;
 for (;;) {
   try {
     const { jobs, watch } = await lines.poll();
-    wait = 0;
     for (const j of jobs) await d.run(j);
+    // Only now: a job that fails is tried again after longer and longer waits, which gives T3 Code time to restart.
+    wait = 0;
     if (Date.now() - looked > 20_000) {
       looked = Date.now();
       await d.watch(watch);

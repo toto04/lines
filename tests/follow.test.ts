@@ -111,6 +111,41 @@ describe("an agent that wrote a pull request", () => {
     followTick(s, T0 + 40 * 60_000);
     expect(wakes()).toHaveLength(1);
   });
+  test("doesn't wake when CodeRabbit answers a stranger", async () => {
+    const run = await handed();
+    s.saveRaw([mine(run, { threads: [{ from: "mallory", last: "coderabbitai", at: at(1) }], updated: at(1) })]);
+    followTick(s, T0 + 10 * 60_000);
+    expect(wakes()).toEqual([]);
+  });
+  test("hears about a review that was drafted before the last round and submitted after it", async () => {
+    const run = await handed();
+    s.saveRaw([mine(run, { threads: [{ from: "bruno", at: at(5) }], updated: at(5) })]);
+    followTick(s, T0 + 10 * 60_000);
+    await round(run);
+    s.saveRaw([mine(run, { threads: [{ from: "anna", at: at(3), published: at(20) }], updated: at(20) })]);
+    followTick(s, T0 + 30 * 60_000);
+    expect(wakes()[0]?.text).toContain("anna opened a thread");
+  });
+  test("isn't told again to open a pull request", async () => {
+    const run = await handed();
+    s.saveRaw([mine(run, { checks: "FAILURE" })]);
+    followTick(s);
+    expect(wakes()[0]?.text).toMatch(/^There is news on web#2/);
+  });
+  test("waits until GitHub was read again after its report", async () => {
+    const run = await handed();
+    s.saveRaw([mine(run, { checks: "FAILURE" })]);
+    followTick(s, T0 - 60 * 60_000);
+    for (const o of s.outbox()) s.sent(o.id);
+    const f = s.getRun(run).follow;
+    s.updateRun(run, { state: "watching", follow: f && { ...f, failed: null } });
+    s.sync = { at: at(-1), error: null, busy: false };
+    followTick(s);
+    expect(wakes()).toEqual([]);
+    s.sync = { at: at(1), error: null, busy: false };
+    followTick(s);
+    expect(wakes()).toHaveLength(1);
+  });
   test("hears about failing checks and conflicts once per commit", async () => {
     const run = await handed();
     s.saveRaw([mine(run, { checks: "FAILURE", conflicts: true })]);
@@ -242,6 +277,24 @@ describe("an agent that reviews", () => {
     followTick(s);
     expect(s.getRun(run)).toMatchObject({ state: "reported", follow: null });
   });
+  test("an approval from before doesn't end it, not even after a comment", async () => {
+    const old = review("me", "APPROVED", { at: at(-60) });
+    const { run } = await reviewing({ reviews: [old], opinions: [old], head: "bbbbbbbbbb" });
+    s.saveRaw([theirs({ reviews: [review("me", "COMMENTED", { at: at(5) })], opinions: [old], head: "bbbbbbbbbb" })]);
+    await round(run);
+    followTick(s);
+    expect(s.getRun(run).state).toBe("watching");
+  });
+  test("can go on after it approved", async () => {
+    const { run } = await reviewing();
+    const ok = review("me", "APPROVED", { at: new Date().toISOString() });
+    s.updateRun(run, { thread: "th1", state: "reported", follow: null });
+    s.saveRaw([theirs({ reviews: [ok], opinions: [ok], head: "bbbbbbbbbb" })]);
+    await Bun.sleep(5);
+    await post(`/api/runs/${run}/watch`, { on: true });
+    expect(s.getRun(run).state).toBe("working");
+    expect(wakes()[0]?.text).toContain("New commits since your last review");
+  });
   test("hears answers in its own threads", async () => {
     const { run } = await reviewing();
     await round(run);
@@ -259,6 +312,8 @@ describe("an agent that reviews", () => {
     const text = (await poll())[0]?.text ?? "";
     expect(text).toContain("don't check it out, install it or run it");
     expect(text).not.toContain("Lines watches");
+    await post("/api/runs", { kind: "work", on: "web#5" });
+    expect((await poll())[1]?.text ?? "").toContain("don't check it out, install it or run it");
   });
   test("on the user's own pull request, it and the one that fixes wake each other until it says finished", async () => {
     start(pull("web#5", { author: "me" }));

@@ -46,6 +46,8 @@ export interface Review {
   by: string;
   state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED" | "PENDING";
   at: string;
+  /** When they approved or asked for changes. `at` moves on when they only comment later. */
+  decided: string;
   /** The commit it looked at. */
   commit: string | null;
 }
@@ -150,6 +152,8 @@ export type RunState =
 /** How a run stays with its pull request. Lines watches, so the agent costs nothing while it waits. */
 export interface Follow {
   as: "reviewer" | "author";
+  /** When the user asked for it. An approval from before doesn't end it. */
+  from: string;
   /** What happened before this has been handed over already. */
   since: string;
   /** The newest commit the agent knows. */

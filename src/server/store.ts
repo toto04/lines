@@ -120,6 +120,9 @@ export class Store {
     this.set("team", JSON.stringify(this.people));
     this.derived = null;
   }
+  get team() {
+    return this.people;
+  }
   get size() {
     return this.raws.size;
   }

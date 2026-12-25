@@ -43,9 +43,19 @@ const refs = (m: Model) => () => (tree: Node) => {
   walk(tree);
 };
 
+/** Agents write these addresses, and a broken one must not take the page down. */
+function keyIn(href: string) {
+  if (!href.startsWith("#now/")) return thingIn(href);
+  try {
+    return decodeURIComponent(href.slice(5));
+  } catch {
+    return null;
+  }
+}
+
 function Link({ href = "", children }: { href?: string; children?: ReactNode }) {
   const m = useModel();
-  const inside = href.startsWith("#now/") ? decodeURIComponent(href.slice(5)) : thingIn(href);
+  const inside = keyIn(href);
   const known = inside && m.byKey.has(inside);
   return (
     <a

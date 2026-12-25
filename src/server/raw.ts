@@ -40,7 +40,8 @@ export interface RawThread {
   path: string;
   line: number | null;
   comments: Nodes<{ author: { login: string } | null; body: string; url: string }>;
-  latest: Nodes<{ author: { login: string } | null; createdAt: string }>;
+  /** `createdAt` is when it was drafted. Nobody else sees it before `publishedAt`, when the review is submitted. */
+  latest: Nodes<{ author: { login: string } | null; createdAt: string; publishedAt?: string | null }>;
 }
 export interface RawReview {
   author: { login: string } | null;

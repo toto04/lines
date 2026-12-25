@@ -52,7 +52,7 @@ export function pull(
     fork: boolean;
     checks: string;
     updated: string;
-    threads: { from: string; last?: string; at?: string; resolved?: boolean }[];
+    threads: { from: string; last?: string; at?: string; published?: string; resolved?: boolean }[];
     reviews: RawReview[];
     opinions: RawReview[];
     comments: { from: string; at?: string }[];
@@ -106,7 +106,7 @@ export function pull(
       ...(o.threads ?? []).map((t, i) => ({
         ...thread(!!t.resolved),
         comments: nodes([{ author: { login: t.from }, body: "Hm.", url: `https://github.com/t${i}` }]),
-        latest: nodes([{ author: { login: t.last ?? t.from }, createdAt: t.at ?? new Date().toISOString() }]),
+        latest: nodes([{ author: { login: t.last ?? t.from }, createdAt: t.at ?? new Date().toISOString(), publishedAt: t.published }]),
       })),
     ]),
     comments: nodes(

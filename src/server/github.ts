@@ -10,7 +10,7 @@ closingIssuesReferences(first:20){nodes{number repository{name}}}
 reviewRequests(first:10){nodes{requestedReviewer{... on User{login}}}}
 latestReviews(first:15){nodes{author{login} state submittedAt url body commit{oid}}}
 opinions:latestOpinionatedReviews(first:15){nodes{author{login} state submittedAt}}
-reviewThreads(first:100){nodes{isResolved path line comments(first:1){nodes{author{login} body url}} latest:comments(last:1){nodes{author{login} createdAt}}}}
+reviewThreads(first:100){nodes{isResolved path line comments(first:1){nodes{author{login} body url}} latest:comments(last:1){nodes{author{login} createdAt publishedAt}}}}
 comments(first:12){nodes{author{login} body updatedAt}}
 recent:comments(last:15){nodes{author{login} createdAt url}}
 commits(last:1){nodes{commit{committedDate statusCheckRollup{state contexts(first:60){nodes{__typename ... on CheckRun{name title status conclusion} ... on StatusContext{context description state}}}}}}}}`;
@@ -179,8 +179,11 @@ export async function fetchByIds(ids: string[]): Promise<Raw[]> {
   return out;
 }
 
-/** Everybody who can be assigned work in one of the repos: the team, as far as Lines is concerned. */
-export async function fetchTeam(): Promise<string[]> {
+/**
+ * Everybody who can be assigned work in one of the repos: the team, as far as Lines is concerned. When a repo doesn't
+ * answer, everybody in `known` stays: the list lasts a day, and who is missing counts as a stranger.
+ */
+export async function fetchTeam(known: string[]): Promise<string[]> {
   const out = new Set<string>();
   const left = await repos();
   while (left.length)
@@ -190,7 +193,10 @@ export async function fetchTeam(): Promise<string[]> {
           headers: { authorization: `Bearer ${env.githubToken}`, accept: "application/vnd.github+json", "user-agent": "lines" },
           signal: AbortSignal.timeout(20_000),
         });
-        if (!res.ok) return;
+        if (!res.ok) {
+          for (const u of known) out.add(u);
+          return;
+        }
         for (const u of (await res.json()) as { login: string; type: string }[]) if (u.type === "User") out.add(u.login);
       }),
     );
