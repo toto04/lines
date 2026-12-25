@@ -1,6 +1,7 @@
 /** Runs on plain Node as well as Bun: no dependencies, only syntax Node can strip, and imports with their extension. */
 import { setTimeout as sleep } from "node:timers/promises";
 import { type Comment, Dispatcher, type Lines } from "./dispatch.ts";
+import { relay } from "./relay.ts";
 import { exec, T3 } from "./t3.ts";
 
 const need = (k: string) => {
@@ -56,6 +57,9 @@ async function defaultBranch(repo: string): Promise<string> {
 
 const d = new Dispatcher(lines, new T3(), comment, defaultBranch);
 console.log(`Dispatcher: ${base} → T3 Code`);
+// Optional: the Lines MCP server for the agents on this machine, at http://127.0.0.1:<port>/mcp.
+const port = process.env.LINES_MCP_PORT;
+if (port) relay(`${base}/mcp`, headers).listen(Number(port), "127.0.0.1", () => console.log(`MCP: http://127.0.0.1:${port}/mcp`));
 let looked = 0;
 let wait = 0;
 for (;;) {

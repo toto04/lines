@@ -58,7 +58,7 @@ curl -s https://lines.tommasomorganti.com/api/widget \
 
 ## 6. Naydra
 
-The box needs three secrets: the service token's ID and secret, and `LINES_AGENT_TOKEN`. They go into the box repo's encrypted secrets file, never into a chat or a commit. Its `lines` role runs the dispatcher and registers the MCP server.
+The box needs three secrets: the service token's ID and secret, and `LINES_AGENT_TOKEN`. They go into the box repo's encrypted secrets file, never into a chat or a commit. Its `lines` role runs the dispatcher and gives every agent the MCP server through a local address, so the secrets stay in one file.
 
 No T3 Code token is needed. The dispatcher uses the `t3 thread` command as the same user.
 

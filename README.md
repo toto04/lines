@@ -41,7 +41,9 @@ For live reload of the page, also run `LINES_DEV_API=<that address> bun run dev:
 
 The dispatcher needs `LINES_URL`, `LINES_AGENT_TOKEN`, `ACCESS_CLIENT_ID` and `ACCESS_CLIENT_SECRET`, plus a logged-in `gh` and `t3` on the same machine. Start it with `node src/dispatcher/index.ts` (Node 24 or newer) or `bun run dispatcher`. It has no dependencies. It works in the clones that T3 Code knows as projects: `~/code/polinetwork/<repo>` or `~/<repo>`.
 
-Agents reach the MCP server at `<LINES_URL>/mcp` with three headers: `Authorization: Bearer <LINES_AGENT_TOKEN>`, `CF-Access-Client-Id` and `CF-Access-Client-Secret`.
+With `LINES_MCP_PORT` set, the dispatcher also serves the MCP server at `http://127.0.0.1:<port>/mcp` and adds the credentials itself, so agents on the same machine need only that address. It accepts local agents only, never browsers.
+
+An agent elsewhere can use `<LINES_URL>/mcp` with three headers: `Authorization: Bearer <LINES_AGENT_TOKEN>`, `CF-Access-Client-Id` and `CF-Access-Client-Secret`.
 
 ### Widgets
 
