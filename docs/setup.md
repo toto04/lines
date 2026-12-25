@@ -2,11 +2,11 @@
 
 There are three kinds of secrets, and each does one thing:
 
-| Secret                               | Opens                                                        | Lives in       |
-| ------------------------------------ | ------------------------------------------------------------ | -------------- |
-| GitHub token                         | reading PoliNetwork's public repos                           | Nayru's `.env` |
-| Access service token (ID and secret) | Cloudflare's door, for machines that can't sign in           | Naydra         |
-| `LINES_AGENT_TOKEN`                  | Lines itself, as an agent: to-dos, notes, questions, reports | both           |
+| Secret                               | Opens                                                        | Lives in            |
+| ------------------------------------ | ------------------------------------------------------------ | ------------------- |
+| GitHub token                         | reading PoliNetwork's public repos                           | Portainer, on Nayru |
+| Access service token (ID and secret) | Cloudflare's door, for machines that can't sign in           | Naydra              |
+| `LINES_AGENT_TOKEN`                  | Lines itself, as an agent: to-dos, notes, questions, reports | both                |
 
 A machine needs the last two together. A service token alone gets past Cloudflare but Lines still refuses it.
 
@@ -15,7 +15,7 @@ A machine needs the last two together. A service token alone gets past Cloudflar
 1. GitHub → **Settings** → **Developer settings** → **Personal access tokens** → **Fine-grained tokens** → **Generate new token**.
 2. Name it `lines (nayru)`. Resource owner: your own account. Pick an expiration you'll notice, such as a year.
 3. Repository access: public repositories only. Add **no** permissions. Every fine-grained token can already read public repos.
-4. Put it in `.env` as `GITHUB_TOKEN`.
+4. Put it in the stack's variables as `GITHUB_TOKEN`.
 
 This token can't write anywhere, so a leak costs little. Lines leaves private repos out even if a token could read them.
 
@@ -43,9 +43,9 @@ Make another one, `widgets`, when the iPhone and Mac widgets exist, so you can r
 
 ## 5. Start it
 
-1. Copy `.env.example` to `.env` next to the compose file and fill it in.
+1. Set the variables from `.env.example` in Portainer's stack settings, or in an `.env` file next to `compose.yml`. `LINES_PORT` picks the port on the host (3000 if you leave it out).
 2. Start the container. If GHCR refuses the image, make the package public in its settings on GitHub.
-3. In the tunnel, add the public hostname `lines.tommasomorganti.com` → `http://lines:3000`. cloudflared and Lines must share a Docker network.
+3. In the tunnel, add the public hostname `lines.tommasomorganti.com` → `http://<Nayru>:<LINES_PORT>`. If cloudflared shares a Docker network with Lines, use `http://lines:3000` instead.
 4. Open the site. The first sync takes about a minute.
 
 Check Naydra's door from your Mac. The answer should be JSON. An HTML page or a redirect means the Service Auth policy isn't matching:

@@ -1,15 +1,23 @@
-# A starting point for Nayru. Adapt the network and the volume to the conventions in nayru-cd.
+# The variables come from Portainer's stack settings, or from an .env file next to this one.
 services:
   lines:
     image: ghcr.io/toto04/lines:latest
     restart: unless-stopped
-    env_file: .env
+    environment:
+      GITHUB_TOKEN: ${GITHUB_TOKEN:?}
+      LINES_ME: ${LINES_ME:-toto04}
+      LINES_AUTH: access
+      ACCESS_TEAM_DOMAIN: ${ACCESS_TEAM_DOMAIN:?}
+      ACCESS_AUD: ${ACCESS_AUD:?}
+      LINES_EMAILS: ${LINES_EMAILS:-}
+      LINES_AGENT_TOKEN: ${LINES_AGENT_TOKEN:?}
+      LINES_WIDGET_TOKEN: ${LINES_WIDGET_TOKEN:-}
+      LINES_WEBHOOK_SECRET: ${LINES_WEBHOOK_SECRET:-}
+    ports:
+      # Point the tunnel here. Lines refuses requests that didn't come through Cloudflare Access.
+      - "${LINES_PORT:-3000}:3000"
     volumes:
-      # A bind mount works too, if uid 1000 can write to the folder.
       - lines-data:/data
-    # No published port: cloudflared reaches it on a shared network as http://lines:3000.
-    expose:
-      - "3000"
     read_only: true
     tmpfs:
       - /tmp
