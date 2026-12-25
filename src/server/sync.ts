@@ -8,7 +8,7 @@ import type { Store } from "./store";
 
 const FULL_EVERY = 24 * 36e5;
 /** Raise it when the fragments in github.ts ask for something new, so that everything is read again once. */
-const SHAPE = "3";
+const SHAPE = "4";
 const TRIGGER_TIMEOUT = 20 * 60_000;
 
 export class Syncer {

@@ -1,7 +1,7 @@
 /** Turns GitHub's data into items with a plan, a CodeRabbit state and a short text. Pure functions. */
 import { MIN_SUB_ISSUES, type PlanConfig, ROADS, SPARE_COLORS, STREAMS } from "../../config/plans";
 import type { Finding, Item, Plan, Pull, Rabbit, RabbitState, Review, Talk } from "../shared/types";
-import { type Raw, type RawIssue, type RawPull, rawKey } from "./raw";
+import { LATEST, type Raw, type RawIssue, type RawPull, type RawThread, rawKey } from "./raw";
 
 const RABBIT = "coderabbitai";
 const BOTS = new Set([RABBIT, "copilot-pull-request-reviewer", "github-actions"]);
@@ -128,17 +128,32 @@ function reviews(p: RawPull): Review[] {
     });
 }
 
+/**
+ * The last comment in a thread that counts. CodeRabbit answers anybody who mentions it, so its answer to a stranger is
+ * passed over like the stranger's own comment. It answers whoever spoke before it, or nobody if it opened the thread.
+ */
+function heard(t: RawThread, team: Set<string>) {
+  // Copies from before Lines asked for this don't have it.
+  const said = some(t.latest ?? { nodes: [] });
+  const first = t.comments.nodes[0];
+  const opened = !!first && login(first) === RABBIT && said.length < LATEST;
+  return said.findLast((c, i) => {
+    if (login(c) !== RABBIT) return team.has(login(c));
+    const asked = said.slice(0, i).findLast((x) => login(x) !== RABBIT);
+    return asked ? team.has(login(asked)) : opened;
+  });
+}
+
 /** What the team and CodeRabbit said. Everybody else is left out on purpose: see `Talk`. */
 function talk(p: RawPull, team: Set<string>): Talk[] {
   const out: Talk[] = [];
   const add = (kind: Talk["kind"], from: string, last: string, at: string | null, url?: string) => {
-    // CodeRabbit answers anybody who mentions it, so in a stranger's thread its answer doesn't count either.
-    const counts = team.has(last) || (last === RABBIT && kind !== "comment" && (from === RABBIT || team.has(from)));
+    const counts = team.has(last) || (last === RABBIT && kind !== "comment");
     if (at && url && counts) out.push({ kind, from, last, at, url });
   };
   for (const t of some(p.reviewThreads)) {
     const first = t.comments.nodes[0];
-    const last = t.latest?.nodes[0];
+    const last = heard(t, team);
     if (!t.isResolved && first && last) add("thread", login(first), login(last), last.publishedAt ?? last.createdAt, first.url);
   }
   for (const v of some(p.latestReviews)) {

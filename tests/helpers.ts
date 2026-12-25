@@ -1,4 +1,4 @@
-import type { RawIssue, RawPull, RawReview } from "../src/server/raw";
+import { LATEST, type RawIssue, type RawPull, type RawReview } from "../src/server/raw";
 import { Store } from "../src/server/store";
 
 const day = (n: number) => new Date(Date.now() - n * 864e5).toISOString();
@@ -52,7 +52,7 @@ export function pull(
     fork: boolean;
     checks: string;
     updated: string;
-    threads: { from: string; last?: string; at?: string; published?: string; resolved?: boolean }[];
+    threads: { from: string; then?: string[]; last?: string; at?: string; published?: string; resolved?: boolean }[];
     reviews: RawReview[];
     opinions: RawReview[];
     comments: { from: string; at?: string }[];
@@ -106,7 +106,11 @@ export function pull(
       ...(o.threads ?? []).map((t, i) => ({
         ...thread(!!t.resolved),
         comments: nodes([{ author: { login: t.from }, body: "Hm.", url: `https://github.com/t${i}` }]),
-        latest: nodes([{ author: { login: t.last ?? t.from }, createdAt: t.at ?? new Date().toISOString(), publishedAt: t.published }]),
+        latest: nodes(
+          [t.from, ...(t.then ?? []), ...(t.last ? [t.last] : [])]
+            .slice(-LATEST)
+            .map((u) => ({ author: { login: u }, createdAt: t.at ?? new Date().toISOString(), publishedAt: t.published })),
+        ),
       })),
     ]),
     comments: nodes(

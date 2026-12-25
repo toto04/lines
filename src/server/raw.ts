@@ -35,12 +35,14 @@ export interface RawContext {
   description?: string | null;
   state?: string;
 }
+/** How many of a thread's last comments are read. GitHub charges for the list, not for its length: 1 and 20 cost the same. */
+export const LATEST = 10;
 export interface RawThread {
   isResolved: boolean;
   path: string;
   line: number | null;
   comments: Nodes<{ author: { login: string } | null; body: string; url: string }>;
-  /** `createdAt` is when it was drafted. Nobody else sees it before `publishedAt`, when the review is submitted. */
+  /** The last `LATEST` comments, oldest first. `createdAt` is when it was drafted. Nobody else sees it before `publishedAt`, when the review is submitted. */
   latest: Nodes<{ author: { login: string } | null; createdAt: string; publishedAt?: string | null }>;
 }
 export interface RawReview {

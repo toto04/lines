@@ -1,6 +1,6 @@
 /** Reads the organization from GitHub. Nothing here writes to GitHub. */
 import { env } from "./env";
-import { type Raw, tidy } from "./raw";
+import { LATEST, type Raw, tidy } from "./raw";
 
 const BASE = "id number title createdAt updatedAt closedAt body author{login} repository{name isPrivate}";
 const ISSUE = `fragment I on Issue{__typename ${BASE} state assignees(first:6){nodes{login}} parent{number repository{name}} subIssues{totalCount} blockedBy(first:30){nodes{number repository{name}}}}`;
@@ -10,7 +10,7 @@ closingIssuesReferences(first:20){nodes{number repository{name}}}
 reviewRequests(first:10){nodes{requestedReviewer{... on User{login}}}}
 latestReviews(first:15){nodes{author{login} state submittedAt url body commit{oid}}}
 opinions:latestOpinionatedReviews(first:15){nodes{author{login} state submittedAt}}
-reviewThreads(first:100){nodes{isResolved path line comments(first:1){nodes{author{login} body url}} latest:comments(last:1){nodes{author{login} createdAt publishedAt}}}}
+reviewThreads(first:100){nodes{isResolved path line comments(first:1){nodes{author{login} body url}} latest:comments(last:${LATEST}){nodes{author{login} createdAt publishedAt}}}}
 comments(first:12){nodes{author{login} body updatedAt}}
 recent:comments(last:15){nodes{author{login} createdAt url}}
 commits(last:1){nodes{commit{committedDate statusCheckRollup{state contexts(first:60){nodes{__typename ... on CheckRun{name title status conclusion} ... on StatusContext{context description state}}}}}}}}`;

@@ -117,6 +117,27 @@ describe("an agent that wrote a pull request", () => {
     followTick(s, T0 + 10 * 60_000);
     expect(wakes()).toEqual([]);
   });
+  test("tells whom CodeRabbit answered in a thread that somebody else opened", async () => {
+    const run = await handed();
+    const heard = (from: string, ...then: string[]) => {
+      s.saveRaw([mine(run, { threads: [{ from, then, at: at(1) }], updated: at(1) })]);
+      return s
+        .model()
+        .pull("web#2")
+        ?.talk.map((t) => t.last);
+    };
+    expect(heard("coderabbitai", "mallory", "coderabbitai")).toEqual(["coderabbitai"]);
+    expect(heard("anna", "mallory", "coderabbitai")).toEqual(["anna"]);
+    expect(heard("mallory", "coderabbitai", "coderabbitai")).toEqual([]);
+    expect(heard("coderabbitai", "me", "mallory", "coderabbitai")).toEqual(["me"]);
+    followTick(s, T0 + 10 * 60_000);
+    expect(wakes()).toEqual([]);
+    expect(heard("coderabbitai", "mallory", "anna", "coderabbitai")).toEqual(["coderabbitai"]);
+    // Too long to see whom it answers.
+    expect(heard("coderabbitai", "mallory", ...Array(10).fill("coderabbitai"))).toEqual([]);
+    followTick(s, T0 + 10 * 60_000);
+    expect(wakes()).toEqual([]);
+  });
   test("hears about a review that was drafted before the last round and submitted after it", async () => {
     const run = await handed();
     s.saveRaw([mine(run, { threads: [{ from: "bruno", at: at(5) }], updated: at(5) })]);
