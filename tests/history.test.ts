@@ -391,7 +391,8 @@ describe("the oldest", () => {
       run("merged", 1, { pr: "web#1", state: "working", thread: "b" }),
       run("done", 2, { pr: "web#2", thread: "c" }),
     );
-    const job = (id: string, n: number, patch = {}) => ({ id, run: "done", thread: "c", type: "say", text: id, created: at(n), ...patch });
+    // Each for its own thread: one thread gets one message at a time.
+    const job = (id: string, n: number, patch = {}) => ({ id, run: "done", thread: id, type: "say", text: id, created: at(n), ...patch });
     write(
       s.db,
       "outbox",
