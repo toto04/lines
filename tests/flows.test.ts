@@ -689,6 +689,39 @@ describe("changes that a reviewer asked for", () => {
     for (let i = 0; i < 3; i++) await x.tick();
     expect(x.asked).toHaveLength(2);
   });
+  test("stay made when she only comments after the fix, and later fixes are announced once", async () => {
+    const { x, k, run } = await wanted();
+    await x.tick();
+    x.push(k);
+    x.report(run);
+    for (let i = 0; i < 3; i++) await x.tick();
+    expect(x.asked).toHaveLength(1);
+    const p = x.pr(k);
+    p.opinions = p.reviews as R[];
+    p.reviews = [{ ...review("anna", "COMMENTED", p.head as string), body: "Thanks. I'll read the rest later." } as never];
+    Object.assign(p, { requested: [], updated: now() });
+    await x.tick(1);
+    // The agent reads it first.
+    expect(x.why(k)).toMatchObject({ on: "your agent", why: "will take care of it" });
+    await x.tick(5);
+    expect(x.s.getRun(run).state).toBe("working");
+    x.report(run);
+    for (let i = 0; i < 3; i++) await x.tick(10);
+    expect(x.asked).toHaveLength(1);
+    expect(x.why(k)).toMatchObject({ verb: "Ask again", why: "new commits since anna asked for changes" });
+    p.threads = [{ from: "anna", at: now() }];
+    p.updated = now();
+    await x.tick(1);
+    expect(x.why(k)).toMatchObject({ on: "your agent", why: "will take care of it" });
+    await x.tick(5);
+    p.threads = [{ from: "anna", last: "me", at: now() }];
+    x.push(k);
+    x.report(run);
+    // Her comment is a review of its own, so she may be asked once more.
+    for (let i = 0; i < 4; i++) await x.tick();
+    expect(x.asked).toHaveLength(2);
+    expect(x.asked.at(-1)).toBe(`${k} anna ${p.head}`);
+  });
   test("by a stranger ask nobody", async () => {
     const { x, k, run, wants } = await wanted();
     x.pr(k).reviews = [];

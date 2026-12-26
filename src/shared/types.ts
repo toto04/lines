@@ -45,8 +45,9 @@ export interface Rabbit {
 export interface Review {
   by: string;
   state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED" | "PENDING";
+  /** Their latest review of any kind. It tells if they were asked again since they last said something. */
   at: string;
-  /** When they approved or asked for changes. `at` moves on when they only comment later. */
+  /** When they approved or asked for changes. `at` moves on when they only comment later. It tells if a fix came after it. */
   decided: string;
   /** The commit it looked at. */
   commit: string | null;

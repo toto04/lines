@@ -221,16 +221,22 @@ export class Model {
     if ((this.now - +new Date(last)) / HOUR > 720) return A("stop", "Parked", `${p.conflicts ? "has conflicts, " : ""}${lastAge}`);
     const cr = this.wanting(p);
     // GitHub takes a reviewer off the list when they answer, so one who is on it was asked again.
-    const standing = cr.find((r) => last <= r.at && !p.requested.includes(r.by));
+    const standing = cr.find((r) => last <= r.decided && !p.requested.includes(r.by));
     if (standing) return A("fix", "Make changes", `${standing.by} asked for changes`);
     const open = p.threads + (p.rabbit?.open ?? 0);
     if (p.conflicts) return A("fix", "Fix conflicts", open ? `and ${plural(open, "open comment")}` : "it can’t be merged until then");
     if (p.checks === "FAILURE") return A("fix", "Fix checks", "checks are failing");
+    // They commented after the fix, and nobody asks for another look before that has an answer.
+    const said = p.talk.filter(
+      (t) => t.kind === "thread" && t.at >= last && cr.some((r) => r.by === t.last) && !p.requested.includes(t.last),
+    );
+    if (said.length)
+      return A("fix", "Answer", `${plural(said.length, "open comment")} from ${uniq(said.map((t) => t.last)).join(" and ")}`);
     if (cr.length)
       return A(
         "review",
         "Look again",
-        cr.some((r) => last > r.at) ? "new commits since the changes were requested" : "asked for another look",
+        cr.some((r) => last > r.decided) ? "new commits since the changes were requested" : "asked for another look",
         uniq([...cr.map((r) => r.by), ...p.requested]),
       );
     if (this.approved(p)) {
@@ -340,6 +346,9 @@ export class Model {
     const busy = this.agentsOn(p.key).find((r) => r.pr === p.key && writes(r) && isBusy(r));
     if (busy) return { on: AGENT, why: asks(busy) ? "needs your answer first" : "is still working on it" };
     if (p.requested.length) return { on: p.requested.join(", ") };
+    const f = this.agentsOn(p.key).find((r) => r.pr === p.key && writes(r))?.follow;
+    if (f && !this.w.dispatcher.old && p.talk.some((t) => t.last !== p.author && t.at > f.since))
+      return { on: AGENT, why: "will take care of it" };
     const theirs = this.wanting(p);
     const under = theirs.filter((v) => {
       const r = this.askedFor(p, v);
