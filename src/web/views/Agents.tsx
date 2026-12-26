@@ -1,5 +1,6 @@
 import { motion } from "motion/react";
-import { type MouseEvent, type Ref, useLayoutEffect, useRef } from "react";
+import type { MouseEvent, Ref } from "react";
+import { flushSync } from "react-dom";
 import { age, isActive, type Model, pullIn, refText } from "../../shared/logic";
 import type { Action, Run } from "../../shared/types";
 import { select, send, set, useModel } from "../state";
@@ -50,7 +51,6 @@ export const useDispatcher = () => {
 
 export function RunCard({ r, plain, ref }: { r: Run; plain?: boolean; ref?: Ref<HTMLElement> }) {
   const m = useModel();
-  const heading = useRef<HTMLHeadingElement>(null);
   const now = useNow(r.state === "scheduled" ? 1000 : 60_000);
   const q = m.question(r.id);
   const [act, label] = face(r);
@@ -65,12 +65,6 @@ export function RunCard({ r, plain, ref }: { r: Run; plain?: boolean; ref?: Ref<
     void send(`runs/${r.id}/${path}`, body);
   };
   const key = `run:${r.id}`;
-  // An unread card can leave the list as soon as its report opens. Carry keyboard focus into the details.
-  useLayoutEffect(() => {
-    const active = document.activeElement;
-    if (plain && active?.matches(":focus-visible") && active.getAttribute("data-run-opener") === r.id)
-      heading.current?.focus({ preventScroll: true });
-  }, [plain, r.id]);
   const lately = m.w.notes.find((n) => n.run === r.id);
   return (
     <motion.article
@@ -86,7 +80,7 @@ export function RunCard({ r, plain, ref }: { r: Run; plain?: boolean; ref?: Ref<
           {KIND[r.kind]}, {age(r.updated, m.now)}
         </small>
         {plain ? (
-          <h3 ref={heading} tabIndex={-1}>
+          <h3 data-run-title={r.id} tabIndex={-1}>
             {r.title}
           </h3>
         ) : (
@@ -97,7 +91,11 @@ export function RunCard({ r, plain, ref }: { r: Run; plain?: boolean; ref?: Ref<
               aria-label={`Open details for ${r.title}`}
               onClick={(e) => {
                 e.stopPropagation();
-                select(key, { from: e.detail ? e.currentTarget : null });
+                if (e.detail) return select(key, { from: e.currentTarget });
+                // Without a pointer, focus goes along: an unread card can leave the list as soon as its report opens. The
+                // panel may show this report already, so nothing in there would notice.
+                flushSync(() => select(key));
+                document.querySelector<HTMLElement>(`#panel [data-run-title="${r.id}"]`)?.focus({ preventScroll: true });
               }}
             >
               {r.title}
