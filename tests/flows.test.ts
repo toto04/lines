@@ -741,6 +741,38 @@ describe("the user's own work, and other people's", () => {
     await x.tick();
     expect(x.where("web#1")).toEqual([]);
   });
+  test.each([
+    ["configured", "admin#207", "assoc"],
+    ["automatically detected", "web#50", "web-50"],
+  ])("closing the %s roadmap root releases an issue in another plan", async (_kind, root, plan) => {
+    const x = new Sim();
+    const title = "Roadmap for imports";
+    x.issues.set(root, { title, subs: 3 });
+    const ownChild = "web#51";
+    x.addIssue(ownChild, { parent: root, blockedBy: [root] });
+    x.addIssue("web#52", { parent: root });
+    x.addIssue("web#53", { parent: root });
+    const dependent = "web#1";
+    x.addIssue(dependent, { blockedBy: [root] });
+    x.read();
+    const m = x.s.model();
+    expect(m.byKey.has(root)).toBe(false);
+    expect(m.line(plan).map((s) => s.issue.key)).toEqual(["web#52", "web#53", ownChild]);
+    expect(m.widget().plans).toContainEqual(expect.objectContaining({ id: plan, total: 3, blocked: 1 }));
+    expect(m.waitsOn("people")).toEqual([plan]);
+    for (const key of [ownChild, dependent]) {
+      expect(x.where(key)).toEqual([]);
+      expect(await x.mcp("lines_context", { key })).toMatchObject({
+        state: "blocked",
+        waitsOn: [{ key: root, title, open: true }],
+      });
+    }
+
+    x.issues.set(root, { title, subs: 3, open: false });
+    await x.tick();
+    expect(x.where(dependent)).toEqual(["ready"]);
+    expect(await x.mcp("lines_context", { key: dependent })).toMatchObject({ state: "ready", waitsOn: [] });
+  });
   test("an approved pull request isn't held up by an answer nobody reacts to, or by a stranger", async () => {
     const x = new Sim();
     const k = x.addPull({ author: "me" });

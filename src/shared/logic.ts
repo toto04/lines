@@ -1,5 +1,21 @@
 /** What everything means. No drawing and no I/O: the server, the widgets, the MCP and the page all use this file. */
-import type { Action, Follow, Issue, Item, Key, Plan, Pull, Review, Run, RunKind, Talk, Task, Widget, World } from "./types";
+import type {
+  Action,
+  Follow,
+  Issue,
+  Item,
+  Key,
+  OpenRoadmapRoot,
+  Plan,
+  Pull,
+  Review,
+  Run,
+  RunKind,
+  Talk,
+  Task,
+  Widget,
+  World,
+} from "./types";
 
 const HOUR = 36e5;
 const MIN = 60_000;
@@ -81,6 +97,7 @@ export class Model {
   readonly now: number;
   readonly pulls: Pull[] = [];
   readonly issues: Issue[] = [];
+  private openRoots = new Map<Key, OpenRoadmapRoot>();
   private opens = new Map<Key, Key[]>();
   private solvers = new Map<Key, Pull[]>();
   private mentions = new Map<Key, Key[]>();
@@ -89,6 +106,7 @@ export class Model {
 
   constructor(readonly w: World) {
     this.now = +new Date(w.now);
+    for (const r of w.openRoots ?? []) this.openRoots.set(r.key, r);
     for (const p of w.plans) this.plans.set(p.id, p);
     for (const t of w.tasks) this.tasks.set(t.id, t);
     for (const r of w.runs) this.runs.set(r.id, r);
@@ -125,9 +143,10 @@ export class Model {
   };
   task = (k: Key) => (k.startsWith("task:") ? this.tasks.get(k.slice(5)) : undefined);
   run = (k: Key) => (k.startsWith("run:") ? this.runs.get(k.slice(4)) : undefined);
+  openRoot = (k: Key) => this.openRoots.get(k);
   isOpen = (k: Key) => {
     const i = this.byKey.get(k);
-    return !!i && (i.type === "issue" ? i.open : i.state === "open");
+    return i ? (i.type === "issue" ? i.open : i.state === "open") : this.openRoots.has(k);
   };
   solving = (k: Key) => this.solvers.get(k) ?? [];
   mentionedBy = (k: Key) => this.mentions.get(k) ?? [];
@@ -137,13 +156,13 @@ export class Model {
   title(k: Key): string | undefined {
     if (k.startsWith("plan:")) return this.plans.get(k.slice(5))?.name;
     if (k.startsWith("person:")) return k.slice(7);
-    return this.task(k)?.title ?? this.run(k)?.title ?? this.byKey.get(k)?.title;
+    return this.task(k)?.title ?? this.run(k)?.title ?? this.byKey.get(k)?.title ?? this.openRoot(k)?.title;
   }
   planOf(k: Key): string | undefined {
     if (k.startsWith("plan:")) return k.slice(5);
     const r = this.run(k);
     if (r) return r.on ? this.planOf(r.on) : undefined;
-    return this.task(k)?.plan ?? this.byKey.get(k)?.plan;
+    return this.task(k)?.plan ?? this.byKey.get(k)?.plan ?? this.openRoot(k)?.plan;
   }
 
   state(i: Issue): IssueState {
@@ -595,8 +614,8 @@ export class Model {
       this.line(plan)
         .filter((s) => s.state !== "done")
         .flatMap((s) => this.blockers(s.issue))
-        .map((b) => this.byKey.get(b)?.plan ?? plan)
-        .filter((p) => p !== plan),
+        .map((b) => this.planOf(b))
+        .filter((p): p is string => !!p && p !== plan && this.plans.has(p)),
     );
   }
 

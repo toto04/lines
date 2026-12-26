@@ -1,7 +1,7 @@
 /** Everything about one thing, and the way to everything next to it. */
 import { AnimatePresence, animate, type MotionValue, motion, useIsPresent, useMotionValue } from "motion/react";
 import { type ReactNode, type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { age, asks, doing, isActive, type Model, plural, refText, uniq } from "../../shared/logic";
+import { age, asks, doing, isActive, keyUrl, type Model, plural, refText, uniq } from "../../shared/logic";
 import type { Action, Issue, Key, Pull, RunKind, Task } from "../../shared/types";
 import { back, calm, close, send, set, toast, useModel, useUI } from "../state";
 import { face, KIND, PullLine, RunCard } from "../views/Agents";
@@ -62,11 +62,10 @@ function Route({ steps }: { steps: Step[] }) {
   return (
     <div className="route">
       {steps.map((s) => {
+        const url = m.openRoot(s.k) && keyUrl(s.k);
         const body = (
           <>
-            <span className="mk">
-              <Mark k={s.k} />
-            </span>
+            <span className="mk">{url ? <Icon n="out" /> : <Mark k={s.k} />}</span>
             <span className="x">
               <small>{s.rel}</small>
               <b>{m.title(s.k)}</b>
@@ -75,7 +74,15 @@ function Route({ steps }: { steps: Step[] }) {
         );
         return (
           <div key={s.k + s.rel} className={cx("step", s.me && "me", s.dash && "dash")} style={planStyle(m.plans.get(m.planOf(s.k) ?? ""))}>
-            {s.me ? <div className="go">{body}</div> : <Go k={s.k}>{body}</Go>}
+            {s.me ? (
+              <div className="go">{body}</div>
+            ) : url ? (
+              <a className="go" href={url} target="_blank" rel="noopener" title={`Open ${refText(s.k)} on GitHub`}>
+                {body}
+              </a>
+            ) : (
+              <Go k={s.k}>{body}</Go>
+            )}
           </div>
         );
       })}

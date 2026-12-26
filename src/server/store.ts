@@ -160,6 +160,7 @@ export class Store {
       awaySince: this.get("awaySince") ?? new Date(Date.now() - 864e5).toISOString(),
       plans,
       items,
+      openRoots: this.derived.openRoots,
       team,
       reviewers: usual,
       tasks: this.all("tasks"),
