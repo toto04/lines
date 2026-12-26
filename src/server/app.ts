@@ -37,6 +37,8 @@ export interface Job {
   tried?: string;
   tries?: number;
   asks?: boolean;
+  /** A command timed out. Look for its outcome without sending it again. */
+  checkOnly?: boolean;
   reviewRound?: boolean;
   reviewRequest?: { head: string; at: string; updated: string };
 }
@@ -226,6 +228,20 @@ export function createApp(o: AppOptions) {
           text: fullBrief(store.model(), r),
           ...(r.tried ? { tried: r.tried, tries: r.tries } : {}),
           ...(reviewEvidence && reviewsChanges(r) ? { ...place(r.pr), reviewRound: true } : {}),
+        });
+      }
+    }
+    if (!blind) {
+      for (const r of store.uncertainCommands()) {
+        if (!r.tried || (r.notBefore && r.notBefore > now)) continue;
+        out.push({
+          type: r.kind === "ask-review" ? "ask-review" : "comment",
+          id: r.id,
+          run: r.id,
+          ...place(r.on),
+          text: r.brief,
+          tried: r.tried,
+          checkOnly: true,
         });
       }
     }

@@ -314,6 +314,22 @@ describe("a command for GitHub", () => {
     followTick(x.s);
     expect(x.run(id)).toMatchObject({ state: "reported", error: null, unsure: false });
   });
+  test.each(COMMANDS)("$type can still be confirmed after Naydra was away past the timeout", async (c) => {
+    const x = new Rig();
+    const id = await order(x, c);
+    x.missed = [c.done];
+    await x.turn();
+    x.version = 4;
+    await x.turn(21 * 60);
+    expect(x.run(id)).toMatchObject({ state: "failed", unsure: true });
+    x.version = 5;
+    x.restart();
+    await x.turn();
+    expect(c.out(x)).toHaveLength(1);
+    expect(x.run(id).unsure).toBe(false);
+    if (c.type === "ask-review") expect(x.run(id)).toMatchObject(c.end);
+    else expect(x.run(id)).toMatchObject({ state: "failed", posted: expect.any(String), error: expect.stringContaining("didn't answer") });
+  });
 });
 
 describe("a message for a thread", () => {
@@ -488,6 +504,18 @@ describe("a message for a thread", () => {
     expect([x.heard.length, x.s.outbox().length]).toEqual([1, 0]);
     expect(x.s.world().notes).toMatchObject([{ run: id, kind: "warning", text: expect.stringContaining("your answer") }]);
     expect(x.run(id).state).toBe("working");
+  });
+  test("a thread deleted after a possible delivery leaves the message outcome unknown", async () => {
+    const x = new Rig();
+    const id = await x.answer();
+    x.missed = ["sent"];
+    await x.turn();
+    x.restart();
+    x.before.look = new Error("Thread th is no longer available");
+    for (let i = 0; i < 6; i++) await x.turn();
+    expect(x.heard).toHaveLength(1);
+    expect(x.s.outbox()).toEqual([]);
+    expect(x.s.world().notes).toMatchObject([{ run: id, kind: "warning", text: expect.stringContaining("couldn't tell") }]);
   });
   test("isn't sent any more when the user cancels while nobody knows", async () => {
     const x = new Rig();

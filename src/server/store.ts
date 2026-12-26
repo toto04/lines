@@ -387,6 +387,10 @@ export class Store {
 
   /* Runs */
   getRun = (i: string) => this.one<Run>("runs", i);
+  private maybeRun(i: string): Run | undefined {
+    const r = this.db.query("SELECT json FROM runs WHERE id=?").get(i) as { json: string } | null;
+    return r ? (JSON.parse(r.json) as Run) : undefined;
+  }
   addRun(r: { kind: RunKind; on: Key | null; title: string; brief: string } & Partial<Run>): Run {
     // "Something else" on a pull request can be asked for twice. Two agents on one issue would open two pull requests.
     const free = r.kind === "custom" || (r.kind === "work" && !!r.pr);
@@ -447,7 +451,7 @@ export class Store {
       this.put("outbox", { ...rest, tried, tries: (x.tries ?? 0) + 1, asks } as Outgoing);
       return true;
     }
-    const r = this.runs().find((x) => x.id === i);
+    const r = this.maybeRun(i);
     if (!r) return false;
     if (!isCommand(r)) {
       if (r.state !== "queued" || r.thread || (r.tried ?? undefined) !== previous) return false;
@@ -469,22 +473,27 @@ export class Store {
     const notBefore = new Date(Date.now() + LOOK_AGAIN).toISOString();
     const x = this.outbox().find((o) => o.id === i);
     if (x) return this.put("outbox", { ...x, notBefore } as Outgoing);
-    const r = this.runs().find((q) => q.id === i);
+    const r = this.maybeRun(i);
     // Nothing happened, so the time it may take keeps running.
-    if (r && (r.state === "queued" || isCommand(r) || this.lostThread(r))) this.mark(i, { notBefore });
+    if (r && (r.state === "queued" || isCommand(r) || this.lostThread(r))) {
+      const next = r.state === "failed" && r.unsure ? new Date(Date.now() + BUSY_WAIT).toISOString() : notBefore;
+      this.mark(i, { notBefore: next });
+    }
   }
   /** Nobody will find out any more if this message arrived. A second one could do harm, so the user has to look. */
   lost(i: string) {
     const x = this.outbox().find((o) => o.id === i);
     if (!x) return this.notFound(i);
-    this.sent(i);
     const what = x.type === "say" ? "your answer" : "the last message";
-    this.addNote({
-      run: x.run,
-      on: this.getRun(x.run).on,
-      kind: "warning",
-      text: `Naydra couldn't tell if ${what} reached the agent, so it wasn't sent again. Look in its thread in T3 Code.`,
-    });
+    this.db.transaction(() => {
+      this.sent(i);
+      this.addNote({
+        run: x.run,
+        on: this.getRun(x.run).on,
+        kind: "warning",
+        text: `Naydra couldn't tell if ${what} reached the agent, so it wasn't sent again. Look in its thread in T3 Code.`,
+      });
+    })();
   }
   /** Messages for an agent whose thread Lines doesn't know yet. */
   private waitingFor = (run: string) => this.outbox().filter((x) => x.run === run && !x.thread && (x.type === "say" || x.type === "wake"));
@@ -528,9 +537,18 @@ export class Store {
   }
   /** CodeRabbit's command is on the pull request. */
   posted(i: string) {
-    const r = this.runs().find((x) => x.id === i);
-    if (r?.kind === "rabbit-trigger" && r.state === "working") this.updateRun(i, { posted: now() });
+    const r = this.maybeRun(i);
+    if (r?.kind !== "rabbit-trigger") return;
+    if (r.state === "working") this.updateRun(i, { posted: now() });
+    if (r.state === "failed" && r.unsure)
+      this.updateRun(i, { posted: now(), unsure: false, error: "CodeRabbit didn't answer the comment within 20 minutes." });
   }
+  uncertainCommands = () =>
+    this.where<Run>(
+      "runs",
+      `${field("state")} = 'failed' AND ${field("unsure")} = 1 AND ${field("kind")} IN ('ask-review', 'rabbit-trigger') AND ${field("tried")} > ?`,
+      new Date(Date.now() - DELIVERY_WAIT).toISOString(),
+    );
   /** What the reviewer knows about being asked again. */
   markAsked = (r: Run, asked: boolean) => r.follow && this.mark(r.id, { follow: { ...r.follow, asked } });
   /** The user goes on with an issue that this run gave back. Lines asks again later if nothing comes of it. */

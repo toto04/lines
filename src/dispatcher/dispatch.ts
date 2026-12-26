@@ -158,7 +158,7 @@ export class Dispatcher {
     // Without an attempt on record at Lines, whatever is remembered here is about an earlier one.
     const known = j.tried ? this.attempts.get(j.id) : undefined;
     if (known?.state === "done") return true;
-    if (j.tried && known?.state !== "none") {
+    if (j.tried && (known?.state !== "none" || j.checkOnly)) {
       const a: Attempt = known ?? { run: j.run, state: "unknown", since: j.tried, asks: !!j.asks, first: false, seen: 0 };
       a.seen = Date.now();
       this.attempts.set(j.id, a);
@@ -172,6 +172,10 @@ export class Dispatcher {
         // The base has to be the one from right before this very message.
         if (!a.first) a.base = undefined;
         return true;
+      }
+      if (j.checkOnly) {
+        await this.lines.unclear(j.id, "later");
+        return false;
       }
       const age = Date.now() - +new Date(a.since);
       if (seen === "never" || (seen === "later" && age > GIVE_UP)) {
@@ -393,8 +397,9 @@ export class Dispatcher {
       send: () => this.t3.say(thread, text),
       look: async (a) => {
         // Lines puts the job's id into the text.
-        const seen = await this.t3.heard(thread, j.id).catch((e: unknown) => {
-          throw GONE.test(say(e)) ? new Refused(say(e)) : e;
+        const seen = await this.t3.heard(thread, j.id).catch((e: unknown): Seen => {
+          if (GONE.test(say(e))) return "never";
+          throw e;
         });
         // T3 Code took it as the answer to its own question, and doesn't show those among the messages.
         return seen === "no" && a.asks ? "never" : seen;
