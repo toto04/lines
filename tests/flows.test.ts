@@ -107,9 +107,17 @@ class Sim {
     const t3: Threads = {
       launch: async (l) => {
         const id = `th-${l.run}`;
+        // The branch carries the run's id.
+        if (this.threads.has(id)) throw new Error("A branch with this name already exists");
         this.threads.set(id, { id, run: l.run, running: true, waiting: false, settled: false, heard: [l.message] });
         await this.meanwhile?.(l.run);
+        if (this.drops()) throw new Error("Could not reach the T3 Code server");
         return id;
+      },
+      find: async (l) => {
+        if (this.down) throw new Error(this.down);
+        const t = this.threads.get(`th-${l.run}`);
+        return t && !t.gone ? t.id : null;
       },
       say: async (id, text) => {
         const t = at(id);
@@ -742,6 +750,164 @@ describe("when Naydra and Lines cross", () => {
     await x.tick();
     expect(x.s.getRun(run).state).toBe("working");
     expect(x.thread(run).heard.at(-1)).toContain("Answer: Yes");
+  });
+  describe("a start that Naydra couldn't tell Lines about", () => {
+    /** The agent runs, does something, and the dispatcher's word about its thread is lost. */
+    async function unheard(act: (x: Sim, run: string) => Promise<unknown>) {
+      const x = new Sim();
+      const run = (await x.press("runs", { kind: "custom", on: null, brief: "Do a small task" })).id;
+      const { update } = x.lines;
+      x.meanwhile = async () => {
+        await act(x, run);
+        x.lines.update = async () => {
+          throw new Error("Lines answered 502");
+        };
+      };
+      await expect(x.lines.poll().then(({ jobs }) => x.d.batch(jobs))).rejects.toThrow("502");
+      x.lines.update = update;
+      x.meanwhile = null;
+      const t = x.threads.get(`th-${run}`) as Thread;
+      t.running = false;
+      expect(x.s.getRun(run).thread).toBeNull();
+      return { x, run, t };
+    }
+    const asks = async (x: Sim, run: string) => void (await x.mcp("lines_ask", { run, question: "Should it be blue?" }));
+    const answer = async (x: Sim) => {
+      const q = x.s.world().questions.find((o) => !o.answer);
+      await x.press(`questions/${q?.id}/answer`, { text: "Blue" });
+    };
+    const answers = (t: Thread) => t.heard.filter((h) => h.includes("Answer: Blue"));
+
+    test.each([
+      ["the same dispatcher", "before", false],
+      ["the same dispatcher", "after", false],
+      ["one that restarted", "before", true],
+      ["one that restarted", "after", true],
+    ])("%s registers the thread, and an answer from %s that arrives once", async (_, when, restarts) => {
+      const { x, run, t } = await unheard(asks);
+      if (restarts) x.restart();
+      if (when === "before") await answer(x);
+      await x.tick(1);
+      expect(x.s.getRun(run).thread).toBe(t.id);
+      if (when === "after") {
+        expect(x.s.getRun(run).state).toBe("question");
+        await answer(x);
+      }
+      for (let i = 0; i < 3; i++) await x.tick(1);
+      expect(answers(t)).toHaveLength(1);
+      expect(x.threads.size).toBe(1);
+      expect(x.s.outbox()).toEqual([]);
+      expect(x.s.getRun(run).state).toBe("working");
+    });
+    test("several answers arrive in the order they were given", async () => {
+      const { x, run, t } = await unheard(async (sim, id) => {
+        await asks(sim, id);
+        await sim.mcp("lines_ask", { run: id, question: "And how large?" });
+      });
+      x.restart();
+      const [one, two] = ["Should it be blue?", "And how large?"].map((text) => x.s.world().questions.find((q) => q.text === text));
+      await x.press(`questions/${two?.id}/answer`, { text: "Small" });
+      await x.press(`questions/${one?.id}/answer`, { text: "Blue" });
+      for (let i = 0; i < 4; i++) await x.tick(1);
+      expect(t.heard.slice(1).map((h) => /Answer: (\w+)/.exec(h)?.[1])).toEqual(["Small", "Blue"]);
+      expect(x.s.getRun(run).state).toBe("working");
+    });
+    test("T3 Code that is down costs nothing but time", async () => {
+      const { x, run, t } = await unheard(asks);
+      x.restart();
+      await answer(x);
+      x.down = "No running T3 Code server uses this folder";
+      for (let i = 0; i < 20; i++) await x.tick(5);
+      expect(x.s.getRun(run)).toMatchObject({ state: "working", error: null });
+      x.down = null;
+      for (let i = 0; i < 2; i++) await x.tick(1);
+      expect(answers(t)).toHaveLength(1);
+    });
+    test("a thread that is gone for good is said, not waited for", async () => {
+      const { x, run, t } = await unheard(asks);
+      x.restart();
+      t.gone = true;
+      // Nothing is lost while the question is open.
+      for (let i = 0; i < 20; i++) await x.tick(5);
+      expect(x.s.getRun(run)).toMatchObject({ state: "question", error: null });
+      await answer(x);
+      await x.tick(1);
+      expect(x.s.getRun(run).state).toBe("working");
+      for (let i = 0; i < 6; i++) await x.tick(10);
+      expect(x.s.getRun(run)).toMatchObject({ state: "failed", error: expect.stringContaining("your answer didn't reach it") });
+      expect(x.s.outbox()).toEqual([]);
+      expect((await x.lines.poll()).jobs).toEqual([]);
+    });
+    test("an answer to an agent that has reported since still arrives", async () => {
+      const { x, run, t } = await unheard(async (sim, id) => {
+        await asks(sim, id);
+        await sim.mcp("lines_report", { run: id, summary: "Finished with my best guess." });
+      });
+      x.restart();
+      await answer(x);
+      for (let i = 0; i < 3; i++) await x.tick(1);
+      expect(answers(t)).toHaveLength(1);
+      expect(x.s.getRun(run)).toMatchObject({ state: "reported", thread: t.id });
+    });
+    test("an older dispatcher isn't given the job, and the answer waits for version 5", async () => {
+      const { x, run, t } = await unheard(asks);
+      x.restart();
+      await answer(x);
+      x.version = 4;
+      expect(await x.lines.poll()).toEqual({ jobs: [], watch: [] });
+      x.version = 5;
+      for (let i = 0; i < 2; i++) await x.tick(1);
+      expect(answers(t)).toHaveLength(1);
+      expect(x.s.getRun(run).thread).toBe(t.id);
+    });
+    test("an agent cancelled since is told to stop, and gets no answer", async () => {
+      const { x, run, t } = await unheard(asks);
+      await answer(x);
+      await x.press(`runs/${run}/cancel`);
+      t.running = true;
+      for (let i = 0; i < 2; i++) await x.tick(1);
+      expect(t.heard.slice(1)).toEqual([expect.stringContaining("The user cancelled this")]);
+      expect(x.s.getRun(run)).toMatchObject({ state: "cancelled", thread: t.id });
+    });
+    test("a run that is still queued isn't started a second time after a restart", async () => {
+      const { x, run, t } = await unheard(async () => {});
+      expect(x.s.getRun(run).state).toBe("queued");
+      x.restart();
+      await x.tick(1);
+      expect(x.s.getRun(run)).toMatchObject({ state: "working", thread: t.id, error: null });
+      expect(t.heard).toHaveLength(1);
+    });
+    test.each([false, true])("the next round goes to the agent that reported, restart: %s", async (restarts) => {
+      const x = new Sim();
+      const k = x.addPull({ author: "me", checks: "FAILURE" });
+      x.read();
+      const run = (await x.hand("look-after", k)).id;
+      const { update } = x.lines;
+      x.meanwhile = async () => {
+        await x.mcp("lines_report", { run, summary: "The checks are repaired." });
+        x.lines.update = async () => {
+          throw new Error("Lines answered 502");
+        };
+      };
+      await expect(x.lines.poll().then(({ jobs }) => x.d.batch(jobs))).rejects.toThrow("502");
+      x.lines.update = update;
+      x.meanwhile = null;
+      const t = x.threads.get(`th-${run}`) as Thread;
+      t.running = false;
+      if (restarts) x.restart();
+      // The news comes before Naydra does.
+      x.online = false;
+      x.push(k);
+      x.pr(k).threads = [{ from: "anna", at: now() }];
+      await x.tick(5);
+      await x.tick(5);
+      expect(x.s.getRun(run)).toMatchObject({ state: "working", thread: null, follow: { rounds: 2 } });
+      x.online = true;
+      for (let i = 0; i < 2; i++) await x.tick(1);
+      expect(t.heard).toHaveLength(2);
+      expect(t.heard[1]).toContain("There is news on");
+      expect(x.threads.size).toBe(1);
+    });
   });
   test("a report sent while the agent starts gains its thread without a stop message", async () => {
     const x = new Sim();
@@ -1900,6 +2066,13 @@ async function live(seed: number, steps: number) {
   const luck = random(-seed);
   if (seed % 2) Object.assign(x, { drops: () => luck.chance(0.3), crashes: () => luck.chance(0.5) });
   const said: string[] = [];
+  // Some agents are quick: they ask or report before Lines knows their thread.
+  x.meanwhile = async (run) => {
+    if (luck.chance(0.8) || !isActive(x.s.getRun(run))) return;
+    if (luck.chance(0.5)) await x.mcp("lines_ask", { run, question: "Which one first?" });
+    else await x.mcp("lines_report", { run, summary: "This was quick to do." });
+    (x.threads.get(`th-${run}`) as Thread).running = false;
+  };
   for (let i = 1; i < 6; i++) x.addIssue(`web#${i}`, i === 5 ? { blockedBy: ["web#1"] } : {});
   x.read();
   const open = (by?: string) => [...x.pulls].filter(([, p]) => (p.state ?? "OPEN") === "OPEN" && (!by || p.author === by)).map(([k]) => k);

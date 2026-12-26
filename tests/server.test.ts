@@ -231,6 +231,7 @@ describe("dispatcher", () => {
     };
     const t3: Threads = {
       launch: async (l) => (log.push({ launch: [l.repo, l.base, l.run] }), "th9"),
+      find: async () => null,
       say: async (...a) => void log.push({ say: a }),
       status: async () => ({ running: false, waiting: false, link: null, failed: false, last: "All done" }),
       heard: async () => "no",

@@ -23,7 +23,7 @@ import {
 import { rabbitTick } from "./sync";
 
 export interface Job {
-  type: "launch" | "comment" | "say" | "stop" | "wake" | "ask-review" | "assign" | "settle";
+  type: "launch" | "comment" | "say" | "stop" | "wake" | "ask-review" | "assign" | "settle" | "find";
   id: string;
   run: string;
   title?: string;
@@ -31,6 +31,8 @@ export interface Job {
   number?: number;
   text?: string;
   thread?: string;
+  /** For `launch` and `find`: the thread can't be older than this. */
+  created?: string;
   /** When Naydra last began it, if it did: it may be done already. How often, and if the thread showed a question then. */
   tried?: string;
   tries?: number;
@@ -147,6 +149,11 @@ export function createApp(o: AppOptions) {
       const m = k ? /^([\w.-]+)#(\d+)$/.exec(k) : null;
       return m ? { repo: m[1], number: Number(m[2]) } : {};
     };
+    /** What its thread was started with. */
+    const agent = (r: Run) => {
+      const from = r.on?.startsWith("task:") ? store.model().task(r.on)?.from : null;
+      return { id: r.id, run: r.id, title: r.title, created: r.created, ...place(r.on), ...(from ? { repo: from.split("#")[0] } : {}) };
+    };
     const old = version < DISPATCHER;
     const behind = version < DISPATCHER_TIDY;
     const reviewEvidence = version >= DISPATCHER_REVIEW_EVIDENCE;
@@ -161,15 +168,18 @@ export function createApp(o: AppOptions) {
         store.sent(x.id);
         continue;
       }
-      const job: Job = { type: x.type, id: x.id, run: x.run, thread: x.thread, text: x.text };
+      // The agent's thread has to be found first. See `find` below.
+      if ((x.type === "say" || x.type === "wake") && !x.thread) continue;
+      const thread = x.thread ?? "";
+      const job: Job = { type: x.type, id: x.id, run: x.run, thread, text: x.text };
       if (x.type === "say" || x.type === "wake") {
-        if (threads.has(x.thread)) continue;
+        if (threads.has(thread)) continue;
         const held = heldMessage(version, x);
         if (held && x.tried && Date.now() - +new Date(x.tried) >= DELIVERY_WAIT) {
           store.lost(x.id);
           continue;
         }
-        threads.add(x.thread);
+        threads.add(thread);
         if (held || (x.notBefore && x.notBefore > now)) continue;
         const r = store.getRun(x.run);
         const round = x.type === "wake" && reviewEvidence && reviewsChanges(r) ? { ...place(r.pr), reviewRound: true } : {};
@@ -181,7 +191,7 @@ export function createApp(o: AppOptions) {
       else if (behind || (x.notBefore && x.notBefore > now)) continue;
       else if (x.type === "settle") {
         if (last.length >= SETTLES) continue;
-        const runs = store.onThread(x.thread);
+        const runs = store.onThread(thread);
         if (canSettle(store, runs)) last.push(job);
         else store.withdrawSettlement(x, runs);
       } else {
@@ -210,19 +220,16 @@ export function createApp(o: AppOptions) {
         else if (r.state === "working" && !r.posted && !(r.notBefore && r.notBefore > now))
           out.push({ ...job, tried: r.tried ?? r.updated, tries: r.tries });
       } else if (r.state === "queued") {
-        const from = r.on?.startsWith("task:") ? store.model().task(r.on)?.from : null;
         out.push({
           type: "launch",
-          id: r.id,
-          run: r.id,
-          title: r.title,
+          ...agent(r),
           text: fullBrief(store.model(), r),
-          ...at,
-          ...(from ? { repo: from.split("#")[0] } : {}),
           ...(reviewEvidence && reviewsChanges(r) ? { ...place(r.pr), reviewRound: true } : {}),
         });
       }
     }
+    // An older dispatcher can't look, and would start a second agent.
+    if (!blind) for (const r of store.withoutThread()) if (!(r.notBefore && r.notBefore > now)) out.push({ type: "find", ...agent(r) });
     return [...out, ...last];
   }
 

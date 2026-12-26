@@ -230,9 +230,7 @@ function build(store: Store, poke: () => unknown): McpServer {
       const q = store.ask(r, a.question, a.options);
       return {
         id: q.id,
-        status: r.thread
-          ? "Asked. End your turn now; the answer will arrive as a message here."
-          : "Asked, but Lines doesn't know your thread yet. Check lines_answer later.",
+        status: "Asked. End your turn now; the answer will arrive as a message here.",
       };
     }),
   );

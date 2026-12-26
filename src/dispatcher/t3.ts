@@ -24,8 +24,12 @@ export interface ThreadStatus {
   failed: boolean;
   last: string | null;
 }
+/** What is known about a thread that may have been started. */
+export type Lost = Pick<Launch, "title" | "repo" | "run"> & { created?: string };
 export interface Threads {
   launch(l: Launch): Promise<string>;
+  /** The thread that was started for this run, if there is one. */
+  find(l: Lost): Promise<string | null>;
   say(thread: string, text: string): Promise<void>;
   /** Whether a message with this text in it has arrived. */
   heard(thread: string, mark: string): Promise<Seen>;
@@ -63,12 +67,22 @@ export const exec: Exec = (cmd, stdin) =>
  */
 const NOT_SENT =
   /\bENOENT\b|No running T3 Code server|This T3 Code server has no|The server refused|was not found|is no longer available|is waiting on|is not a thread id|The message is empty/i;
+/** The line of the first message that names the run. Agents can quote a run's id elsewhere. */
+export const signature = (run: string) => `The user sent this from Lines, their overview app. Run id: ${run}\n`;
+/** The server's clock and this one can differ by this much. */
+const SLACK = 10 * 60_000;
 /** How many messages back a lost one is looked for. An agent can write a lot in one turn. */
 const LOOK_BACK = 500;
 
 interface Shown {
   thread: { status: string; activeRunId: string | null; pendingRequestCount: number; link?: string };
   messages: { role: string; text: string }[];
+}
+interface Listed {
+  threadId: string;
+  title: string;
+  createdAt: string;
+  parentThreadId?: string | null;
 }
 const busy = ({ thread: t }: Shown) =>
   !!t.activeRunId || t.pendingRequestCount > 0 || !["completed", "failed", "error", "interrupted", "cancelled"].includes(t.status);
@@ -126,6 +140,17 @@ export class T3 implements Threads {
     const id = out.threadId ?? out.thread?.threadId;
     if (!id) throw new Error("T3 Code didn't say which thread it started");
     return id;
+  }
+  async find(l: Lost) {
+    const where = l.repo ? await this.project(l.repo) : this.scratch;
+    const list = JSON.parse(await this.exec(["t3", "thread", "list", "--project", where, "--json"])) as Listed[];
+    const since = l.created ? +new Date(l.created) - SLACK : 0;
+    for (const t of list) {
+      if (t.parentThreadId || t.title.trim() !== l.title.trim() || +new Date(t.createdAt) < since) continue;
+      const { messages } = await this.show(t.threadId, LOOK_BACK);
+      if (messages.some((m) => m.role === "user" && m.text.includes(signature(l.run)))) return t.threadId;
+    }
+    return null;
   }
   async say(thread: string, text: string) {
     try {

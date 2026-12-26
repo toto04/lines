@@ -81,6 +81,7 @@ class Rig {
   restart() {
     const t3 = {
       launch: async () => "th",
+      find: async () => null,
       say: (_: string, text: string) => this.act("say", () => void this.heard.push(text)),
       status: async () => ({
         waiting: this.thread.waiting,

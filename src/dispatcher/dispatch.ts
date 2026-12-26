@@ -1,7 +1,7 @@
 /** Takes jobs from Lines and gives them to T3 Code. It connects outward only, so Naydra needs no open port. */
 import type { Job, Watched } from "../server/app";
 import { Refused, type Seen } from "./outcome.ts";
-import type { Threads } from "./t3.ts";
+import { signature, type Threads } from "./t3.ts";
 
 export interface Lines {
   poll(): Promise<{ jobs: Job[]; watch: Watched[] }>;
@@ -73,14 +73,15 @@ export function message(j: Job): string {
   return `${j.text}
 
 ---
-The user sent this from Lines, their overview app. Run id: ${j.run}
-Use the lines MCP tools with this run id: lines_context for background, lines_todo for anything only a person can do or decide, and lines_report at the end. When a choice is the user's, ask with your question tool in this thread: Lines tells them that you wait. If you open a pull request, open it from this thread's branch, so Lines can tell that it's yours. If those tools aren't available, end with a short summary instead: Lines will show your last message.`;
+${signature(j.run)}Use the lines MCP tools with this run id: lines_context for background, lines_todo for anything only a person can do or decide, and lines_report at the end. When a choice is the user's, ask with your question tool in this thread: Lines tells them that you wait. If you open a pull request, open it from this thread's branch, so Lines can tell that it's yours. If those tools aren't available, end with a short summary instead: Lines will show your last message.`;
 }
+
+const title = (j: Job) => `Lines: ${j.title ?? "task"}`.slice(0, 120);
 
 export class Dispatcher {
   private idle = new Map<string, number>();
   /** Threads already started, in case Lines couldn't be told at once and hands out the job again. */
-  private started = new Map<string, { thread: string; reviewBase?: string }>();
+  private started = new Map<string, { thread: string; reviewBase?: string; told?: boolean }>();
   private failed = new Map<string, number>();
   private attempts = new Map<string, Attempt>();
   private lines: Lines;
@@ -115,6 +116,15 @@ export class Dispatcher {
   async batch(jobs: Job[]): Promise<void> {
     let first: unknown;
     const held = new Set<string>();
+    // The agent may have asked, reported or been cancelled since, and then its launch isn't handed out again.
+    for (const [run, s] of this.started) {
+      if (s.told) continue;
+      await this.register(run).catch((e: unknown) => {
+        if (e instanceof Unreachable) throw e;
+        console.error("register:", say(e));
+        held.add(run);
+      });
+    }
     for (const j of jobs) {
       if (j.type !== "stop" && (held.has(j.run) || (j.thread && held.has(j.thread)))) continue;
       try {
@@ -223,29 +233,51 @@ export class Dispatcher {
     this.attempts.delete(j.id);
   }
 
+  /** Tells Lines which thread the agent has. */
+  private async register(run: string) {
+    const s = this.started.get(run);
+    if (!s) return;
+    await this.lines.update({ run, state: "working", thread: s.thread, reviewBase: s.reviewBase });
+    s.told = true;
+  }
+  private find = (j: Job) => this.t3.find({ title: title(j), repo: j.repo, run: j.run, created: j.created });
+
   async run(j: Job): Promise<void> {
     const text = j.text ?? "";
-    if (j.type === "launch") {
-      let started = this.started.get(j.run);
-      if (!started) {
+    if (j.type === "find") {
+      if (!this.started.has(j.run)) {
+        let thread: string | null;
         try {
-          const base = j.repo && (await this.defaultBranch(j.repo));
-          const reviewBase = await this.readRoundBase(j);
-          const thread = await this.t3.launch({
-            title: `Lines: ${j.title ?? "task"}`.slice(0, 120),
-            message: message(j),
-            repo: j.repo,
-            base,
-            run: j.run,
-          });
-          started = { thread, reviewBase };
+          thread = await this.find(j);
+        } catch (e) {
+          // It says nothing about the thread, and the jobs behind this one don't need it.
+          console.error("find:", say(e));
+          return this.lines.unclear(j.id, "later");
+        }
+        if (!thread) return this.lines.unclear(j.id, "never");
+        this.started.set(j.run, { thread });
+      }
+      await this.register(j.run);
+    } else if (j.type === "launch") {
+      if (!this.started.has(j.run)) {
+        let started: { thread: string; reviewBase?: string };
+        try {
+          // The dispatcher can have started it and then stopped before it could tell Lines.
+          const before = await this.find(j);
+          if (before) started = { thread: before };
+          else {
+            const base = j.repo && (await this.defaultBranch(j.repo));
+            const reviewBase = await this.readRoundBase(j);
+            const thread = await this.t3.launch({ title: title(j), message: message(j), repo: j.repo, base, run: j.run });
+            started = { thread, reviewBase };
+          }
         } catch (e) {
           await this.lines.update({ run: j.run, state: "failed", error: `Naydra couldn't start the agent. ${say(e)}` });
           return;
         }
         this.started.set(j.run, started);
       }
-      await this.lines.update({ run: j.run, state: "working", ...started });
+      await this.register(j.run);
     } else if (j.type === "comment") {
       const [repo, number] = [j.repo ?? "", j.number ?? 0];
       await this.command(

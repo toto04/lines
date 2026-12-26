@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { message } from "../src/dispatcher/dispatch";
 import { exec, T3 } from "../src/dispatcher/t3";
 
 const root = mkdtempSync(join(tmpdir(), "lines-"));
@@ -47,6 +48,47 @@ test("runs without a repo go to the scratch project", async () => {
 test("says what to do when T3 Code doesn't know the repo", async () => {
   expect(t3.launch({ title: "T", message: "M", repo: "docs", run: "r3" })).rejects.toThrow(`Add ${root}/docs as a project`);
   expect(t3.launch({ title: "T", message: "M", repo: "nope", run: "r4" })).rejects.toThrow("Clone nope");
+});
+test("finds the thread of a run by its first message, not by its title alone", async () => {
+  const brief = (run: string) => message({ type: "launch", id: run, run, text: "Do it" });
+  const says: Record<string, { role: string; text: string }[]> = {
+    other: [{ role: "user", text: brief("r2") }],
+    child: [{ role: "user", text: brief("r1") }],
+    old: [{ role: "user", text: brief("r1") }],
+    quotes: [
+      { role: "assistant", text: brief("r1") },
+      { role: "user", text: "What is Run id: r1 about?" },
+    ],
+    mine: [
+      { role: "user", text: brief("r1") },
+      { role: "assistant", text: "Which colour?" },
+    ],
+  };
+  const t = { title: "Lines: T", createdAt: "2026-01-02T10:01:00Z", parentThreadId: null };
+  const looked: string[] = [];
+  const threads = (list: object[]) =>
+    new T3({
+      roots: [root],
+      scratch: "/scratch",
+      exec: async (cmd) => {
+        if (cmd[2] === "list") return JSON.stringify(list);
+        looked.push(cmd[3] as string);
+        return JSON.stringify({ thread: {}, messages: says[cmd[3] as string] });
+      },
+    });
+  const list = [
+    { ...t, threadId: "renamed", title: "Something else" },
+    { ...t, threadId: "child", parentThreadId: "mine" },
+    { ...t, threadId: "other" },
+    { ...t, threadId: "quotes" },
+    { ...t, threadId: "mine" },
+    { ...t, threadId: "old", createdAt: "2026-01-01T10:00:00Z" },
+  ];
+  const run = { title: "Lines: T", run: "r1", created: "2026-01-02T10:00:00Z" };
+  expect(await threads(list).find(run)).toBe("mine");
+  expect(await threads(list).find({ ...run, repo: "web" })).toBe("mine");
+  expect(await threads(list.filter((x) => x.threadId !== "mine")).find(run)).toBeNull();
+  expect(new Set(looked)).toEqual(new Set(["other", "quotes", "mine"]));
 });
 test("settles, and says when this T3 Code can't yet", async () => {
   expect(await t3.settle("th1")).toBe(true);
