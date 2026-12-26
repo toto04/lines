@@ -160,7 +160,7 @@ test("says on the issue when GitHub doesn't let the user be assigned", async () 
   s.set("dispatcherV", "3");
   const run = (await call("POST", "/api/runs", { kind: "work", on: "web#1" })).body as Run;
   await call("POST", "/api/dispatch/update", { run: run.id, state: "working", thread: "th" }, agent);
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 8; i++) {
     const [o] = s.outbox();
     expect(o?.type).toBe("assign");
     await call("POST", "/api/dispatch/sent", { id: o?.id, busy: true, error: "No access" }, agent);
@@ -312,7 +312,7 @@ describe("dispatcher", () => {
           throw new Error(text);
         },
       });
-    const gone = fails("The thread was not found.");
+    const gone = fails("Thread t is no longer available. Thread ids belong to one environment.");
     await gone.d.watch(list);
     expect(gone.log).toEqual([]);
     await gone.d.watch(list);
@@ -325,8 +325,8 @@ describe("dispatcher", () => {
     const settle = { type: "settle", id: "o1", run: "r", thread: "t" } as const;
     const free = make();
     await free.d.run(settle);
-    await free.d.run({ type: "assign", id: "o2", run: "r", thread: "", repo: "web", number: 1 });
-    expect(free.log).toEqual([{ settle: "t" }, { sent: "o1" }, { assign: ["web", 1] }, { sent: "o2" }]);
+    await free.d.run({ type: "assign", id: "o2", run: "r", thread: "", text: "me", repo: "web", number: 1 });
+    expect(free.log).toEqual([{ settle: "t" }, { sent: "o1" }, { assign: ["web", 1, "me"] }, { sent: "o2" }]);
     const busy = make({ status: async () => ({ running: true, waiting: false, link: null, failed: false, last: null }) });
     await busy.d.run(settle);
     const old = make({ settle: async () => false });
@@ -339,7 +339,14 @@ describe("dispatcher", () => {
       },
     });
     await gone.d.run(settle);
-    expect(gone.log).toEqual([{ error: "o1" }]);
+    expect(gone.log).toEqual([{ sent: "o1" }]);
+    const down = make({
+      settle: async () => {
+        throw new Error("No T3 Code server is running");
+      },
+    });
+    await down.d.run(settle);
+    expect(down.log).toEqual([{ error: "o1" }]);
   });
   test("asks for reviews, but only real logins", async () => {
     const { d, log } = make();

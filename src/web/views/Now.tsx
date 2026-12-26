@@ -1,4 +1,4 @@
-import { motion } from "motion/react";
+import { AnimatePresence, motion } from "motion/react";
 import type { Ref } from "react";
 import { age, asks, DEPENDABOT, type Duty, plural } from "../../shared/logic";
 import type { Action } from "../../shared/types";
@@ -52,26 +52,32 @@ export function Now() {
         </div>
       </header>
       <div className="tiles">
-        {(["agent", "merge", "review", "ask", "fix", "decide"] as const)
-          .filter((a) => n[a])
-          .map((a, i) => (
-            <motion.button
-              key={a}
-              type="button"
-              className={`tile a-${a}`}
-              aria-pressed={filter === a}
-              onClick={() => set({ filter: filter === a ? null : a })}
-              initial={{ opacity: 0, y: 26, rotateX: -35 }}
-              animate={{ opacity: 1, y: 0, rotateX: 0 }}
-              transition={{ delay: 0.16 + i * 0.06, type: "spring", stiffness: 260, damping: 22 }}
-              whileTap={{ scale: 0.96 }}
-            >
-              <Pattern act={a} />
-              <Icon n={a} />
-              <b>{n[a]}</b>
-              <span>{LABEL[a]}</span>
-            </motion.button>
-          ))}
+        <AnimatePresence mode="popLayout">
+          {(["agent", "merge", "review", "ask", "fix", "decide"] as const)
+            .filter((a) => n[a])
+            .map((a, i) => (
+              <motion.button
+                key={a}
+                layout
+                type="button"
+                className={`tile a-${a}`}
+                aria-pressed={filter === a}
+                onClick={() => set({ filter: filter === a ? null : a })}
+                initial={{ opacity: 0, y: 26, rotateX: -35 }}
+                animate={{ opacity: 1, y: 0, rotateX: 0 }}
+                exit={flow.exit}
+                transition={{ delay: 0.16 + i * 0.06, type: "spring", stiffness: 260, damping: 22, layout: flow.transition.layout }}
+                whileTap={{ scale: 0.96 }}
+              >
+                <Pattern act={a} />
+                <motion.i layout="position">
+                  <Icon n={a} />
+                </motion.i>
+                <motion.b layout="position">{n[a]}</motion.b>
+                <motion.span layout="position">{LABEL[a]}</motion.span>
+              </motion.button>
+            ))}
+        </AnimatePresence>
       </div>
       <Flow>
         {filter && (

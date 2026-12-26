@@ -12,14 +12,14 @@ export const planStyle = (p?: Plan) => ({ "--c": `var(--${p?.color ?? "stream"})
 const EASE = [0.2, 0.8, 0.2, 1] as const;
 /**
  * How rows, cards and sections come, go and make room. Everything on a page has to use it: what doesn't would jump to its
- * new place while the rest slides there. The rest starts at once and together, so nothing overlaps on the way.
+ * new place while the rest slides there. The rest starts at once and together. What is new waits until there is room.
  */
 export const flow = {
   layout: "position",
   initial: { opacity: 0, y: 10 },
   animate: { opacity: 1, y: 0 },
   exit: { opacity: 0, transition: { duration: 0.14 } },
-  transition: { duration: 0.26, ease: EASE, layout: { duration: 0.3, ease: EASE } },
+  transition: { duration: 0.24, ease: EASE, delay: 0.14, layout: { duration: 0.3, ease: EASE, delay: 0 } },
 } as const;
 /** Children that come and go. What is there from the start doesn't fade in, because the page does that already. */
 export const Flow = ({ children }: { children: ReactNode }) => (
@@ -438,7 +438,9 @@ export function Row({
     <motion.article
       {...flow}
       ref={ref}
-      transition={index ? { ...flow.transition, delay: Math.min(index, 12) * 0.032, layout: flow.transition.layout } : flow.transition}
+      transition={
+        index ? { ...flow.transition, delay: 0.14 + Math.min(index, 12) * 0.032, layout: flow.transition.layout } : flow.transition
+      }
       className={cx("row", `a-${d.act}`, min && "min", on && "sel", tag && doing(run).tone === "works" && "live")}
       data-key={d.key}
       tabIndex={0}

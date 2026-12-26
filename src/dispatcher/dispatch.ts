@@ -18,8 +18,8 @@ export interface Lines {
 }
 export type Comment = (repo: string, number: number, body: string) => Promise<void>;
 export type AskReview = (repo: string, number: number, login: string) => Promise<void>;
-/** Gives an issue to the account that `gh` is signed in with. Nobody else can be assigned this way. */
-export type AssignMe = (repo: string, number: number) => Promise<void>;
+/** Gives an issue to the account that `gh` is signed in with, which has to be `me`. Nobody else can be assigned this way. */
+export type AssignMe = (repo: string, number: number, me: string) => Promise<void>;
 
 /** The only comments the dispatcher posts by itself. Anything else goes through an agent. */
 const RABBIT_COMMANDS = new Set(["@coderabbitai review", "@coderabbitai resume"]);
@@ -27,6 +27,8 @@ const RABBIT_COMMANDS = new Set(["@coderabbitai review", "@coderabbitai resume"]
 const LOGIN = /^[a-z\d](?:[a-z\d-]{0,38})$/i;
 /** A thread that was deleted would hold up everything behind it forever. A T3 Code that restarts is back sooner than this. */
 const TRIES = 5;
+/** What T3 Code says about a deleted thread: `show` the second, `settle` the first. */
+const GONE = /\bthread(?: \S+)? (?:was not found|is no longer available)/i;
 
 export function message(j: Job): string {
   return `${j.text}
@@ -103,10 +105,11 @@ export class Dispatcher {
       let busy = false;
       try {
         if (j.type === "settle") busy = !j.thread || !(await this.settle(j.thread));
-        else if (j.repo && j.number) await this.assignMe(j.repo, j.number);
+        else if (j.repo && j.number) await this.assignMe(j.repo, j.number, text);
         else throw new Error("This isn't an issue");
       } catch (e) {
-        return this.lines.sent(j.id, true, say(e));
+        // A thread that was deleted is as good as settled.
+        if (j.type === "assign" || !GONE.test(say(e))) return this.lines.sent(j.id, true, say(e));
       }
       await this.lines.sent(j.id, busy);
     } else if (j.thread) {
@@ -168,7 +171,7 @@ export class Dispatcher {
         );
       } catch (e) {
         // T3 Code can be restarting. Only a thread that it says it doesn't know is gone, and twice, to be sure.
-        if (!/not found/i.test(say(e))) {
+        if (!GONE.test(say(e))) {
           console.error("watch:", say(e));
           continue;
         }

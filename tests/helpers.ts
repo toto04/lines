@@ -62,6 +62,7 @@ export function pull(
     checks: string;
     updated: string;
     committed: string;
+    merged: string;
     threads: { from: string; then?: string[]; last?: string; at?: string; published?: string; resolved?: boolean }[];
     reviews: RawReview[];
     opinions: RawReview[];
@@ -87,7 +88,7 @@ export function pull(
     createdAt: day(3),
     updatedAt: o.updated ?? day(1),
     closedAt: done || o.state === "CLOSED" ? day(1) : null,
-    mergedAt: done ? day(1) : null,
+    mergedAt: done ? (o.merged ?? day(1)) : null,
     body: o.body ?? "",
     author: { login: o.author ?? "luigi" },
     state: o.state ?? "OPEN",

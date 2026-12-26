@@ -13,7 +13,8 @@ export const DISPATCHER = 2;
 export const DISPATCHER_TIDY = 3;
 const BUSY_WAIT = 5 * 60_000;
 const LONGEST_WAIT = 6 * 36e5;
-const TRIES = 3;
+/** An assignment is worth a day of trying: GitHub can be down, or out of points for this hour. */
+const TRIES = 8;
 const AWAY_AFTER = 45 * 60_000;
 export class NotFound extends Error {}
 export class Conflict extends Error {}
@@ -145,6 +146,7 @@ export class Store {
       this.derived = { ...derive(raws, this.people), ...reviewers(raws, this.people) };
     }
     const { plans, items, team, reviewers: usual } = this.derived;
+    const open = new Set<Key | null>(items.filter((i) => (i.type === "issue" ? i.open : i.state === "open")).map((i) => i.key));
     return {
       me: this.me,
       now: now(),
@@ -161,7 +163,8 @@ export class Store {
       team,
       reviewers: usual,
       tasks: this.all("tasks"),
-      runs: this.runs().filter((r, i) => i < 100 || isActive(r)),
+      // What is still open needs its history: who gave an issue back, and who was asked for a review already.
+      runs: this.runs().filter((r, i) => i < 100 || isActive(r) || open.has(r.on) || open.has(r.pr)),
       questions: this.all("questions", 200),
       notes: this.all("notes", 300),
       mine: Object.fromEntries(
@@ -259,6 +262,12 @@ export class Store {
     this.send(runs[0], "settle", "");
     for (const r of runs) this.mark(r.id, { settled: now() });
   }
+  /** It was cancelled while Naydra started it, so nobody has told the agent. */
+  tooLate(i: string, thread: string, link: string | null) {
+    const r = this.updateRun(i, { thread, link });
+    this.send(r, "stop", "");
+    return r;
+  }
   cancelRun(i: string) {
     const r = this.getRun(i);
     if (!isActive(r)) throw new Conflict("This run is already over");
@@ -304,18 +313,22 @@ export class Store {
   }
   /** The agent was busy with something else, or it didn't work and is worth another try. */
   notNow(o: string, at = Date.now(), error?: string) {
-    const x = this.one<Outgoing>("outbox", o);
+    const x = this.outbox().find((e) => e.id === o);
+    // Dropped while Naydra had it. The jobs behind it still have to be done.
+    if (!x) return;
     this.sent(o);
     if (x.type === "assign" || x.type === "settle") {
-      const errors = (x.errors ?? 0) + Number(!!error);
+      if (error && x.type === "settle") console.warn("settle:", error);
+      // Settling can wait for as long as T3 Code is down: a thread that is gone doesn't come back here.
+      const errors = (x.errors ?? 0) + Number(!!error && x.type === "assign");
       const waits = x.waits ?? 0;
       if (errors < TRIES) {
         const notBefore = new Date(at + Math.min(LONGEST_WAIT, BUSY_WAIT * 2 ** waits)).toISOString();
         this.put("outbox", { ...x, errors, waits: waits + 1, notBefore } as Outgoing);
-      } else if (x.type === "assign") {
+      } else {
         const r = this.getRun(x.run);
         this.addNote({ run: r.id, on: r.on, kind: "warning", text: `Lines couldn't assign this to you on GitHub. ${error}`.slice(0, 600) });
-      } else console.warn("settle:", error);
+      }
       return;
     }
     const r = this.getRun(x.run);

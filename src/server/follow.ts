@@ -42,10 +42,9 @@ export function news(m: Model, p: Pull, f: Follow): string[] {
   const out: string[] = [];
   const me = m.w.me;
   if (f.as === "reviewer") {
-    // On the user's own pull request, the agent that fixes writes under the same name, so only the last round counts.
-    const seen = p.author === me ? null : (p.reviews.find((v) => v.by === me)?.commit ?? null);
-    if (p.head && p.head !== f.sha && p.head !== seen) {
-      const from = seen ?? f.sha;
+    const unread = m.unread(p, f);
+    if (unread && p.head) {
+      const { from } = unread;
       out.push(
         from
           ? `New commits since your last review: ${repoUrl(p)}/compare/${from}...${p.head} (if ${short(from)} is gone after a force-push, read the whole diff again)`

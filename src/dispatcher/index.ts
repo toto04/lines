@@ -58,8 +58,9 @@ const askReview: AskReview = async (repo, number, login) => {
 };
 
 let login = "";
-const assignMe: AssignMe = async (repo, number) => {
+const assignMe: AssignMe = async (repo, number, me) => {
   login ||= (await exec(["gh", "api", "user", "--jq", ".login"])).trim();
+  if (login.toLowerCase() !== me.toLowerCase()) throw new Error(`Naydra is signed in to GitHub as ${login}, not as ${me}`);
   const path = `repos/${org}/${repo}/issues/${number}/assignees`;
   const now = await exec(["gh", "api", "--method", "POST", path, "-f", `assignees[]=${login}`, "--jq", ".assignees[].login"]);
   // GitHub says yes and leaves out whoever can't be assigned.

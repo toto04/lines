@@ -17,6 +17,7 @@ type P = Omit<NonNullable<Parameters<typeof pull>[1]>, "reviews" | "threads"> & 
   reviews: ReturnType<typeof review>[];
   threads: { from: string; last?: string; at?: string }[];
 };
+type R = ReturnType<typeof review>;
 type I = NonNullable<Parameters<typeof issue>[1]>;
 interface Thread {
   id: string;
@@ -52,8 +53,12 @@ class Sim {
   private n = 10;
   private commits = 0;
   private app: ReturnType<typeof createApp>;
-  private d: Dispatcher;
-  private lines: Lines;
+  d: Dispatcher;
+  lines: Lines;
+  /** What T3 Code answers to everything while it's down. */
+  down: string | null = null;
+  /** Something that happens while a thread is being started. */
+  meanwhile: ((run: string) => Promise<unknown>) | null = null;
   private time = Date.now();
 
   constructor() {
@@ -71,18 +76,21 @@ class Sim {
     });
     this.lines = {
       poll: async () => (await this.call("GET", `/api/dispatch/poll?v=${this.version}`)).body as never,
-      update: async (u) => void (await this.call("POST", "/api/dispatch/update", u)),
-      sent: async (id, busy, error) => void (await this.call("POST", "/api/dispatch/sent", { id, busy, error })),
+      // Like the real one, which throws at anything but a 200.
+      update: async (u) => void (await this.press("dispatch/update", u)),
+      sent: async (id, busy, error) => void (await this.press("dispatch/sent", { id, busy, error })),
     };
     const at = (id: string) => {
+      if (this.down) throw new Error(this.down);
       const t = this.threads.get(id);
-      if (!t || t.gone) throw new Error("The thread was not found");
+      if (!t || t.gone) throw new Error(`Thread ${id} is no longer available. Thread ids belong to one environment.`);
       return t;
     };
     const t3: Threads = {
       launch: async (l) => {
         const id = `th-${l.run}`;
         this.threads.set(id, { id, run: l.run, running: true, waiting: false, settled: false, heard: [l.message] });
+        await this.meanwhile?.(l.run);
         return id;
       },
       say: async (id, text) => {
@@ -115,7 +123,8 @@ class Sim {
         p.updated = now();
         this.asked.push(`${repo}#${number} ${login} ${p.head}`);
       },
-      async (repo, number) => {
+      async (repo, number, me) => {
+        expect(me).toBe("me");
         const i = this.issues.get(`${repo}#${number}`);
         if (!i) throw new Error("Not an issue");
         i.assignees = [...new Set([...(i.assignees ?? []), "me"])];
@@ -173,7 +182,7 @@ class Sim {
     this.s.saveRaw([
       issue("admin#146", { subs: 9 }),
       ...[...this.issues].map(([k, o]) => issue(k, o)),
-      ...[...this.pulls].map(([k, o]) => pull(k, { ...o, opinions: o.reviews.filter((r) => r.state !== "COMMENTED") })),
+      ...[...this.pulls].map(([k, o]) => pull(k, { ...o, opinions: o.opinions ?? o.reviews.filter((r) => r.state !== "COMMENTED") })),
     ]);
     this.s.sync = { at: now(), error: null, busy: false };
     rabbitTick(this.s);
@@ -399,14 +408,23 @@ describe("threads in T3 Code", () => {
   test("waits for a T3 Code and a dispatcher that can settle", async () => {
     const { x, run, k } = await merged({ canSettle: false, version: 2 });
     expect(x.assigned).toEqual([]);
-    x.end(k, "MERGED");
-    await x.tick();
-    expect(x.s.outbox().map((o) => o.type)).toEqual(["assign", "settle"]);
+    expect(x.s.outbox().map((o) => o.type)).toEqual(["assign"]);
     x.version = 3;
-    for (let i = 0; i < 12; i++) await x.tick(60);
+    await x.tick();
     expect(x.assigned).toEqual(["web#1"]);
+    x.end(k, "MERGED");
+    for (let i = 0; i < 12; i++) await x.tick(60);
     expect(x.thread(run).settled).toBe(false);
     x.canSettle = true;
+    await x.tick(400);
+    expect(x.thread(run).settled).toBe(true);
+  });
+  test("is settled in the end if T3 Code is down for a while", async () => {
+    const { x, run, k } = await merged();
+    x.down = "No T3 Code server is running";
+    x.end(k, "MERGED");
+    for (let i = 0; i < 10; i++) await x.tick(30);
+    x.down = null;
     await x.tick(400);
     expect(x.thread(run).settled).toBe(true);
   });
@@ -425,7 +443,7 @@ describe("threads in T3 Code", () => {
     await x.tick();
     expect(x.thread(run).settled).toBe(true);
   });
-  test("one that is deleted is forgotten after a few tries, and holds nothing up", async () => {
+  test("one that is deleted is forgotten, and holds nothing up", async () => {
     const { x, run, k } = await merged();
     x.thread(run).gone = true;
     x.end(k, "MERGED");
@@ -468,6 +486,92 @@ describe("threads in T3 Code", () => {
     await x.tick();
     expect(x.thread(run).heard).toHaveLength(heard);
     expect(x.thread(run).settled).toBe(true);
+  });
+});
+
+describe("when Naydra and Lines cross", () => {
+  test("an agent that is cancelled while it starts is told to stop", async () => {
+    const x = new Sim();
+    x.addIssue("web#1");
+    x.read();
+    x.meanwhile = (run) => x.press(`runs/${run}/cancel`);
+    const run = (await x.hand("work", "web#1")).id;
+    await x.tick();
+    await x.tick();
+    expect(x.s.getRun(run)).toMatchObject({ state: "cancelled", thread: `th-${run}` });
+    expect(x.thread(run).heard.at(-1)).toContain("The user cancelled this");
+    expect(x.assigned).toEqual([]);
+    expect(x.s.outbox()).toEqual([]);
+  });
+  test("a job that Lines drops while Naydra has it doesn't take the next ones with it", async () => {
+    const x = new Sim();
+    const k = x.addPull({ author: "me" });
+    const other = x.addPull({ author: "me" });
+    x.addIssue("web#1");
+    x.read();
+    const run = (await x.hand("work", "web#1")).id;
+    await x.tick();
+    x.pr(k).branch = `lines/${run}`;
+    x.report(run);
+    await x.tick();
+    x.pr(k).checks = "FAILURE";
+    x.thread(run).running = true;
+    x.online = false;
+    await x.tick(5);
+    await x.hand("ask-review", other, { brief: "anna" });
+    const { jobs } = await x.lines.poll();
+    expect(jobs.map((j) => j.type)).toEqual(["wake", "ask-review"]);
+    x.end(k, "MERGED");
+    x.read();
+    for (const j of jobs) await x.d.run(j);
+    expect(x.asked).toHaveLength(1);
+  });
+  test("an assignment that waited until its agent was done isn't sent", async () => {
+    const x = new Sim();
+    x.version = 2;
+    x.s.set("dispatcherV", "2");
+    x.addIssue("web#1");
+    x.read();
+    const run = (await x.hand("work", "web#1")).id;
+    await x.tick();
+    x.report(run, { failed: true });
+    await x.tick(3 * 24 * 60);
+    x.addIssue("web#1", { assignees: ["anna"] });
+    x.version = 3;
+    await x.tick();
+    await x.tick();
+    expect(x.issues.get("web#1")?.assignees).toEqual(["anna"]);
+    expect(x.s.outbox()).toEqual([]);
+  });
+  test("an issue that GitHub is about to close isn't asked about", async () => {
+    const x = new Sim();
+    x.addIssue("web#1", { assignees: ["me"] });
+    x.read();
+    const run = (await x.hand("work", "web#1")).id;
+    await x.tick();
+    const k = x.addPull({ author: "me", branch: `lines/${run}` });
+    x.report(run);
+    await x.tick();
+    Object.assign(x.pr(k), { state: "MERGED", merged: now() });
+    await x.tick(1);
+    expect(x.where("web#1")).toEqual(["mine"]);
+    expect(x.why("web#1").why).toEndWith("was just merged");
+    await x.tick(15);
+    expect(x.where("web#1")).toEqual(["todo"]);
+  });
+  test("what an agent gave back is remembered, however many runs come after", async () => {
+    const x = new Sim();
+    x.addIssue("web#1");
+    x.read();
+    const run = (await x.hand("work", "web#1")).id;
+    await x.tick();
+    await x.press(`runs/${run}/cancel`);
+    for (let i = 0; i < 120; i++) {
+      setSystemTime(Date.now() + 1000);
+      x.s.addRun({ kind: "custom", on: null, title: "", brief: "x", state: "reported" });
+    }
+    await x.tick(5);
+    expect(x.why("web#1").verb).toBe("Still yours?");
   });
 });
 
@@ -554,6 +658,37 @@ describe("changes that a reviewer asked for", () => {
     expect(own.x.asked).toEqual([]);
     expect(own.x.why(own.k).verb).toBe("Ask again");
   });
+  test("aren't what an agent did that was sent for something else", async () => {
+    const x = new Sim();
+    const k = x.addPull({ author: "me", reviews: [review("anna", "CHANGES_REQUESTED", "c")] });
+    await x.tick();
+    const run = (await x.hand("work", k, { brief: "Only fix the typo." })).id;
+    await x.tick();
+    x.push(k);
+    x.report(run);
+    for (let i = 0; i < 4; i++) await x.tick(10);
+    expect(x.asked).toEqual([]);
+    expect(x.why(k).verb).toBe("Ask again");
+  });
+  test("are announced again after a second review that only comments", async () => {
+    const { x, k, run } = await wanted();
+    await x.tick();
+    x.push(k);
+    x.report(run);
+    for (let i = 0; i < 3; i++) await x.tick();
+    expect(x.asked).toHaveLength(1);
+    const p = x.pr(k);
+    p.opinions = p.reviews as R[];
+    p.reviews = [review("anna", "COMMENTED", p.head as string)];
+    Object.assign(p, { requested: [], threads: [{ from: "anna", at: now() }], updated: now() });
+    await x.tick(5);
+    expect(x.s.getRun(run).state).toBe("working");
+    p.threads = [{ from: "anna", last: "me", at: now() }];
+    x.push(k);
+    x.report(run);
+    for (let i = 0; i < 3; i++) await x.tick();
+    expect(x.asked).toHaveLength(2);
+  });
   test("by a stranger ask nobody", async () => {
     const { x, k, run, wants } = await wanted();
     x.pr(k).reviews = [];
@@ -594,6 +729,89 @@ describe("the user's own work, and other people's", () => {
     x.addPull({ author: "me", closes: ["web#1"] });
     await x.tick();
     expect(x.where("web#1")).toEqual([]);
+  });
+  test("an approved pull request isn't held up by an answer nobody reacts to, or by a stranger", async () => {
+    const x = new Sim();
+    const k = x.addPull({ author: "me" });
+    x.read();
+    const run = (await x.hand("look-after", k)).id;
+    x.pr(k).threads = [{ from: "coderabbitai", at: now() }];
+    await x.tick(5);
+    x.pr(k).threads = [{ from: "coderabbitai", last: "me", at: now() }];
+    x.push(k);
+    x.report(run);
+    await x.tick();
+    expect(x.why(k).on).toBe("coderabbitai");
+    await x.tick(90);
+    expect(x.where(k)).toEqual(["todo"]);
+    x.pr(k).threads = [{ from: "anna", last: "me", at: now() }];
+    x.read();
+    expect(x.why(k).on).toBe("anna");
+    Object.assign(x.pr(k), { decision: "APPROVED", reviews: [review("anna", "APPROVED", x.pr(k).head as string)] });
+    x.read();
+    expect(x.why(k)).toMatchObject({ verb: "Answer", why: "approved, with 1 open comment" });
+    x.pr(k).threads = [];
+    x.pr(k).reviews.push(review("mallory", "CHANGES_REQUESTED", "c"));
+    x.read();
+    expect(x.why(k).verb).toBe("Merge");
+    x.push(k);
+    await x.tick();
+    expect(x.why(k)).toMatchObject({ verb: "Merge", why: "approved before the newest commits, checks pass" });
+  });
+  test("a draft that an agent works on is with the agents, not among what can wait", async () => {
+    const x = new Sim();
+    x.addIssue("web#1");
+    x.read();
+    const run = (await x.hand("work", "web#1")).id;
+    await x.tick();
+    const k = x.addPull({ author: "me", branch: `lines/${run}`, closes: ["web#1"], draft: true });
+    await x.tick();
+    expect(x.where(k)).toEqual(["agents"]);
+    x.report(run);
+    await x.tick();
+    expect(x.where(k)).toEqual(["parked"]);
+  });
+  test("a first review counts, even if somebody else asked for changes before", async () => {
+    const x = new Sim();
+    const k = x.addPull({ author: "bruno", reviews: [review("anna", "CHANGES_REQUESTED", "c")] });
+    await x.tick();
+    x.push(k);
+    x.pr(k).requested = ["me"];
+    await x.tick();
+    expect(x.where(k)).toEqual(["todo"]);
+    expect(x.why(k).verb).toBe("Review");
+  });
+  test("a commit that the agent has reviewed already isn't news, for the page either", async () => {
+    const x = new Sim();
+    const k = x.addPull({ author: "anna", requested: ["me"] });
+    x.read();
+    const run = (await x.hand("review", k)).id;
+    await x.tick();
+    const wants = () => {
+      x.pr(k).reviews = [review("me", "CHANGES_REQUESTED", x.pr(k).head as string)];
+    };
+    wants();
+    x.pr(k).requested = [];
+    x.report(run);
+    await x.tick();
+    x.push(k);
+    x.pr(k).requested = ["me"];
+    await x.tick(5);
+    expect(x.s.getRun(run).state).toBe("working");
+    // Another commit during its turn, which it reads too. Then she asks again before Lines looks.
+    x.push(k);
+    wants();
+    x.report(run);
+    await x.tick(30);
+    expect(x.where(k)).toEqual(["todo"]);
+  });
+  test("an issue of the user that somebody else solves is something to wait for", async () => {
+    const x = new Sim();
+    x.addIssue("web#1", { assignees: ["me"] });
+    const k = x.addPull({ author: "bruno", closes: ["web#1"] });
+    x.read();
+    expect(x.where("web#1")).toEqual(["wait"]);
+    expect(x.why("web#1")).toMatchObject({ on: "bruno", why: `has ${k.replace("#", " #")} open for it` });
   });
   test("an approval counts where GitHub doesn't require one, but only by the team", async () => {
     const x = new Sim();

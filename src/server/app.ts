@@ -123,10 +123,11 @@ export function createApp(o: AppOptions) {
       else if (behind || (x.notBefore && x.notBefore > now)) continue;
       else if (x.type === "settle") last.push(job);
       else {
-        const { on } = store.getRun(x.run);
-        const i = on ? store.model().issue(on) : undefined;
-        if (!i?.open || i.assignees.includes(store.me)) store.sent(x.id);
-        else out.push({ type: "assign", id: x.id, run: x.run, ...place(i.key) });
+        const r = store.getRun(x.run);
+        const i = r.on ? store.model().issue(r.on) : undefined;
+        // It can have waited for days. Whoever took the issue after the agent was done keeps it.
+        if (!isActive(r) || !i?.open || i.assignees.includes(store.me)) store.sent(x.id);
+        else out.push({ type: "assign", id: x.id, run: x.run, text: store.me, ...place(i.key) });
       }
     }
     for (const r of store.activeRuns()) {
@@ -334,7 +335,12 @@ export function createApp(o: AppOptions) {
       if (at === "POST /api/dispatch/sent") {
         const s = await read(req, Body.sent);
         if (s.busy || s.error) store.notNow(s.id, Date.now(), s.error);
-        else store.sent(s.id);
+        else {
+          const assigned = store.outbox().some((x) => x.id === s.id && x.type === "assign");
+          store.sent(s.id);
+          // Until GitHub is read again, a cancelled run would leave the issue looking free.
+          if (assigned) o.poke();
+        }
         return json({ ok: true });
       }
       if (at === "POST /api/dispatch/update") {
@@ -346,6 +352,7 @@ export function createApp(o: AppOptions) {
           if (i?.open && !i.assignees.includes(store.me)) store.assign(r);
         }
         // The agent's own report wins over what the dispatcher sees from outside.
+        if (!isActive(r) && !r.thread && p.thread) return json(store.tooLate(run, p.thread, p.link ?? null));
         if (!isActive(r) || r.state === "watching")
           return json(store.updateRun(run, { thread: p.thread ?? r.thread, link: p.link ?? r.link }));
         if (p.state !== "reported") return json(store.updateRun(run, { ...p, ...(p.state ? { seen: false } : {}) }));
