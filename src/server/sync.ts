@@ -210,7 +210,7 @@ export function rabbitTick(store: Store, at = Date.now()) {
       continue;
     }
     if (r.notBefore && +new Date(r.notBefore) > at) continue;
-    store.updateRun(r.id, { state: "queued", brief: rabbitCommand(p), tried: null, tries: 0, posted: null });
+    store.updateRun(r.id, { state: "queued", brief: rabbitCommand(p), tried: null, tries: 0, posted: null, notBefore: null });
     return;
   }
 }
