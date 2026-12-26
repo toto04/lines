@@ -304,9 +304,17 @@ export function Mark({ k }: { k: Key }) {
 }
 export function Glyph({ k, m }: { k: Key; m: ReturnType<typeof useModel> }) {
   if (k.startsWith("task:")) return <path d="M14 4l10 10-10 10L4 14z" fill="url(#g-decide)" />;
+  const c = `var(--${m.plans.get(m.planOf(k) ?? "")?.color ?? "stream"})`;
+  // A ring is a plan, and this issue is the whole plan.
+  if (m.openRoot(k))
+    return (
+      <g fill="var(--panel)" stroke={c} strokeWidth="3">
+        <circle cx="14" cy="14" r="11" />
+        <circle cx="14" cy="14" r="4.500" />
+      </g>
+    );
   const i = m.byKey.get(k);
   if (!i) return null;
-  const c = `var(--${m.plans.get(i.plan)?.color ?? "stream"})`;
   if (i.type === "pull")
     return (
       <rect

@@ -1,8 +1,8 @@
 /** Everything about one thing, and the way to everything next to it. */
 import { AnimatePresence, animate, type MotionValue, motion, useIsPresent, useMotionValue } from "motion/react";
 import { type ReactNode, type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { age, asks, doing, isActive, keyUrl, type Model, plural, refText, uniq } from "../../shared/logic";
-import type { Action, Issue, Key, Pull, RunKind, Task } from "../../shared/types";
+import { age, asks, doing, isActive, type Model, plural, refText, uniq } from "../../shared/logic";
+import type { Action, Issue, Key, OpenRoadmapRoot, Pull, RunKind, Task } from "../../shared/types";
 import { back, calm, close, send, set, toast, useModel, useUI } from "../state";
 import { face, KIND, PullLine, RunCard } from "../views/Agents";
 import {
@@ -62,10 +62,11 @@ function Route({ steps }: { steps: Step[] }) {
   return (
     <div className="route">
       {steps.map((s) => {
-        const url = m.openRoot(s.k) && keyUrl(s.k);
         const body = (
           <>
-            <span className="mk">{url ? <Icon n="out" /> : <Mark k={s.k} />}</span>
+            <span className="mk">
+              <Mark k={s.k} />
+            </span>
             <span className="x">
               <small>{s.rel}</small>
               <b>{m.title(s.k)}</b>
@@ -74,15 +75,7 @@ function Route({ steps }: { steps: Step[] }) {
         );
         return (
           <div key={s.k + s.rel} className={cx("step", s.me && "me", s.dash && "dash")} style={planStyle(m.plans.get(m.planOf(s.k) ?? ""))}>
-            {s.me ? (
-              <div className="go">{body}</div>
-            ) : url ? (
-              <a className="go" href={url} target="_blank" rel="noopener" title={`Open ${refText(s.k)} on GitHub`}>
-                {body}
-              </a>
-            ) : (
-              <Go k={s.k}>{body}</Go>
-            )}
+            {s.me ? <div className="go">{body}</div> : <Go k={s.k}>{body}</Go>}
           </div>
         );
       })}
@@ -640,6 +633,29 @@ function IssueBody({ i }: { i: Issue }) {
     </>
   );
 }
+/** An open roadmap issue has no item of its own, but others wait on it. */
+function RootBody({ r }: { r: OpenRoadmapRoot }) {
+  const m = useModel();
+  const steps: Step[] = [
+    { k: r.key, rel: `this roadmap issue, ${refText(r.key)}`, me: true },
+    ...m.dependents(r.key).map((d) => ({ k: d, rel: "then opens the way to", dash: true })),
+    ...(m.plans.has(r.plan) ? [{ k: `plan:${r.plan}`, rel: "the plan it describes" }] : []),
+  ];
+  return (
+    <>
+      <Kind>
+        <span className="glyph">
+          <Mark k={r.key} />
+        </span>
+        Roadmap issue {refText(r.key)}
+      </Kind>
+      <h2>{r.title}</h2>
+      <Block title="How it connects" side={m.behind(r.key) > 1 && `${m.behind(r.key)} wait on it`}>
+        <Route steps={steps} />
+      </Block>
+    </>
+  );
+}
 function Related({ m, k, not }: { m: Model; k: Key; not: Key[] }) {
   const l = uniq([...(m.pull(k)?.refs ?? []), ...m.mentionedBy(k)])
     .filter((x) => !not.includes(x))
@@ -692,6 +708,8 @@ function Body({ k }: { k: Key }) {
         )}
       </>
     );
+  const root = m.openRoot(k);
+  if (root) return <RootBody r={root} />;
   const i = m.byKey.get(k);
   if (!i) return <p className="empty">This isn’t in Lines any more.</p>;
   return i.type === "pull" ? <PullBody p={i} /> : <IssueBody i={i} />;
