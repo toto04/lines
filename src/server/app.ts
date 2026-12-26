@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { join, normalize } from "node:path";
 import { z } from "zod";
 import { isActive } from "../shared/logic";
-import type { Run } from "../shared/types";
+import type { Key, Run } from "../shared/types";
 import { Denied, type Role } from "./auth";
 import { follow, followTick, fullBrief, roleOf } from "./follow";
 import { handleMcp } from "./mcp";
@@ -96,6 +96,8 @@ export interface AppOptions {
   auth: (req: Request) => Promise<Role>;
   /** Ask GitHub now. */
   poke: () => unknown;
+  /** Read an issue and everything below it now. */
+  look: (root: Key) => Promise<void>;
   dist: string;
   webhookSecret: string;
   pollMs?: number;
@@ -326,7 +328,7 @@ export function createApp(o: AppOptions) {
     };
     if (url.pathname === "/mcp") {
       only("agent");
-      return handleMcp(store, req, o.poke);
+      return handleMcp(store, req, o);
     }
     if (at === "GET /api/widget") return json(store.model().widget());
     if (url.pathname.startsWith("/api/dispatch/")) {

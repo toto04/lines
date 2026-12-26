@@ -10,9 +10,32 @@ export interface Plan {
   code: string;
   /** A road has an issue tree on GitHub. The others only group a repo's work. */
   road: boolean;
+  /** The issue it comes from, and all of them when several are joined. */
   root?: Key;
+  roots?: Key[];
+  /** One of these issues is still open on GitHub. */
+  rootOpen?: boolean;
+  /** Words in a title that put work in this plan: `feat(groups): …`, `[Groups] …`. */
+  scopes?: string[];
   /** Colour name (see styles/tokens.css). Streams have none. */
   color?: string;
+}
+
+/** What an agent has set for a plan. Everything else comes from GitHub and config/plans.ts. */
+export interface PlanSetup {
+  /** The plan's id. */
+  id: string;
+  /** The issue it comes from. Plans made of a whole repo have none. */
+  root: Key | null;
+  name?: string;
+  code?: string;
+  /** A colour name from styles.css. */
+  color?: string;
+  scopes?: string[];
+  /** Other issues whose sub-issues belong to it too. */
+  also?: Key[];
+  created: string;
+  updated: string;
 }
 
 /**
@@ -88,8 +111,8 @@ export interface Issue extends Base {
 export interface Pull extends Base {
   type: "pull";
   state: "open" | "merged" | "closed";
-  /** How the plan was found. */
-  via: "closes" | "mentions" | "scope" | "repo" | "deps";
+  /** How the plan was found. says: its description has a line like "Part of backend#306". */
+  via: "closes" | "says" | "mentions" | "scope" | "repo" | "deps";
   merged: string | null;
   lines: number;
   closes: Key[];

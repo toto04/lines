@@ -86,6 +86,7 @@ export class Model {
   private mentions = new Map<Key, Key[]>();
   private lineCache = new Map<string, Stop[]>();
   private needCache = new Map<Key, Need | null>();
+  private ends: Map<string, string | null> | null = null;
 
   constructor(readonly w: World) {
     this.now = +new Date(w.now);
@@ -199,6 +200,45 @@ export class Model {
       );
     this.lineCache.set(plan, l);
     return l;
+  }
+
+  /**
+   * When the last thing of a plan was done, or nothing while something is open: an issue, a pull request, a to-do. Nobody
+   * sets it, so a plan is put away by itself, comes back with the next thing somebody opens for it, and goes again after.
+   * GitHub's plan issue doesn't count, because people forget to close it. Strangers can't bring a plan back.
+   */
+  finished(plan: string): string | null {
+    if (!this.ends) {
+      this.ends = new Map();
+      for (const i of this.w.items) {
+        const was = this.ends.get(i.plan);
+        if (was === null) continue;
+        const end = i.type === "pull" ? (i.merged ?? i.closed) : i.closed;
+        if (!this.isOpen(i.key)) this.ends.set(i.plan, [was ?? "", end ?? ""].sort()[1] as string);
+        else if (!(i.type === "pull" && i.outside)) this.ends.set(i.plan, null);
+      }
+      for (const t of this.w.tasks) if (t.state !== "done") this.ends.set(t.plan, null);
+    }
+    return (this.plans.get(plan)?.road && this.ends.get(plan)) || null;
+  }
+  /** Plans with something left to do, and the ones that are put away, the latest first. */
+  roads(): { going: Plan[]; over: { plan: Plan; at: string }[] } {
+    const going: Plan[] = [];
+    const over: { plan: Plan; at: string }[] = [];
+    for (const plan of this.w.plans) {
+      if (!plan.road) continue;
+      const at = this.finished(plan.id);
+      if (at) over.push({ plan, at });
+      else going.push(plan);
+    }
+    return { going, over: over.sort((a, b) => (a.at < b.at ? 1 : -1)) };
+  }
+  /** Work of a plan that isn't one of its planned issues. */
+  extra(plan: string): { pulls: Pull[]; issues: Issue[] } {
+    return {
+      pulls: this.pulls.filter((p) => p.plan === plan && p.state === "open"),
+      issues: this.issues.filter((i) => !i.tree && i.plan === plan && i.open),
+    };
   }
 
   /** What an open PR needs, and from whom. */
@@ -665,6 +705,7 @@ export class Model {
       merged: this.pulls.filter((p) => p.merged && p.merged > since).sort((a, b) => ((a.merged ?? "") < (b.merged ?? "") ? 1 : -1)),
       opened: this.w.items.filter((i) => i.created > since && this.isOpen(i.key)),
       closed: this.issues.filter((i) => !i.open && (i.closed ?? "") > since),
+      finished: this.roads().over.filter((x) => x.at > since),
     };
   }
 
@@ -742,9 +783,8 @@ export class Model {
         plan: this.planOf(d.key) ?? "",
         url: `/#now/${encodeURIComponent(d.key)}`,
       })),
-      plans: this.w.plans
-        .filter((p) => p.road)
-        .map((p) => {
+      plans: this.roads()
+        .going.map((p) => {
           const l = this.line(p.id);
           const n = (s: IssueState) => l.filter((x) => x.state === s).length;
           return {
@@ -757,7 +797,7 @@ export class Model {
             blocked: n("blocked"),
           };
         })
-        .filter((p) => p.done < p.total),
+        .filter((p) => p.total),
       agents: {
         working: this.w.runs.filter((r) => r.state === "working").length,
         waiting: this.waiting().length,

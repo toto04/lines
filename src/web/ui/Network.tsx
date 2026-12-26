@@ -35,7 +35,7 @@ const ACT: Record<string, string> = {
 
 /** Lanes swap with their neighbours at a few columns, always at 45 degrees. */
 function build(m: Model, W: number, H: number): Track[] {
-  const plans: Plan[] = m.w.plans.filter((p) => p.road && m.line(p.id).length);
+  const plans: Plan[] = m.roads().going.filter((p) => m.line(p.id).length);
   // Work outside any plan shares one grey line at the bottom.
   const roads = new Set(plans.map((p) => p.id));
   plans.push({ id: REST, name: "Work outside a plan", code: "···", road: false });

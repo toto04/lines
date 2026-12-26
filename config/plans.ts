@@ -1,6 +1,7 @@
 /**
- * Names and colours for plans. An issue with sub-issues becomes a plan by itself (see derive.ts), so this file only
- * improves how known ones look, joins roots that belong together, and groups each repo's other work into a stream.
+ * How plans look before anybody changes them. An issue with sub-issues becomes a plan by itself (see derive.ts), and agents
+ * set names, colours and scopes with `lines_plan` while Lines runs. What they save wins over this file, so a new plan
+ * doesn't belong here. The streams do: they group each repo's other work.
  */
 export interface PlanConfig {
   id: string;
@@ -53,8 +54,25 @@ export const STREAMS: PlanConfig[] = [
   { id: "other", name: "Everything else", code: "OT" },
 ];
 
-/** Colours for plans that aren't listed above. */
+/** Colours for plans that nobody has given one. */
 export const SPARE_COLORS = ["indigo", "mint", "rose", "sand"];
 
-/** A root needs at least this many sub-issues to become a plan by itself. */
+/** What agents call the colours, and their names in styles.css. Each has a dark and a light version there. */
+export const COLORS = {
+  red: "people",
+  green: "assoc",
+  lime: "groups",
+  blue: "links",
+  purple: "webeep",
+  orange: "broadcast",
+  cyan: "crypto",
+  pink: "projects",
+  indigo: "indigo",
+  mint: "mint",
+  rose: "rose",
+  sand: "sand",
+} as const;
+export type ColorName = keyof typeof COLORS;
+
+/** A root needs at least this many sub-issues to become a plan by itself. One that an agent has set up needs only one. */
 export const MIN_SUB_ISSUES = 3;

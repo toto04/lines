@@ -1,9 +1,9 @@
 /** Keeps the copy of GitHub fresh and moves CodeRabbit runs along. */
 import { rabbitCommand } from "../shared/logic";
-import type { Run } from "../shared/types";
+import type { Key, Run } from "../shared/types";
 import { env } from "./env";
 import { followTick } from "./follow";
-import { changedIds, fetchAll, fetchByIds, fetchTeam, pulses, quota } from "./github";
+import { changedIds, fetchAll, fetchByIds, fetchTeam, fetchTree, pulses, quota } from "./github";
 import type { Store } from "./store";
 
 const FULL_EVERY = 24 * 36e5;
@@ -15,6 +15,8 @@ export class Syncer {
   private running: Promise<void> | null = null;
   private again = false;
   private pulse = new Map<string, string>();
+  /** What GitHub last said about an issue's links. It can count blockers that this token doesn't see, so our copy may differ for good. */
+  private links = new Map<string, string>();
   constructor(private store: Store) {}
 
   start() {
@@ -45,6 +47,15 @@ export class Syncer {
     return this.running;
   }
 
+  /** Reads one issue and everything below it now. Linking issues isn't an update for GitHub, so an old one could wait a day. */
+  async look(root: Key) {
+    const found = await fetchTree(root);
+    const ids = new Set(found.map((r) => r.id));
+    // What was taken out of it still says otherwise here.
+    const gone = this.store.below(root).filter((id) => !ids.has(id));
+    if (this.store.saveRaw([...found, ...(await fetchByIds(gone))]).length) this.store.changed();
+  }
+
   private async read() {
     const { store } = this;
     const started = new Date();
@@ -66,11 +77,13 @@ export class Syncer {
         store.set("shape", SHAPE);
         store.set("fullAt", started.toISOString());
       } else {
-        const [a, now] = await Promise.all([changedIds(store.stamp, full), pulses(store.openPullIds())]);
+        const linked = (id: string) => this.links.get(id) ?? store.links(id);
+        const [a, now] = await Promise.all([changedIds(store.stamp, linked, full), pulses(store.openPullIds())]);
         const ids = new Set(a.ids);
         for (const [id, p] of now) if (this.pulse.get(id) !== p) ids.add(id);
         diff += store.saveRaw([...a.raws, ...(await fetchByIds([...ids]))]).length;
         for (const [id, p] of now) this.pulse.set(id, p);
+        for (const [id, l] of a.links) this.links.set(id, l);
       }
       store.set("syncAt", started.toISOString());
     } catch (e) {
