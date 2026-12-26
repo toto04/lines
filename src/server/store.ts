@@ -418,7 +418,7 @@ export class Store {
   updateRun(i: string, p: Partial<Run>): Run {
     const was = this.getRun(i);
     // The looks for its thread are over, and so is what they waited for.
-    const found = p.thread && !was.thread ? { tries: 0, notBefore: null } : {};
+    const found = p.thread && !was.thread ? { tried: null, tries: 0, notBefore: null } : {};
     const r = { ...was, ...found, ...p, updated: now() };
     if (r.state !== "working") r.waiting = false;
     if (p.thread) for (const x of this.waitingFor(i)) this.put("outbox", { ...x, thread: p.thread } as Outgoing);
@@ -446,7 +446,13 @@ export class Store {
       return true;
     }
     const r = this.runs().find((x) => x.id === i);
-    if (!r || !isCommand(r) || (r.state !== "queued" && r.state !== "working")) return false;
+    if (!r) return false;
+    if (!isCommand(r)) {
+      if (r.state !== "queued" || r.thread || (r.tried ?? undefined) !== previous) return false;
+      this.mark(i, { tried, tries: (r.tries ?? 0) + 1, notBefore: null });
+      return true;
+    }
+    if (r.state !== "queued" && r.state !== "working") return false;
     const last = r.state === "working" ? (r.tried ?? r.updated) : undefined;
     if (r.posted || last !== previous) return false;
     if (r.on && this.model().pull(r.on)?.state !== "open") {
@@ -463,7 +469,7 @@ export class Store {
     if (x) return this.put("outbox", { ...x, notBefore } as Outgoing);
     const r = this.runs().find((q) => q.id === i);
     // Nothing happened, so the time it may take keeps running.
-    if (r && (isCommand(r) || this.lostThread(r))) this.mark(i, { notBefore });
+    if (r && (r.state === "queued" || isCommand(r) || this.lostThread(r))) this.mark(i, { notBefore });
   }
   /** Nobody will find out any more if this message arrived. A second one could do harm, so the user has to look. */
   lost(i: string) {
@@ -485,12 +491,14 @@ export class Store {
    * still needs the thread counts: a run that may go on, or a message that waits for it.
    */
   lostThread(r: Run): boolean {
-    if (r.thread || isCommand(r) || r.state === "cancelled") return false;
+    if (r.thread || isCommand(r) || r.state === "queued") return false;
+    if (r.tried) return true;
+    if (r.state === "cancelled") return false;
     return r.state === "working" || r.state === "question" || (r.state === "watching" && !!r.ended) || this.waitingFor(r.id).length > 0;
   }
   withoutThread(): Run[] {
-    const waiting = JSON.stringify(this.outbox().flatMap((x) => (x.thread === null ? x.run : [])));
-    const lost = `${field("thread")} IS NULL AND (${isOpen("runs")} OR id IN (SELECT value FROM json_each(?)))`;
+    const waiting = JSON.stringify(this.outbox().flatMap((x) => (!x.thread ? x.run : [])));
+    const lost = `${field("thread")} IS NULL AND (${isOpen("runs")} OR ${field("tried")} IS NOT NULL OR id IN (SELECT value FROM json_each(?)))`;
     return this.where<Run>("runs", lost, waiting).filter((r) => this.lostThread(r));
   }
   /** T3 Code has no thread for this run. It's worth another look, but not forever if a message waits. */
@@ -499,14 +507,20 @@ export class Store {
     if (!this.lostThread(r)) return;
     const tries = (r.tries ?? 0) + 1;
     const waiting = this.waitingFor(i);
-    if (tries < FINDS || !waiting.length)
+    if (tries < FINDS || (!waiting.length && !r.tried))
       return this.mark(i, { tries, notBefore: new Date(Date.now() + Math.min(36e5, LOOK_AGAIN * 2 ** (tries - 1))).toISOString() });
+    if (!waiting.length) {
+      const error = "Naydra couldn't find this agent's thread in T3 Code.";
+      if (r.state === "working") this.updateRun(i, { tried: null, state: "failed", error, seen: false, notBefore: null });
+      else this.mark(i, { tried: null, tries, notBefore: new Date(Date.now() + 36e5).toISOString() });
+      return;
+    }
     this.drop(i);
     const what = waiting.some((x) => x.type === "say") ? "your answer" : "the last message";
     const text = `Naydra can't find this agent's thread in T3 Code, so ${what} didn't reach it.`;
-    if (r.state === "working") this.updateRun(i, { state: "failed", error: text, seen: false, notBefore: null });
+    if (r.state === "working") this.updateRun(i, { tried: null, state: "failed", error: text, seen: false, notBefore: null });
     else {
-      this.mark(i, { tries: 0, notBefore: null });
+      this.mark(i, { tried: null, tries: 0, notBefore: null });
       this.addNote({ run: i, on: r.on, kind: "warning", text });
     }
   }

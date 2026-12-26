@@ -260,22 +260,31 @@ export class Dispatcher {
       await this.register(j.run);
     } else if (j.type === "launch") {
       if (!this.started.has(j.run)) {
-        let started: { thread: string; reviewBase?: string };
+        let before: string | null;
         try {
           // The dispatcher can have started it and then stopped before it could tell Lines.
-          const before = await this.find(j);
-          if (before) started = { thread: before };
-          else {
-            const base = j.repo && (await this.defaultBranch(j.repo));
-            const reviewBase = await this.readRoundBase(j);
-            const thread = await this.t3.launch({ title: title(j), message: message(j), repo: j.repo, base, run: j.run });
-            started = { thread, reviewBase };
-          }
+          before = await this.find(j);
         } catch (e) {
-          await this.lines.update({ run: j.run, state: "failed", error: `Naydra couldn't start the agent. ${say(e)}` });
-          return;
+          if (e instanceof Refused && !j.tried) return this.launchFailed(j, say(e));
+          console.error("find:", say(e));
+          return this.lines.unclear(j.id, "later");
         }
-        this.started.set(j.run, started);
+        if (before) this.started.set(j.run, { thread: before });
+        else {
+          if (j.tried && Date.now() - Date.parse(j.tried) < SHOWN_AFTER) return this.lines.unclear(j.id, "later");
+          if ((j.tries ?? 0) >= TRIES) return this.launchFailed(j, `No thread appeared after ${j.tries} attempts.`);
+          const base = j.repo ? await this.defaultBranch(j.repo) : undefined;
+          const reviewBase = await this.readRoundBase(j);
+          if (!(await this.lines.attempt(j.id, undefined, j.tried))) return;
+          try {
+            const thread = await this.t3.launch({ title: title(j), message: message(j), repo: j.repo, base, run: j.run });
+            this.started.set(j.run, { thread, reviewBase });
+          } catch (e) {
+            if (e instanceof Refused) return this.launchFailed(j, say(e));
+            console.error("launch:", say(e));
+            return this.lines.unclear(j.id, "later");
+          }
+        }
       }
       await this.register(j.run);
     } else if (j.type === "comment") {
@@ -341,6 +350,10 @@ export class Dispatcher {
   private forget(id: string) {
     this.failed.delete(id);
     this.attempts.delete(id);
+  }
+
+  private launchFailed(j: Job, error: string) {
+    return this.lines.update({ run: j.run, state: "failed", error: `Naydra couldn't start the agent. ${error}` });
   }
 
   /** False: not now. The user may still be talking to it, or this T3 Code can't settle threads yet. */

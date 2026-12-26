@@ -33,7 +33,7 @@ export interface Job {
   thread?: string;
   /** For `launch` and `find`: the thread can't be older than this. */
   created?: string;
-  /** When Naydra last began it, if it did: it may be done already. How often, and if the thread showed a question then. */
+  /** When Naydra last began it, if it did. How often, and if the thread showed a question then. */
   tried?: string;
   tries?: number;
   asks?: boolean;
@@ -219,11 +219,12 @@ export function createApp(o: AppOptions) {
         } else if (r.state === "queued") out.push(job);
         else if (r.state === "working" && !r.posted && !(r.notBefore && r.notBefore > now))
           out.push({ ...job, tried: r.tried ?? r.updated, tries: r.tries });
-      } else if (r.state === "queued") {
+      } else if (r.state === "queued" && !(r.notBefore && r.notBefore > now) && !(blind && r.tried)) {
         out.push({
           type: "launch",
           ...agent(r),
           text: fullBrief(store.model(), r),
+          ...(r.tried ? { tried: r.tried, tries: r.tries } : {}),
           ...(reviewEvidence && reviewsChanges(r) ? { ...place(r.pr), reviewRound: true } : {}),
         });
       }
@@ -503,6 +504,7 @@ export function createApp(o: AppOptions) {
           return json(
             store.updateRun(run, {
               ...p,
+              ...(p.state === "failed" && r.state === "queued" && !isCommand(r) ? { tried: null } : {}),
               ...(p.state ? { seen: false, unsure: false } : {}),
               ...(p.thread && !r.thread && p.state === "working" ? { reviewRound: reviewRound(r, reviewBase) } : {}),
             }),

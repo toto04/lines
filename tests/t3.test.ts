@@ -59,6 +59,11 @@ test("finds the thread of a run by its first message, not by its title alone", a
       { role: "assistant", text: brief("r1") },
       { role: "user", text: "What is Run id: r1 about?" },
     ],
+    pasted: [
+      { role: "user", text: "Another task" },
+      { role: "user", text: brief("r1") },
+    ],
+    renamed: [{ role: "user", text: "Unrelated task" }],
     mine: [
       { role: "user", text: brief("r1") },
       { role: "assistant", text: "Which colour?" },
@@ -81,6 +86,7 @@ test("finds the thread of a run by its first message, not by its title alone", a
     { ...t, threadId: "child", parentThreadId: "mine" },
     { ...t, threadId: "other" },
     { ...t, threadId: "quotes" },
+    { ...t, threadId: "pasted" },
     { ...t, threadId: "mine" },
     { ...t, threadId: "old", createdAt: "2026-01-01T10:00:00Z" },
   ];
@@ -88,7 +94,11 @@ test("finds the thread of a run by its first message, not by its title alone", a
   expect(await threads(list).find(run)).toBe("mine");
   expect(await threads(list).find({ ...run, repo: "web" })).toBe("mine");
   expect(await threads(list.filter((x) => x.threadId !== "mine")).find(run)).toBeNull();
-  expect(new Set(looked)).toEqual(new Set(["other", "quotes", "mine"]));
+  expect(new Set(looked)).toEqual(new Set(["other", "quotes", "pasted", "mine", "renamed"]));
+  says.renamed = [{ role: "user", text: brief("r1") }];
+  const renamed = [{ ...t, threadId: "renamed", title: "Something else", branch: "lines/r1" }];
+  expect(await threads(renamed).find(run)).toBe("renamed");
+  expect(await threads(renamed).find({ ...run, repo: "web" })).toBe("renamed");
 });
 test("settles, and says when this T3 Code can't yet", async () => {
   expect(await t3.settle("th1")).toBe(true);

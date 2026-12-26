@@ -95,7 +95,7 @@ class Sim {
       // Like the real one, which throws at anything but a 200.
       update: async (u) => void (await told("dispatch/update", u)),
       sent: async (id, busy, error, reviewBase) => void (await told("dispatch/sent", { id, busy, error, reviewBase })),
-      attempt: async (id, asks) => ((await told("dispatch/attempt", { id, asks })) as unknown as { go: boolean }).go,
+      attempt: async (id, asks, previous) => ((await told("dispatch/attempt", { id, asks, previous })) as unknown as { go: boolean }).go,
       unclear: async (id, how) => void (await told("dispatch/sent", { id, unclear: how })),
     };
     const at = (id: string) => {
@@ -876,6 +876,63 @@ describe("when Naydra and Lines cross", () => {
       await x.tick(1);
       expect(x.s.getRun(run)).toMatchObject({ state: "working", thread: t.id, error: null });
       expect(t.heard).toHaveLength(1);
+    });
+    test("a start that T3 Code accepted before losing its reply gets registered", async () => {
+      const x = new Sim();
+      const run = (await x.press("runs", { kind: "custom", on: null, brief: "Do a small task" })).id;
+      x.meanwhile = async () => {
+        x.drops = () => {
+          x.drops = () => false;
+          return true;
+        };
+      };
+      const { jobs } = await x.lines.poll();
+      await x.d.batch(jobs);
+      expect(x.threads.size).toBe(1);
+      expect(x.s.getRun(run).state).toBe("queued");
+      x.restart();
+      await x.tick(1);
+      expect(x.s.getRun(run)).toMatchObject({ state: "working", thread: `th-${run}`, error: null });
+      expect(x.threads.size).toBe(1);
+    });
+    test("temporary failure while looking for an earlier start keeps the launch queued", async () => {
+      const x = new Sim();
+      const run = (await x.press("runs", { kind: "custom", on: null, brief: "Do a small task" })).id;
+      x.down = "No running T3 Code server uses this folder";
+      await x.tick(1);
+      expect(x.s.getRun(run)).toMatchObject({ state: "queued", error: null });
+      expect((await x.lines.poll()).jobs).toEqual([]);
+      x.down = null;
+      await x.tick(1);
+      expect(x.s.getRun(run)).toMatchObject({ state: "working", thread: `th-${run}`, error: null });
+    });
+    test("a downgrade can't replay a launch that version 5 might have started", async () => {
+      const { x, run, t } = await unheard(async () => {});
+      x.restart();
+      x.version = 4;
+      const other = (await x.press("runs", { kind: "custom", on: null, brief: "Something else" })).id;
+      expect((await x.lines.poll()).jobs).toMatchObject([{ type: "launch", run: other }]);
+      x.version = 5;
+      await x.tick(1);
+      expect(x.s.getRun(run).thread).toBe(t.id);
+    });
+    test("after a restart, a cancelled launch is found and told to stop", async () => {
+      const { x, run, t } = await unheard(asks);
+      await answer(x);
+      await x.press(`runs/${run}/cancel`);
+      t.running = true;
+      x.restart();
+      for (let i = 0; i < 2; i++) await x.tick(1);
+      expect(t.heard.slice(1)).toEqual([expect.stringContaining("The user cancelled this")]);
+      expect(x.s.getRun(run)).toMatchObject({ state: "cancelled", thread: t.id });
+    });
+    test("after a restart, a finished agent's report gains its thread", async () => {
+      const { x, run, t } = await unheard(async (sim, id) => {
+        await sim.mcp("lines_report", { run: id, summary: "Finished the task." });
+      });
+      x.restart();
+      await x.tick(1);
+      expect(x.s.getRun(run)).toMatchObject({ state: "reported", thread: t.id, summary: "Finished the task." });
     });
     test.each([false, true])("the next round goes to the agent that reported, restart: %s", async (restarts) => {
       const x = new Sim();
