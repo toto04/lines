@@ -351,9 +351,9 @@ export function createApp(o: AppOptions) {
           const i = store.model().issue(r.on);
           if (i?.open && !i.assignees.includes(store.me)) store.assign(r);
         }
-        // The agent's own report wins over what the dispatcher sees from outside.
-        if (!isActive(r) && !r.thread && p.thread) return json(store.tooLate(run, p.thread, p.link ?? null));
-        if (!isActive(r) || r.state === "watching")
+        if (r.state === "cancelled" && !r.thread && p.thread) return json(store.tooLate(run, p.thread, p.link ?? null));
+        // The agent can ask or report before Naydra has registered its thread.
+        if (!isActive(r) || r.state === "watching" || (r.state === "question" && p.state === "working"))
           return json(store.updateRun(run, { thread: p.thread ?? r.thread, link: p.link ?? r.link }));
         if (p.state !== "reported") return json(store.updateRun(run, { ...p, ...(p.state ? { seen: false } : {}) }));
         const done = r.kind === "ask-review";

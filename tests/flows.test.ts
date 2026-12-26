@@ -134,9 +134,19 @@ class Sim {
   }
   async call(method: string, path: string, body?: unknown) {
     const res = await this.app(
-      new Request(`http://x${path}`, { method, headers: { "x-lines": "1" }, body: body ? JSON.stringify(body) : undefined }),
+      new Request(`http://x${path}`, {
+        method,
+        headers: { "x-lines": "1", "content-type": "application/json", accept: "application/json, text/event-stream" },
+        body: body ? JSON.stringify(body) : undefined,
+      }),
     );
     return { status: res.status, body: (await res.json()) as unknown };
+  }
+  async mcp(name: string, args: unknown) {
+    const { body } = await this.call("POST", "/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
+    const { result } = body as { result: { content: { text: string }[]; isError?: boolean } };
+    expect(result.isError).toBeFalsy();
+    return result.content[0]?.text ?? "";
   }
   /** The user presses something. Fails loudly unless told that it may be refused. */
   async press(path: string, body: unknown = {}, ok = true) {
@@ -490,6 +500,43 @@ describe("threads in T3 Code", () => {
 });
 
 describe("when Naydra and Lines cross", () => {
+  test("a question asked while the agent starts stays on the list and gets its answer", async () => {
+    const x = new Sim();
+    x.addIssue("web#1");
+    x.read();
+    const run = (await x.hand("work", "web#1")).id;
+    let question = "";
+    x.meanwhile = async () => {
+      expect(x.s.getRun(run).thread).toBeNull();
+      const asked = await x.mcp("lines_ask", { run, question: "Should it be blue?" });
+      question = (JSON.parse(asked) as { id: string }).id;
+    };
+    const { jobs } = await x.lines.poll();
+    expect(jobs).toMatchObject([{ type: "launch", run }]);
+    for (const j of jobs) await x.d.run(j);
+    expect(x.s.getRun(run)).toMatchObject({ state: "question", thread: `th-${run}` });
+    expect(x.board().todo[0]).toMatchObject({ key: `run:${run}`, verb: "Answer", why: "Should it be blue?" });
+
+    x.thread(run).running = false;
+    await x.press(`questions/${question}/answer`, { text: "Yes" });
+    await x.tick();
+    expect(x.s.getRun(run).state).toBe("working");
+    expect(x.thread(run).heard.at(-1)).toContain("Answer: Yes");
+  });
+  test("a report sent while the agent starts gains its thread without a stop message", async () => {
+    const x = new Sim();
+    const run = (await x.press("runs", { kind: "custom", on: null, brief: "Do a small task" })).id;
+    const summary = "Finished the small task.";
+    x.meanwhile = async () => {
+      expect(x.s.getRun(run).thread).toBeNull();
+      await x.mcp("lines_report", { run, summary });
+    };
+    const { jobs } = await x.lines.poll();
+    expect(jobs).toMatchObject([{ type: "launch", run }]);
+    for (const j of jobs) await x.d.run(j);
+    expect(x.s.getRun(run)).toMatchObject({ state: "reported", summary, thread: `th-${run}` });
+    expect(x.s.outbox()).toEqual([]);
+  });
   test("an agent that is cancelled while it starts is told to stop", async () => {
     const x = new Sim();
     x.addIssue("web#1");
