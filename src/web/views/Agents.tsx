@@ -1,5 +1,5 @@
 import { motion } from "motion/react";
-import type { MouseEvent, Ref } from "react";
+import { type MouseEvent, type Ref, useLayoutEffect, useRef } from "react";
 import { age, isActive, type Model, pullIn, refText } from "../../shared/logic";
 import type { Action, Run } from "../../shared/types";
 import { select, send, set, useModel } from "../state";
@@ -50,6 +50,7 @@ export const useDispatcher = () => {
 
 export function RunCard({ r, plain, ref }: { r: Run; plain?: boolean; ref?: Ref<HTMLElement> }) {
   const m = useModel();
+  const heading = useRef<HTMLHeadingElement>(null);
   const now = useNow(r.state === "scheduled" ? 1000 : 60_000);
   const q = m.question(r.id);
   const [act, label] = face(r);
@@ -63,21 +64,46 @@ export function RunCard({ r, plain, ref }: { r: Run; plain?: boolean; ref?: Ref<
     e.stopPropagation();
     void send(`runs/${r.id}/${path}`, body);
   };
+  const key = `run:${r.id}`;
+  // An unread card can leave the list as soon as its report opens. Carry keyboard focus into the details.
+  useLayoutEffect(() => {
+    const active = document.activeElement;
+    if (plain && active?.matches(":focus-visible") && active.getAttribute("data-run-opener") === r.id)
+      heading.current?.focus({ preventScroll: true });
+  }, [plain, r.id]);
   const lately = m.w.notes.find((n) => n.run === r.id);
   return (
     <motion.article
       {...(plain ? {} : flow)}
       ref={ref}
       className={cx("run card", `a-${act}`, r.waiting ? "question" : r.state)}
-      data-key={plain ? undefined : `run:${r.id}`}
-      onClick={plain ? undefined : (e) => select(`run:${r.id}`, { from: e.currentTarget })}
+      data-key={plain ? undefined : key}
+      onClick={plain ? undefined : (e) => select(key, { from: e.currentTarget })}
     >
       <Sign act={act} verb={label} />
       <div className="b">
         <small className="soft">
           {KIND[r.kind]}, {age(r.updated, m.now)}
         </small>
-        <h3>{r.title}</h3>
+        {plain ? (
+          <h3 ref={heading} tabIndex={-1}>
+            {r.title}
+          </h3>
+        ) : (
+          <h3>
+            <button
+              type="button"
+              data-run-opener={r.id}
+              aria-label={`Open details for ${r.title}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                select(key, { from: e.detail ? e.currentTarget : null });
+              }}
+            >
+              {r.title}
+            </button>
+          </h3>
+        )}
         {r.on && r.on !== r.pr && <Chain k={r.on} />}
         {r.pr && <PullLine m={m} k={r.pr} />}
         {r.state === "watching" && (
