@@ -19,3 +19,20 @@ export function markerAt(markers: Marker[], x: number, y: number): Marker | null
   }
   return best;
 }
+
+interface Line {
+  id: string;
+  len: number;
+  trains: { key: Key; s: number }[];
+}
+/** Keeps each train where it was on its line when new data arrives, also when a resize changes the line's length. */
+export function carry(from: Line[], to: Line[]) {
+  for (const t of to) {
+    const old = from.find((x) => x.id === t.id);
+    if (!old?.len) continue;
+    for (const tr of t.trains) {
+      const before = old.trains.find((x) => x.key === tr.key);
+      if (before) tr.s = (before.s / old.len) * t.len;
+    }
+  }
+}

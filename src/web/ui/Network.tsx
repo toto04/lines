@@ -8,7 +8,7 @@ import type { Key, Plan } from "../../shared/types";
 import { calm, select, set, toPlan, useModel } from "../state";
 import { cssVar } from "./Ambient";
 import { Glyph, planStyle } from "./bits";
-import { type Marker, markerAt } from "./network-hit";
+import { carry, type Marker, markerAt } from "./network-hit";
 
 type Pt = [number, number];
 interface Track {
@@ -122,6 +122,14 @@ function trace(c: CanvasRenderingContext2D, t: Track, from: number, to: number) 
   c.lineTo(...along(t, to));
 }
 
+/** What is at a place in the window, in the frame that is on screen. */
+function under(el: Element | null, frame: { size: Pt; markers: Marker[] } | null, at: Pt | null): Marker | null {
+  const r = el?.getBoundingClientRect();
+  if (!frame || !at || !r?.width || !r.height) return null;
+  // The browser can scale the last frame before the resize repaint is ready.
+  return markerAt(frame.markers, ((at[0] - r.left) * frame.size[0]) / r.width, ((at[1] - r.top) * frame.size[1]) / r.height);
+}
+
 export function Network() {
   const m = useModel();
   const box = useRef<HTMLDivElement>(null);
@@ -133,6 +141,8 @@ export function Network() {
   const painted = useRef<{ size: Pt; markers: Marker[] } | null>(null);
   const invalidate = useRef<(() => void) | null>(null);
   const hot = useRef<Key | null>(null);
+  /** Where the pointer rests on the map. */
+  const pointer = useRef<Pt | null>(null);
 
   useEffect(() => {
     const el = box.current;
@@ -165,21 +175,10 @@ export function Network() {
       raf = null;
       if (document.hidden) return;
 
-      if (tracks !== previous.current) {
-        // Keep each train in place on its line when new data arrives, including when a resize changes the line's length.
-        for (const t of tracks) {
-          const old = previous.current.find((x) => x.id === t.id);
-          if (!old) continue;
-          for (const tr of t.trains) {
-            const before = old.trains.find((x) => x.key === tr.key);
-            if (before) tr.s = (before.s / old.len) * t.len;
-          }
-        }
+      const fresh = tracks !== previous.current;
+      if (fresh) {
+        carry(previous.current, tracks);
         previous.current = tracks;
-        if (hot.current !== null) {
-          hot.current = null;
-          setTip(null);
-        }
       }
 
       const dt = Math.min(0.05, (now - last) / 1000);
@@ -300,6 +299,15 @@ export function Network() {
         }
       });
       painted.current = { size, markers };
+      if (fresh) {
+        // The pointer may rest on something that has moved or gone. What is still there keeps its label, and a train waits.
+        const h = under(el, painted.current, pointer.current);
+        if (h || hot.current !== null) setTip(h);
+        if (hot.current !== (h?.key ?? null)) {
+          hot.current = h?.key ?? null;
+          queue();
+        }
+      }
       if (!still) queue();
     };
     invalidate.current = queue;
@@ -316,14 +324,9 @@ export function Network() {
     };
   }, [size, tracks]);
 
-  const hit = (e: React.PointerEvent | React.MouseEvent) => {
-    const r = ref.current?.getBoundingClientRect();
-    const frame = painted.current;
-    if (!frame || !r?.width || !r.height) return null;
-    // The browser can scale the last frame before the resize repaint is ready.
-    return markerAt(frame.markers, ((e.clientX - r.left) * frame.size[0]) / r.width, ((e.clientY - r.top) * frame.size[1]) / r.height);
-  };
-  const hover = (h: Marker | null) => {
+  const hover = (at: Pt | null) => {
+    pointer.current = at;
+    const h = under(ref.current, painted.current, at);
     const key = h?.key ?? null;
     if (key === hot.current) return;
     hot.current = key;
@@ -334,10 +337,10 @@ export function Network() {
     <div
       className="network"
       ref={box}
-      onPointerMove={(e) => hover(hit(e))}
+      onPointerMove={(e) => hover([e.clientX, e.clientY])}
       onPointerLeave={() => hover(null)}
       onClick={(e) => {
-        const h = hit(e);
+        const h = under(ref.current, painted.current, [e.clientX, e.clientY]);
         if (h) select(h.key);
       }}
       style={{ cursor: tip ? "pointer" : undefined }}
