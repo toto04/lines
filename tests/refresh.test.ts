@@ -1,11 +1,11 @@
 /** How an open page and the server stay in step. The page's side is the real feed, the server's side is the real app. */
-import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { createApp } from "../src/server/app";
 import type { Store } from "../src/server/store";
 import { connected } from "../src/shared/logic";
 import type { World } from "../src/shared/types";
 import { createFeed } from "../src/web/feed";
-import { store } from "./helpers";
+import { issue, store } from "./helpers";
 
 afterEach(() => void setSystemTime());
 /** What a browser does with the answer before the page sees it. */
@@ -216,6 +216,49 @@ describe("a change that is announced during a refresh", () => {
     await p.feed.refresh();
     expect(p.link).toBe("live");
   });
+  test("survives a failed foreground request that overtook the signalled refresh", async () => {
+    const s = store();
+    const p = page(s);
+    s.note("a", "one");
+    await p.feed.refresh();
+    p.hold = true;
+    s.note("a", "two");
+    const background = p.feed.refresh();
+    await settle();
+    s.note("a", "three");
+    p.feed.signal(await event(p.app));
+    const real = p.app;
+    p.app = async () => {
+      p.app = real;
+      throw new DOMException("The request timed out", "TimeoutError");
+    };
+    p.hold = false;
+    await p.feed.load();
+    await p.held[0]?.();
+    await background;
+    await settle();
+    expect([p.now(), p.copy(), p.link]).toEqual([["three"], ["three"], "live"]);
+    expect(p.shown.map((w) => w.mine.a)).toEqual(["one", "three"]);
+  });
+  test("an announcement of the applied tag still matters while another snapshot is on the way", async () => {
+    const s = store();
+    s.note("a", "first server");
+    const p = page(s);
+    const first = p.app;
+    await p.feed.refresh();
+    const other = store();
+    other.note("a", "other server");
+    p.app = serve(other);
+    p.hold = true;
+    p.feed.signal(await event(p.app));
+    await settle();
+    p.app = first;
+    p.feed.signal(await event(first));
+    p.hold = false;
+    await p.held[0]?.();
+    await settle();
+    expect([p.now(), p.copy()]).toEqual([["first server"], ["first server"]]);
+  });
 });
 
 describe("the tag, what is shown and the offline copy", () => {
@@ -309,7 +352,7 @@ describe("visits", () => {
     test(`updates in the background at ${times.join(", ")} don't count as one`, async () => {
       const { s, p } = await open();
       for (const t of times) await news(s, p, t);
-      at("12:10");
+      at(times.length === 1 ? "12:00" : "12:10");
       p.visible = true;
       const before = p.shown.length;
       await p.feed.load();
@@ -350,6 +393,34 @@ describe("visits", () => {
     p.visible = true;
     await p.feed.load();
     expect(away(p)).toBe("12:00");
+  });
+  test("a hidden tab stays current while the visible tab keeps recording visits", async () => {
+    const { s, p } = await open();
+    const front = page(s);
+    at("10:40");
+    await front.feed.load();
+    await news(s, p, "11:20");
+    at("12:00");
+    p.visible = true;
+    front.visible = false;
+    await p.feed.load();
+    expect(away(p)).toBe("10:40");
+    expect(s.get("lastSeen")?.slice(11, 16)).toBe("12:00");
+  });
+  test("cross-origin simple requests and preflights cannot record a visit", async () => {
+    const { s, p } = await open();
+    at("11:00");
+    const origin = "https://other.example";
+    await p.app(new Request("http://x/api/world", { headers: { origin } }));
+    await p.app(new Request("http://x/api/seen", { method: "POST", headers: { origin } }));
+    const preflight = await p.app(
+      new Request("http://x/api/world", {
+        method: "OPTIONS",
+        headers: { origin, "access-control-request-method": "GET", "access-control-request-headers": "x-lines-visit" },
+      }),
+    );
+    expect(preflight.headers.has("access-control-allow-origin")).toBe(false);
+    expect(s.get("lastSeen")?.slice(11, 16)).toBe("10:00");
   });
   test("a page from before the update still says so once a minute, and hears what came of it", async () => {
     const { s, p } = await open();
@@ -457,6 +528,38 @@ describe("the dispatcher's connection", () => {
     p.feed.beat("null");
     expect(p.heard).toBeNull();
   });
+  test("a slow world response leaves a more recent beat in place", async () => {
+    const t = Date.now();
+    setSystemTime(t);
+    const p = page(store());
+    p.hold = true;
+    const loading = p.feed.load();
+    await settle();
+    setSystemTime(t + 100_000);
+    p.feed.beat("0");
+    await p.held[0]?.();
+    await loading;
+    expect(connected(p.heard, Date.now())).toBe(true);
+  });
+  test("a persisted poll from before a server clock rollback cannot keep it online", async () => {
+    const t = Date.now();
+    setSystemTime(t);
+    const s = store();
+    await poll(serve(s));
+    setSystemTime(t - 36e5);
+    const p = page(s);
+    const stream = await listen(p.app, p);
+    try {
+      expect(p.heard).toBeNull();
+      const before = stream.news.length;
+      await poll(p.app);
+      await settle();
+      expect(stream.news).toHaveLength(before + 1);
+      expect(connected(p.heard, Date.now())).toBe(true);
+    } finally {
+      await stream.stop();
+    }
+  });
 
   test("a poll that brings news doesn't end itself or another one", async () => {
     const app = serve(store(), { pollMs: 60 });
@@ -482,4 +585,254 @@ describe("the dispatcher's connection", () => {
     s.addRun({ kind: "custom", on: null, title: "x", brief: "x" });
     expect(((await waiting) as { jobs: unknown[] }).jobs).toHaveLength(1);
   });
+  test("overlapping polls only receive jobs their version supports", async () => {
+    const s = store(issue("web#1"));
+    const app = serve(s, { pollMs: 200 });
+    const older = poll(app, 2);
+    await settle();
+    const current = poll(app, 3);
+    await settle();
+    const run = s.addRun({ kind: "work", on: "web#1", title: "x", brief: "x" });
+    s.updateRun(run.id, { state: "working" });
+    s.assign(run);
+    expect(await older).toMatchObject({ jobs: [] });
+    expect(await current).toMatchObject({ jobs: [{ type: "assign" }] });
+  });
+  test("polls remove abort listeners on timeout and on work, and skip waiting when already aborted", async () => {
+    const s = store();
+    const app = serve(s, { pollMs: 35 });
+    const req = () => new Request("http://x/api/dispatch/poll?v=3");
+    const idle = req();
+    const idleRemove = spyOn(idle.signal, "removeEventListener");
+    await app(idle);
+    expect(idleRemove).toHaveBeenCalledWith("abort", expect.any(Function));
+    const ready = req();
+    const readyRemove = spyOn(ready.signal, "removeEventListener");
+    const waiting = app(ready);
+    await settle();
+    s.addRun({ kind: "custom", on: null, title: "x", brief: "x" });
+    await waiting;
+    expect(readyRemove).toHaveBeenCalledWith("abort", expect.any(Function));
+    const aborted = new Request(ready.url, { signal: AbortSignal.abort() });
+    expect(await (await app(aborted)).json()).toEqual({ jobs: [], watch: [] });
+  });
+  test("event stream cancellation detaches the abort handler, and abort closes the stream", async () => {
+    const app = serve(store());
+    const abort = new AbortController();
+    const open = () => new Request("http://x/api/events", { signal: abort.signal });
+    const cancelled = open();
+    const remove = spyOn(cancelled.signal, "removeEventListener");
+    await (await app(cancelled)).body?.cancel();
+    expect(remove).toHaveBeenCalledWith("abort", expect.any(Function));
+    const r = (await app(open())).body?.getReader();
+    await r?.read();
+    await r?.read();
+    abort.abort();
+    expect(await r?.read()).toMatchObject({ done: true });
+  });
+});
+
+describe("the page's recovery", () => {
+  class Stream extends EventTarget {
+    static CLOSED = 2;
+    readyState = 1;
+    onopen: (() => void) | null = null;
+    close() {
+      this.readyState = Stream.CLOSED;
+    }
+  }
+  async function browser(cached: string | null, fail: { read?: boolean; write?: boolean } = {}) {
+    const app = serve(store());
+    const asked: Request[] = [];
+    const streams: Stream[] = [];
+    let tick = () => {};
+    let online = false;
+    let worldDown = false;
+    let hang = false;
+    const page = new EventTarget();
+    const globals = {
+      localStorage: {
+        getItem: (key: string) => {
+          if (fail.read) throw new DOMException("Storage is disabled", "SecurityError");
+          return key === "lines-world-2" ? cached : null;
+        },
+        setItem: (key: string, value: string) => {
+          if (fail.write) throw new DOMException("Storage is full", "QuotaExceededError");
+          if (key === "lines-world-2") cached = value;
+        },
+        removeItem: () => {
+          if (fail.read) throw new DOMException("Storage is disabled", "SecurityError");
+          cached = null;
+        },
+      },
+      location: { hash: "" },
+      document: Object.assign(new EventTarget(), { hidden: true }),
+      matchMedia: () => ({ matches: true }),
+      addEventListener: page.addEventListener.bind(page),
+      removeEventListener: page.removeEventListener.bind(page),
+      EventSource: class extends Stream {
+        constructor() {
+          super();
+          streams.push(this);
+        }
+      },
+      setInterval: (f: () => void) => {
+        tick = f;
+      },
+      clearInterval: () => {},
+      fetch: async (url: string, init?: RequestInit) => {
+        const req = new Request(`http://x${url}`, init);
+        asked.push(req);
+        if (!online) throw new TypeError("Network unavailable");
+        if (hang && url === "/api/world") {
+          hang = false;
+          return new Promise<Response>((_, reject) => {
+            req.signal.addEventListener("abort", () => reject(req.signal.reason), { once: true });
+          });
+        }
+        return worldDown && url === "/api/world" ? new Response(null, { status: 503 }) : unzip(await app(req));
+      },
+    };
+    const previous = Object.entries(globals).map(([key, value]) => {
+      const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
+      Object.defineProperty(globalThis, key, { configurable: true, value, writable: true });
+      return { key, descriptor };
+    });
+    const state = await import("../src/web/state");
+    state.set({ model: null, link: "stale", heard: null });
+    let stop: unknown;
+    return {
+      asked,
+      get: state.get,
+      send: state.send,
+      copy: () => cached,
+      start: () => {
+        stop = state.start();
+      },
+      open: () => streams.at(-1)?.onopen?.(),
+      online: () => {
+        online = true;
+        page.dispatchEvent(new Event("online"));
+      },
+      worldDown: (down: boolean) => {
+        worldDown = down;
+      },
+      hang: () => {
+        hang = true;
+      },
+      show: () => {
+        globals.document.hidden = false;
+        globals.document.dispatchEvent(new Event("visibilitychange"));
+      },
+      tick: () => tick(),
+      stop: () => {
+        if (typeof stop === "function") stop();
+        for (const { key, descriptor } of previous)
+          if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+          else Reflect.deleteProperty(globalThis, key);
+      },
+    };
+  }
+
+  test("a working stream cannot hide a failed world load", async () => {
+    const b = await browser(null);
+    try {
+      b.start();
+      await settle();
+      b.open();
+      await settle();
+      expect(b.get().link).toBe("stale");
+      b.online();
+      b.tick();
+      await settle();
+      expect([b.get().link, b.get().model?.w.me]).toEqual(["live", "me"]);
+    } finally {
+      b.stop();
+    }
+  });
+  test("a hung world request times out and refreshes again while the page is hidden", async () => {
+    const b = await browser(null);
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    const shortened = spyOn(AbortSignal, "timeout").mockImplementation(() => timeout(1));
+    try {
+      b.online();
+      b.hang();
+      b.start();
+      await settle();
+      expect(shortened).toHaveBeenCalledWith(30_000);
+      expect(b.asked[0]?.signal.aborted).toBe(true);
+      b.tick();
+      await settle();
+      expect([b.get().link, b.get().model?.w.me]).toEqual(["live", "me"]);
+      expect(b.asked.every((r) => !r.headers.has("x-lines-visit"))).toBe(true);
+    } finally {
+      shortened.mockRestore();
+      b.stop();
+    }
+  });
+  test("storage denial does not stop startup or applying a fresh world", async () => {
+    const b = await browser(null, { read: true, write: true });
+    try {
+      b.online();
+      b.start();
+      await settle();
+      expect([b.get().link, b.get().model?.w.me]).toEqual(["live", "me"]);
+    } finally {
+      b.stop();
+    }
+  });
+  test("a failed save clears the old offline copy and keeps the accepted tag", async () => {
+    const b = await browser(JSON.stringify(store().world()), { write: true });
+    try {
+      b.online();
+      b.start();
+      await settle();
+      expect([b.get().link, b.copy()]).toEqual(["live", null]);
+      b.show();
+      await settle();
+      expect(b.asked.at(-1)?.headers.get("if-none-match")).toMatch(/^".+"$/);
+    } finally {
+      b.stop();
+    }
+  });
+  test("an acknowledged mutation survives a failed refresh and is picked up on reconnect", async () => {
+    const b = await browser(null);
+    try {
+      b.online();
+      b.start();
+      await settle();
+      b.worldDown(true);
+      expect(await b.send("mine", { key: "web#1", text: "saved" }, "PUT")).toBe(true);
+      expect([b.get().link, b.get().model?.w.mine["web#1"]]).toEqual(["stale", undefined]);
+      b.worldDown(false);
+      b.online();
+      await settle();
+      expect([b.get().link, b.get().model?.w.mine["web#1"]]).toEqual(["live", "saved"]);
+    } finally {
+      b.stop();
+    }
+  });
+  test("a previous saved world stays readable offline, even when its server clock was ahead", async () => {
+    const w = store().world();
+    w.dispatcher = { old: false, at: new Date(Date.now() + 36e5).toISOString() };
+    const b = await browser(JSON.stringify(w));
+    try {
+      b.start();
+      await settle();
+      expect([b.get().model?.w.me, b.get().link, connected(b.get().heard, Date.now())]).toEqual(["me", "stale", false]);
+    } finally {
+      b.stop();
+    }
+  });
+  for (const cached of ["{", JSON.stringify({ ...store().world(), dispatcher: null })])
+    test(`an invalid offline copy is discarded before applying it (${cached.length} bytes)`, async () => {
+      const b = await browser(cached);
+      try {
+        b.start();
+        await settle();
+        expect([b.get().model, b.get().link, b.copy()]).toEqual([null, "stale", null]);
+      } finally {
+        b.stop();
+      }
+    });
 });

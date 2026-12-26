@@ -8,7 +8,7 @@ import type { Run } from "../shared/types";
 import { Denied, type Role } from "./auth";
 import { follow, followTick, fullBrief, roleOf } from "./follow";
 import { handleMcp } from "./mcp";
-import { Conflict, NotFound, type Store } from "./store";
+import { Conflict, DISPATCHER, DISPATCHER_TIDY, NotFound, type Store } from "./store";
 import { rabbitTick } from "./sync";
 
 export interface Job {
@@ -107,21 +107,23 @@ export function createApp(o: AppOptions) {
   const read = async <T>(req: Request, s: z.ZodType<T>): Promise<T> => s.parse(await req.json());
 
   /** What the dispatcher should do now. Claims comments, because posting one twice would be visible to everybody. */
-  function jobs(): Job[] {
+  function jobs(version: number): Job[] {
     rabbitTick(store);
     followTick(store);
     const place = (k: string | null) => {
       const m = k ? /^([\w.-]+)#(\d+)$/.exec(k) : null;
       return m ? { repo: m[1], number: Number(m[2]) } : {};
     };
-    const { behind } = store.world().dispatcher;
+    const canWake = version >= DISPATCHER;
+    const canTidy = version >= DISPATCHER_TIDY;
     const now = new Date().toISOString();
     const out: Job[] = [];
     const last: Job[] = [];
     for (const x of store.outbox()) {
+      if (!canWake && x.type === "wake") continue;
       const job: Job = { type: x.type, id: x.id, run: x.run, thread: x.thread, text: x.text };
       if (x.type !== "assign" && x.type !== "settle") out.push(job);
-      else if (behind || (x.notBefore && x.notBefore > now)) continue;
+      else if (!canTidy || (x.notBefore && x.notBefore > now)) continue;
       else if (x.type === "settle") last.push(job);
       else {
         const r = store.getRun(x.run);
@@ -138,7 +140,7 @@ export function createApp(o: AppOptions) {
         store.updateRun(r.id, { state: "working" });
         out.push({ type: "comment", id: r.id, run: r.id, text: r.brief, ...at });
       } else if (r.kind === "ask-review") {
-        if (store.world().dispatcher.old) continue;
+        if (!canWake) continue;
         store.updateRun(r.id, { state: "working" });
         out.push({ type: "ask-review", id: r.id, run: r.id, text: r.brief, ...at });
       } else {
@@ -158,13 +160,16 @@ export function createApp(o: AppOptions) {
   }
 
   async function poll(signal: AbortSignal, version: string) {
+    if (signal.aborted) return { jobs: [], watch: [] };
     store.heard(version);
-    let list = jobs();
+    const protocol = Number(version);
+    let list = jobs(protocol);
     if (!list.length) {
       await new Promise<void>((done) => {
         const end = () => {
           off();
           clearTimeout(t);
+          signal.removeEventListener("abort", end);
           done();
         };
         const off = store.onChange(end);
@@ -172,7 +177,7 @@ export function createApp(o: AppOptions) {
         signal.addEventListener("abort", end, { once: true });
       });
       if (signal.aborted) return { jobs: [], watch: [] };
-      list = jobs();
+      list = jobs(protocol);
     }
     return {
       jobs: list,
@@ -188,6 +193,10 @@ export function createApp(o: AppOptions) {
     let stop = () => {};
     const body = new ReadableStream<Uint8Array>({
       start(c) {
+        if (signal.aborted) {
+          c.close();
+          return;
+        }
         const say = (s: string) => {
           try {
             c.enqueue(enc.encode(s));
@@ -204,8 +213,13 @@ export function createApp(o: AppOptions) {
         stop = () => {
           off();
           clearInterval(t);
+          signal.removeEventListener("abort", abort);
         };
-        signal.addEventListener("abort", stop, { once: true });
+        const abort = () => {
+          stop();
+          c.close();
+        };
+        signal.addEventListener("abort", abort, { once: true });
         tell();
         beat();
       },

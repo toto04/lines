@@ -3,7 +3,7 @@ import { useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { keyUrl, Model } from "../shared/logic";
 import type { Action, Key, RunKind, World } from "../shared/types";
-import { createFeed } from "./feed";
+import { createFeed, parseWorld } from "./feed";
 
 export type View = "now" | "plans" | "time" | "people" | "agents";
 export const VIEWS: { id: View; name: string }[] = [
@@ -40,9 +40,16 @@ export interface State {
 
 const PREFS = "lines-prefs";
 const CACHE = "lines-world-2";
+const forgetCache = () => {
+  try {
+    localStorage.removeItem(CACHE);
+  } catch {
+    // The browser may have disabled storage.
+  }
+};
 const stored = <T>(k: string): Partial<T> => {
   try {
-    return JSON.parse(localStorage.getItem(k) ?? "{}") as Partial<T>;
+    return (JSON.parse(localStorage.getItem(k) ?? "{}") as Partial<T> | null) ?? {};
   } catch {
     return {};
   }
@@ -70,7 +77,12 @@ const subs = new Set<() => void>();
 export const get = () => s;
 export function set(p: Partial<State>) {
   s = { ...s, ...p };
-  if ("by" in p || "days" in p || "plan" in p) localStorage.setItem(PREFS, JSON.stringify({ by: s.by, days: s.days, plan: s.plan }));
+  if ("by" in p || "days" in p || "plan" in p)
+    try {
+      localStorage.setItem(PREFS, JSON.stringify({ by: s.by, days: s.days, plan: s.plan }));
+    } catch {
+      // Preferences can still apply to this page.
+    }
   for (const f of subs) f();
 }
 const subscribe = (f: () => void) => {
@@ -186,7 +198,7 @@ function take(w: World, saved = false) {
   const model = new Model({ ...w, now: new Date().toISOString() });
   set({
     model,
-    link: "live",
+    link: saved ? "stale" : "live",
     plan: s.plan && model.plans.has(s.plan) ? s.plan : (w.plans.find((p) => p.road)?.id ?? w.plans[0]?.id ?? null),
   });
   arrive(!saved);
@@ -200,7 +212,7 @@ const feed = createFeed({
     try {
       localStorage.setItem(CACHE, text);
     } catch {
-      localStorage.removeItem(CACHE);
+      forgetCache();
     }
   },
   link: (link) => set({ link }),
@@ -233,17 +245,14 @@ export async function send(path: string, body?: unknown, method = "POST"): Promi
 
 export function start() {
   asked = location.hash;
-  const old = localStorage.getItem(CACHE);
   const first = VIEWS.find((v) => v.id === location.hash.slice(1).split("/")[0]);
   if (first) set({ view: first.id });
-  if (old)
-    try {
-      const w = JSON.parse(old) as World;
-      take(w, true);
-      set({ link: "stale", heard: w.dispatcher.at });
-    } catch {
-      localStorage.removeItem(CACHE);
-    }
+  try {
+    const old = localStorage.getItem(CACHE);
+    if (old) take(parseWorld(old), true);
+  } catch {
+    forgetCache();
+  }
   void feed.refresh();
   let es: EventSource | null = null;
   let alive = 0;
@@ -257,7 +266,9 @@ export function start() {
       feed.beat(e.data);
     });
     es.onerror = () => set({ link: s.link === "signed-out" ? "signed-out" : "stale" });
-    es.onopen = () => set({ link: "live" });
+    es.onopen = () => {
+      if (s.link !== "live") void feed.refresh();
+    };
   };
   connect();
   /**
@@ -267,14 +278,20 @@ export function start() {
   const listen = () => {
     if (es?.readyState === EventSource.CLOSED || Date.now() - alive > 60_000) connect();
   };
-  document.addEventListener("visibilitychange", () => {
+  const returnToPage = () => {
     if (document.hidden) return;
     // Not `refresh`: an answer that is on its way was asked for in the background and doesn't know about this visit.
     void feed.load();
     listen();
-  });
+  };
+  const reconnect = () => {
+    void feed.load();
+    listen();
+  };
+  document.addEventListener("visibilitychange", returnToPage);
+  addEventListener("online", reconnect);
   // Keeps "seen" fresh and moves every "3h ago" along.
-  setInterval(() => {
+  const timer = setInterval(() => {
     listen();
     if (s.link === "stale") void feed.refresh();
     if (document.hidden) return;
@@ -282,4 +299,11 @@ export function start() {
     if (s.model) set({ model: new Model({ ...s.model.w, now: new Date().toISOString() }) });
   }, 60_000);
   addEventListener("hashchange", readHash);
+  return () => {
+    es?.close();
+    clearInterval(timer);
+    document.removeEventListener("visibilitychange", returnToPage);
+    removeEventListener("online", reconnect);
+    removeEventListener("hashchange", readHash);
+  };
 }

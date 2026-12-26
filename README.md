@@ -61,10 +61,10 @@ Any open issue with three or more sub-issues becomes a plan. `config/plans.ts` g
 
 The server announces every change on `/api/events`, and the page then reads `/api/world` again (`src/web/feed.ts`).
 
-- **Only the answer to the newest request counts**, whatever its version number. A server that restarts can count from a lower one. What is announced during a request is read after it.
-- What is shown, its tag and the offline copy change together, or not at all.
+- **Only the answer to the newest request counts**, whatever its version number. A server that restarts can count from a lower one. Announced changes stay pending through failed requests and are read when the page can reach the server again.
+- The displayed snapshot, its tag and the offline copy come from the same accepted response when browser storage is available.
 - **A visit is a page in front of you.** What it reads in the background keeps it up to date, but doesn't move "Since you left".
-- **The dispatcher's connection** comes with the event stream's beat every 20 seconds. Only when it connects, comes back or changes its version is there something to read. Nobody announces that it's gone: after 90 seconds without a sign the page says so by itself.
+- **The dispatcher's connection** comes with the event stream's beat every 20 seconds. A connection, return or version change also updates the world. The page uses the age of the last poll to show a disconnection once 90 seconds have passed.
 - After a minute without a beat, the page opens a new stream.
 
 ## Development

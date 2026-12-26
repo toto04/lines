@@ -50,7 +50,7 @@ export class Store {
   private pages = new Set<() => void>();
   version = Date.now();
   /** After a restart the clock can be behind, so the same version could come up again with other data. */
-  private boot = crypto.randomUUID().slice(0, 8);
+  private boot = crypto.randomUUID();
   sync: World["sync"] = { at: null, error: null, busy: false };
 
   constructor(
@@ -169,7 +169,7 @@ export class Store {
       version: this.version,
       sync: this.sync,
       dispatcher: {
-        at: this.get("dispatcherAt"),
+        at: this.dispatcherAt(),
         old: Number(this.get("dispatcherV") ?? 1) < DISPATCHER,
         behind: Number(this.get("dispatcherV") ?? 1) < DISPATCHER_TIDY,
       },
@@ -204,15 +204,20 @@ export class Store {
    * `onChange`, which stays silent here: the poll would end itself, and the next one would do the same.
    */
   heard(version: string, at = Date.now()) {
-    const news = !connected(this.get("dispatcherAt"), at) || this.get("dispatcherV") !== version;
+    const news = !connected(this.dispatcherAt(at), at) || this.get("dispatcherV") !== version;
     this.set("dispatcherAt", new Date(at).toISOString());
     this.set("dispatcherV", version);
     if (news) this.tell();
   }
+  private dispatcherAt(at = Date.now()) {
+    const last = this.get("dispatcherAt");
+    // A saved poll can be in the future after the server clock is set back.
+    return last && Date.parse(last) <= at ? last : null;
+  }
   /** Milliseconds since then, or null if it never did. */
   silence(at = Date.now()): number | null {
-    const last = this.get("dispatcherAt");
-    return last ? Math.max(0, at - +new Date(last)) : null;
+    const last = this.dispatcherAt(at);
+    return last ? at - Date.parse(last) : null;
   }
   note(key: Key, text: string) {
     if (text.trim()) this.db.query("INSERT INTO mine VALUES(?,?) ON CONFLICT(key) DO UPDATE SET text=excluded.text").run(key, text);
