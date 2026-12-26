@@ -27,12 +27,12 @@ Look at UI changes in dark, light and at 390 px wide before you call them done.
 ## Conventions
 
 - Conventional commits.
+- What the dispatcher does that can't be taken back goes through `deliver()` in `dispatch.ts`, from version 4 on (`DISPATCHER_ATTEMPTS`). An error only means "it didn't happen" if it is a `Refused`. Everything else is unknown: look before you repeat it.
 - Meaning goes in `src/shared/logic.ts`, never in a component. The page, the widgets and the MCP server must agree.
 - GitHub allows 5,000 points an hour for everything the user's account does, the agents' `gh` included. Count what a query costs (`rateLimit { cost }`) before you add a field to one that runs every minute. GitHub keeps more than one counter and each answer shows one of them, so don't measure by comparing `remaining`.
 - Don't use GitHub's search to find changes: with `type: ISSUE` it answers with an empty list unless the query says `is:pr` or `is:issue`.
 - When the fragments in `src/server/github.ts` ask for something new, raise `SHAPE` in `sync.ts`.
-- A job type the running dispatcher doesn't know has to wait for its version (`DISPATCHER`, `DISPATCHER_TIDY` and `DISPATCHER_ATTEMPTS` in `store.ts`). The server updates first, the box later, and what the old one can do must go on.
-- What the dispatcher does that can't be taken back goes through `deliver()` in `dispatch.ts`. An error only means "it didn't happen" if it is a `Refused`. Everything else is unknown: look before you repeat it.
+- A job type the running dispatcher doesn't know has to wait for its version (`DISPATCHER` and `DISPATCHER_TIDY` in `store.ts`). The server updates first, the box later, and what the old one can do must go on.
 - `src/server/derive.ts` is pure: GitHub's data in, items out.
 - Colour has meaning. Action colours (`--merge`, `--review`, …) are only for actions, plan colours only for plans.
 - Every animation stops with `prefers-reduced-motion`.
