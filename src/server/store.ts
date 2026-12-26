@@ -421,8 +421,10 @@ export class Store {
     const found = p.thread && !was.thread ? { tried: null, tries: 0, notBefore: null } : {};
     const r = { ...was, ...found, ...p, updated: now() };
     if (r.state !== "working") r.waiting = false;
-    if (p.thread) for (const x of this.waitingFor(i)) this.put("outbox", { ...x, thread: p.thread } as Outgoing);
-    this.put("runs", r);
+    this.db.transaction(() => {
+      if (p.thread) for (const x of this.waitingFor(i)) this.put("outbox", { ...x, thread: p.thread } as Outgoing);
+      this.put("runs", r);
+    })();
     this.changed();
     return r;
   }
@@ -559,18 +561,22 @@ export class Store {
   }
   /** It was cancelled or became pointless while Naydra started it, so nobody has told the agent. */
   tooLate(i: string, thread: string, link: string | null) {
-    this.drop(i);
-    const r = this.updateRun(i, { thread, link });
-    this.send(r, "stop", "");
-    return r;
+    return this.db.transaction(() => {
+      this.drop(i);
+      const r = this.updateRun(i, { thread, link });
+      this.send(r, "stop", "");
+      return r;
+    })();
   }
   cancelRun(i: string) {
     const r = this.getRun(i);
     if (!isActive(r)) throw new Conflict("This run is already over");
-    this.drop(i);
-    if (r.thread && r.state !== "watching") this.send(r, "stop", "");
-    for (const q of this.unanswered(i)) this.put("questions", { ...q, answer: "(cancelled)" } as Question);
-    return this.updateRun(i, { state: "cancelled" });
+    return this.db.transaction(() => {
+      this.drop(i);
+      if (r.thread && r.state !== "watching") this.send(r, "stop", "");
+      for (const q of this.unanswered(i)) this.put("questions", { ...q, answer: "(cancelled)" } as Question);
+      return this.updateRun(i, { state: "cancelled" });
+    })();
   }
   /** Nothing in the queue for this run is wanted any more, except what ends it. */
   private drop(i: string) {
@@ -632,15 +638,17 @@ export class Store {
     const r = this.getRun(i);
     // One that has reported has a thread, also if Lines doesn't know it. A second agent would start from nothing.
     const started = !!r.thread || !!r.ended;
-    if (started) this.send(r, "wake", text, r.follow);
-    this.updateRun(i, {
-      notBefore: null,
-      ...(r.thread ? {} : { tries: 0 }),
-      follow,
-      woken: now(),
-      reviewRound: undefined,
-      ...(started ? { state: "working" as const } : { state: "queued" as const, brief: text }),
-    });
+    this.db.transaction(() => {
+      if (started) this.send(r, "wake", text, r.follow);
+      this.updateRun(i, {
+        notBefore: null,
+        ...(r.thread ? {} : { tries: 0 }),
+        follow,
+        woken: now(),
+        reviewRound: undefined,
+        ...(started ? { state: "working" as const } : { state: "queued" as const, brief: text }),
+      });
+    })();
   }
   /** The agent was busy with something else, or it didn't work and is worth another try. */
   notNow(o: string, at = Date.now(), error?: string) {
@@ -686,14 +694,16 @@ export class Store {
     const q = this.getQuestion(i);
     if (q.answer) throw new Conflict("This question already has an answer");
     const done = { ...q, answer: text };
-    this.put("questions", done);
     const r = this.getRun(q.run);
-    if (r.state !== "cancelled")
-      this.send(r, "say", `Answer to your question in Lines.\n\nYou asked: ${q.text}\nAnswer: ${text}\n\nCarry on with the task.`);
-    // Somebody waits for the thread now, so Naydra looks for it again at once.
-    if (!r.thread) this.mark(r.id, { tries: 0, notBefore: null });
-    if (r.state === "question" && !this.hasQuestion(r.id)) this.updateRun(r.id, { state: "working" });
-    else this.changed();
+    this.db.transaction(() => {
+      this.put("questions", done);
+      if (r.state !== "cancelled")
+        this.send(r, "say", `Answer to your question in Lines.\n\nYou asked: ${q.text}\nAnswer: ${text}\n\nCarry on with the task.`);
+      // Somebody waits for the thread now, so Naydra looks for it again at once.
+      if (!r.thread) this.mark(r.id, { tries: 0, notBefore: null });
+      if (r.state === "question" && !this.hasQuestion(r.id)) this.updateRun(r.id, { state: "working" });
+      else this.changed();
+    })();
     return done;
   }
   addNote(n: Pick<Note, "run" | "on" | "kind" | "text">): Note {

@@ -1057,6 +1057,41 @@ describe("when Naydra and Lines cross", () => {
       expect((await x.lines.poll()).jobs).toMatchObject([{ type: "say", run: other }]);
       expect(x.s.outbox().some((j) => j.run === run)).toBe(false);
     });
+
+    test("an answer can be retried if Lines stops before storing its outgoing message", async () => {
+      const x = new Sim();
+      const run = (await x.press("runs", { kind: "custom", on: null, brief: "Do a small task" })).id;
+      await x.tick();
+      const q = x.s.ask(x.s.getRun(run), "Which colour?", []);
+      x.s.db.run("CREATE TRIGGER outage BEFORE INSERT ON outbox BEGIN SELECT RAISE(ABORT, 'outage'); END");
+      expect(() => x.s.answer(q.id, "Blue")).toThrow("outage");
+      expect(x.s.getQuestion(q.id).answer).toBeNull();
+      x.s.db.run("DROP TRIGGER outage");
+      await x.press(`questions/${q.id}/answer`, { text: "Blue" });
+      await x.tick();
+      expect(x.thread(run).heard.slice(1)).toEqual([expect.stringContaining("Answer: Blue")]);
+    });
+    test("an answer waits if Lines stops before storing the recovered thread", async () => {
+      const x = new Sim();
+      const run = (await x.press("runs", { kind: "custom", on: null, brief: "Do a small task" })).id;
+      const q = x.s.ask(x.s.getRun(run), "Which colour?", []);
+      await x.press(`questions/${q.id}/answer`, { text: "Blue" });
+      x.s.db.run("CREATE TRIGGER outage BEFORE UPDATE ON runs BEGIN SELECT RAISE(ABORT, 'outage'); END");
+      expect(() => x.s.updateRun(run, { thread: "th" })).toThrow("outage");
+      expect(x.s.outbox()).toMatchObject([{ run, thread: null }]);
+      x.s.db.run("DROP TRIGGER outage");
+      x.s.updateRun(run, { thread: "th" });
+      expect(x.s.outbox()).toMatchObject([{ run, thread: "th" }]);
+    });
+    test("a failed cancellation preserves the answer and puts no stop in its place", async () => {
+      const { x, run } = await answered();
+      x.s.db.run("CREATE TRIGGER outage BEFORE UPDATE ON runs BEGIN SELECT RAISE(ABORT, 'outage'); END");
+      expect(() => x.s.cancelRun(run)).toThrow("outage");
+      expect(x.s.outbox().filter((o) => o.run === run)).toMatchObject([{ type: "say", run }]);
+      x.s.db.run("DROP TRIGGER outage");
+      x.s.cancelRun(run);
+      expect(x.s.outbox().filter((o) => o.run === run)).toMatchObject([{ type: "stop", run }]);
+    });
   });
   test("a job that Lines drops while Naydra has it doesn't take the next ones with it", async () => {
     const x = new Sim();
