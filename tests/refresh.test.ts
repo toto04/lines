@@ -30,6 +30,7 @@ const serve = (s: Store) =>
 function page(first: Store) {
   const p = {
     app: serve(first),
+    visible: true,
     hold: false,
     /** The answers that wait: their number is the order in which the page asked. */
     held: [] as (() => Promise<void>)[],
@@ -52,6 +53,7 @@ function page(first: Store) {
         );
       return res;
     },
+    visible: () => p.visible,
     show: (w) => {
       p.shown.push(w);
       p.link = "live";
@@ -252,5 +254,97 @@ describe("after a restart of the server", () => {
     p.feed.signal(await event(p.app));
     await settle();
     expect(p.shown).toHaveLength(2);
+  });
+});
+
+describe("visits", () => {
+  const at = (time: string) => setSystemTime(new Date(`2026-03-02T${time}:00Z`));
+  const away = (p: ReturnType<typeof page>) => p.shown.at(-1)?.awaySince.slice(11, 16);
+  /** GitHub has something new, and the page hears of it. */
+  const news = async (s: Store, p: ReturnType<typeof page>, time: string) => {
+    at(time);
+    s.note("news", time);
+    p.feed.signal(await event(p.app));
+    await settle();
+    expect(p.now()).toEqual([time]);
+  };
+  const open = async () => {
+    const s = store();
+    const p = page(s);
+    at("08:00");
+    s.seen();
+    at("10:00");
+    await p.feed.refresh();
+    p.visible = false;
+    return { s, p };
+  };
+  for (const times of [["11:00"], ["10:40", "11:20", "12:00"]])
+    test(`updates in the background at ${times.join(", ")} don't count as one`, async () => {
+      const { s, p } = await open();
+      for (const t of times) await news(s, p, t);
+      at("12:10");
+      p.visible = true;
+      const before = p.shown.length;
+      await p.feed.load();
+      expect(p.shown).toHaveLength(before + 1);
+      expect(away(p)).toBe("10:00");
+    });
+  test("the first answer after coming back is right, even if a background one is on its way", async () => {
+    const { s, p } = await open();
+    p.hold = true;
+    at("11:59");
+    s.note("news", "x");
+    p.feed.signal(await event(p.app));
+    await settle();
+    at("12:00");
+    p.visible = true;
+    const before = p.shown.length;
+    void p.feed.load();
+    await settle();
+    for (const go of p.held) await go();
+    expect(p.shown).toHaveLength(before + 1);
+    expect(away(p)).toBe("10:00");
+  });
+  test("coming back after a short while changes nothing", async () => {
+    const { p } = await open();
+    expect(away(p)).toBe("08:00");
+    at("10:20");
+    p.visible = true;
+    await p.feed.load();
+    expect([away(p), p.shown.length]).toEqual(["08:00", 1]);
+  });
+  test("what happens while the page is in front counts", async () => {
+    const { s, p } = await open();
+    p.visible = true;
+    for (const t of ["10:40", "11:20", "12:00"]) await news(s, p, t);
+    p.visible = false;
+    await news(s, p, "13:30");
+    at("14:00");
+    p.visible = true;
+    await p.feed.load();
+    expect(away(p)).toBe("12:00");
+  });
+  test("a page from before the update still says so once a minute, and hears what came of it", async () => {
+    const { s, p } = await open();
+    // It asks without the header and sends this while it's in front.
+    const ping = () => p.app(new Request("http://x/api/seen", { method: "POST", headers: { "x-lines": "1" } }));
+    await news(s, p, "11:00");
+    at("12:00");
+    const was = await event(p.app);
+    await ping();
+    p.feed.signal(await event(p.app));
+    await settle();
+    expect(await event(p.app)).not.toBe(was);
+    expect(away(p)).toBe("10:00");
+  });
+  test("an open event stream hears about a new time away", async () => {
+    const { p } = await open();
+    const r = (await p.app(new Request("http://x/api/events"))).body?.getReader();
+    await r?.read();
+    at("12:00");
+    await p.app(new Request("http://x/api/seen", { method: "POST", headers: { "x-lines": "1" } }));
+    const text = await Promise.race([r?.read().then((x) => new TextDecoder().decode(x.value)), settle().then(() => "nothing")]);
+    await r?.cancel();
+    expect(text).toStartWith("data: ");
   });
 });

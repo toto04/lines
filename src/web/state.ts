@@ -191,6 +191,7 @@ function take(w: World, saved = false) {
 const feed = createFeed({
   // One that hangs, for example after the Mac slept, would hold up all the others.
   fetch: (headers) => fetch("/api/world", { headers, redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(30_000) }),
+  visible: () => !document.hidden,
   show: (w) => take(w),
   save: (text) => {
     try {
@@ -250,7 +251,8 @@ export function start() {
   connect();
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) return;
-    void feed.refresh();
+    // Not `refresh`: an answer that is on its way was asked for in the background and doesn't know about this visit.
+    void feed.load();
     if (es?.readyState === EventSource.CLOSED) connect();
   });
   // Keeps "seen" fresh and moves every "3h ago" along.

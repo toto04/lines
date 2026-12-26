@@ -196,7 +196,7 @@ export function createApp(o: AppOptions) {
           }
         };
         const tell = () => say(`data: ${store.tag}\n\n`);
-        const off = store.onChange(tell);
+        const off = store.onNews(tell);
         const beat = setInterval(() => say(": beat\n\n"), 20_000);
         stop = () => {
           off();
@@ -368,7 +368,8 @@ export function createApp(o: AppOptions) {
     only("user");
     if (req.method === "GET") {
       if (url.pathname === "/api/world") {
-        store.seen();
+        // The page also reads in the background, when nobody looks at it.
+        if (req.headers.get("x-lines-visit") === "1") store.seen();
         const tag = `"${store.tag}"`;
         // `now` moves on every call, so the tag follows the data instead of the bytes.
         if (req.headers.get("if-none-match") === tag) return new Response(null, { status: 304, headers: { etag: tag } });

@@ -47,6 +47,7 @@ export class Store {
   private people: string[] = [];
   private derived: (ReturnType<typeof derive> & ReturnType<typeof reviewers>) | null = null;
   private listeners = new Set<() => void>();
+  private pages = new Set<() => void>();
   version = Date.now();
   /** After a restart the clock can be behind, so the same version could come up again with other data. */
   private boot = crypto.randomUUID().slice(0, 8);
@@ -100,12 +101,21 @@ export class Store {
     this.listeners.add(f);
     return () => this.listeners.delete(f);
   }
+  /** Everything an open page should read, also what isn't worth waking the dispatcher for. */
+  onNews(f: () => void) {
+    this.pages.add(f);
+    return () => this.pages.delete(f);
+  }
   /** Names what `world()` returns now. */
   get tag() {
     return `${this.boot}-${this.version}`;
   }
-  changed() {
+  private tell() {
     this.version++;
+    for (const f of this.pages) f();
+  }
+  changed() {
+    this.tell();
     for (const f of this.listeners) f();
   }
 
@@ -185,7 +195,7 @@ export class Store {
     const last = this.get("lastSeen");
     if (last && at - +new Date(last) > AWAY_AFTER) {
       this.set("awaySince", last);
-      this.version++;
+      this.tell();
     }
     this.set("lastSeen", new Date(at).toISOString());
   }

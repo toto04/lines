@@ -63,6 +63,7 @@ The server announces every change on `/api/events`, and the page then reads `/ap
 
 - **Only the answer to the newest request counts**, whatever its version number. A server that restarts can count from a lower one. What is announced during a request is read after it.
 - What is shown, its tag and the offline copy change together, or not at all.
+- **A visit is a page in front of you.** What it reads in the background keeps it up to date, but doesn't move "Since you left".
 
 ## Development
 

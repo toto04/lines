@@ -3,6 +3,8 @@ import type { World } from "../shared/types";
 
 export interface FeedOptions {
   fetch: (headers: Record<string, string>) => Promise<Response>;
+  /** The page is in front of the user, so what it asks for counts as a visit. */
+  visible: () => boolean;
   /** Shows a world that is newer than what is there. */
   show: (w: World) => void;
   /** Keeps it for the next time the page opens without a connection. */
@@ -25,7 +27,8 @@ export function createFeed(o: FeedOptions) {
   async function read(mine: number) {
     const late = () => mine !== turn;
     try {
-      const res = await o.fetch(tag ? { "if-none-match": tag } : {});
+      // In the same request, so that this answer knows already how long the user was away.
+      const res = await o.fetch({ ...(tag && { "if-none-match": tag }), ...(o.visible() && { "x-lines-visit": "1" }) });
       if (late()) return;
       // An expired Access session redirects to its sign-in page.
       if (res.type === "opaqueredirect" || res.status === 401 || res.status === 403) return o.link("signed-out");
