@@ -8,6 +8,7 @@ import type { Key, Plan } from "../../shared/types";
 import { calm, select, set, toPlan, useModel } from "../state";
 import { cssVar } from "./Ambient";
 import { Glyph, planStyle } from "./bits";
+import { type Marker, markerAt } from "./network-hit";
 
 type Pt = [number, number];
 interface Track {
@@ -22,7 +23,7 @@ interface Track {
   trains: { key: Key; act: string; s: number; v: number }[];
 }
 /** When the lines first arrived. They do that once, not every time you come back to this view. */
-let born = 0;
+let born: number | undefined;
 const REST = "*";
 const ACT: Record<string, string> = {
   merge: "--merge",
@@ -126,19 +127,20 @@ export function Network() {
   const box = useRef<HTMLDivElement>(null);
   const ref = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState<Pt>([0, 0]);
-  const [tip, setTip] = useState<{ key: Key; x: number; y: number } | null>(null);
+  const [tip, setTip] = useState<Marker | null>(null);
   const tracks = useMemo(() => build(m, size[0], size[1]), [m, size]);
-  const live = useRef(tracks);
+  const previous = useRef<Track[]>([]);
+  const painted = useRef<{ size: Pt; markers: Marker[] } | null>(null);
+  const invalidate = useRef<(() => void) | null>(null);
   const hot = useRef<Key | null>(null);
-  // New data must not make the trains jump.
-  for (const t of tracks)
-    for (const tr of t.trains) tr.s = live.current.find((x) => x.id === t.id)?.trains.find((x) => x.key === tr.key)?.s ?? tr.s;
-  live.current = tracks;
 
   useEffect(() => {
     const el = box.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setSize([el.clientWidth, el.clientHeight]));
+    const ro = new ResizeObserver(() => {
+      const { clientWidth: w, clientHeight: h } = el;
+      setSize((s) => (s[0] === w && s[1] === h ? s : [w, h]));
+    });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
@@ -146,30 +148,57 @@ export function Network() {
   useEffect(() => {
     const el = ref.current;
     const c = el?.getContext("2d");
-    if (!el || !c || !size[0]) return;
-    const dpr = Math.min(2, devicePixelRatio);
-    el.width = size[0] * dpr;
-    el.height = size[1] * dpr;
+    if (!el || !c || !size[0] || !size[1]) return;
     const names = new Map<string, string>();
     const col = (v: string) => names.get(v) ?? (names.set(v, cssVar(v)), names.get(v) as string);
     const theme = matchMedia("(prefers-color-scheme: light)");
-    const repaint = () => names.clear();
-    theme.addEventListener("change", repaint);
-    let raf = 0;
+    let raf: number | null = null;
     let last = performance.now();
-    born ||= last;
+    const queue = () => {
+      if (raf === null && !document.hidden) raf = requestAnimationFrame(draw);
+    };
+    const reTheme = () => {
+      names.clear();
+      queue();
+    };
     const draw = (now: number) => {
-      raf = requestAnimationFrame(draw);
+      raf = null;
       if (document.hidden) return;
+
+      if (tracks !== previous.current) {
+        // Keep each train in place on its line when new data arrives, including when a resize changes the line's length.
+        for (const t of tracks) {
+          const old = previous.current.find((x) => x.id === t.id);
+          if (!old) continue;
+          for (const tr of t.trains) {
+            const before = old.trains.find((x) => x.key === tr.key);
+            if (before) tr.s = (before.s / old.len) * t.len;
+          }
+        }
+        previous.current = tracks;
+        if (hot.current !== null) {
+          hot.current = null;
+          setTip(null);
+        }
+      }
+
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
+      const still = calm.matches;
       const light = theme.matches;
       // The lines arrive one after the other when the page opens.
-      const age = calm.matches ? 99 : (now - born) / 1000;
+      if (still) born = -Infinity;
+      born ??= now;
+      const age = (now - born) / 1000;
+      const dpr = Math.min(2, devicePixelRatio);
+      const w = Math.round(size[0] * dpr);
+      const h = Math.round(size[1] * dpr);
+      if (el.width !== w) el.width = w;
+      if (el.height !== h) el.height = h;
       c.setTransform(dpr, 0, 0, dpr, 0, 0);
       c.clearRect(0, 0, size[0], size[1]);
       c.lineJoin = c.lineCap = "round";
-      live.current.forEach((t, i) => {
+      tracks.forEach((t, i) => {
         const grow = Math.min(1, Math.max(0, (age - i * 0.09) / 1.1));
         const e = 1 - (1 - grow) ** 3;
         if (!e) return;
@@ -197,7 +226,7 @@ export function Network() {
         c.lineWidth = 1.4;
         c.stroke();
         // Power running through the finished part.
-        if (e === 1 && !calm.matches) {
+        if (e === 1 && !still) {
           const h = ((now / 1000) * 150 + i * 330) % (t.done + 500);
           if (h < t.done + 60) {
             c.globalAlpha = 0.95;
@@ -208,16 +237,18 @@ export function Network() {
         }
         c.globalAlpha = 1;
       });
-      live.current.forEach((t, i) => {
+      const markers: Marker[] = [];
+      tracks.forEach((t, i) => {
         const color = col(t.color);
         const e = Math.min(1, Math.max(0, (age - 0.75 - i * 0.09) / 0.7));
         if (!e) return;
         for (const s of t.stops) {
           const [x, y] = along(t, s.s);
+          markers.push({ key: s.key, x, y });
           const on = hot.current === s.key;
           const r = (s.state === "blocked" ? 4 : 6) * e * (on ? 1.5 : 1);
           if (s.mine || on) {
-            const p = (now / 1500 + i * 0.3) % 1;
+            const p = still ? 0.25 : (now / 1500 + i * 0.3) % 1;
             c.globalAlpha = 1 - p;
             c.strokeStyle = col(s.mine ? "--decide" : t.color);
             c.lineWidth = 2;
@@ -236,9 +267,10 @@ export function Network() {
         }
         for (const tr of t.trains) {
           const parked = tr.act === "stop" || tr.act === "draft";
-          if (!calm.matches && !parked && hot.current !== tr.key) tr.s = (tr.s + tr.v * dt) % t.len;
+          if (!still && !parked && hot.current !== tr.key) tr.s = (tr.s + tr.v * dt) % t.len;
           const paint = col(ACT[tr.act] ?? "--ink");
           const [x, y] = along(t, tr.s);
+          markers.push({ key: tr.key, x, y });
           const [bx, by] = along(t, Math.max(0, tr.s - 14));
           if (!parked) {
             const [tx, ty] = along(t, Math.max(0, tr.s - 78));
@@ -267,45 +299,43 @@ export function Network() {
           c.globalAlpha = 1;
         }
       });
-      if (calm.matches && age > 90) cancelAnimationFrame(raf);
+      painted.current = { size, markers };
+      if (!still) queue();
     };
-    raf = requestAnimationFrame(draw);
+    invalidate.current = queue;
+    theme.addEventListener("change", reTheme);
+    calm.addEventListener("change", queue);
+    document.addEventListener("visibilitychange", queue);
+    queue();
     return () => {
-      cancelAnimationFrame(raf);
-      theme.removeEventListener("change", repaint);
+      if (raf !== null) cancelAnimationFrame(raf);
+      invalidate.current = null;
+      theme.removeEventListener("change", reTheme);
+      calm.removeEventListener("change", queue);
+      document.removeEventListener("visibilitychange", queue);
     };
-  }, [size]);
+  }, [size, tracks]);
 
   const hit = (e: React.PointerEvent | React.MouseEvent) => {
     const r = ref.current?.getBoundingClientRect();
-    if (!r) return null;
-    const p: Pt = [e.clientX - r.left, e.clientY - r.top];
-    let best: { key: Key; x: number; y: number } | null = null;
-    let d = 20;
-    for (const t of live.current)
-      for (const o of [...t.stops, ...t.trains]) {
-        const [x, y] = along(t, o.s);
-        const q = Math.hypot(x - p[0], y - p[1]);
-        if (q < d) {
-          d = q;
-          best = { key: o.key, x, y };
-        }
-      }
-    return best;
+    const frame = painted.current;
+    if (!frame || !r?.width || !r.height) return null;
+    // The browser can scale the last frame before the resize repaint is ready.
+    return markerAt(frame.markers, ((e.clientX - r.left) * frame.size[0]) / r.width, ((e.clientY - r.top) * frame.size[1]) / r.height);
+  };
+  const hover = (h: Marker | null) => {
+    const key = h?.key ?? null;
+    if (key === hot.current) return;
+    hot.current = key;
+    setTip(h);
+    invalidate.current?.();
   };
   return (
     <div
       className="network"
       ref={box}
-      onPointerMove={(e) => {
-        const h = hit(e);
-        hot.current = h?.key ?? null;
-        if (h?.key !== tip?.key) setTip(h);
-      }}
-      onPointerLeave={() => {
-        hot.current = null;
-        setTip(null);
-      }}
+      onPointerMove={(e) => hover(hit(e))}
+      onPointerLeave={() => hover(null)}
       onClick={(e) => {
         const h = hit(e);
         if (h) select(h.key);
