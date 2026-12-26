@@ -550,6 +550,55 @@ describe("when Naydra and Lines cross", () => {
     expect(x.assigned).toEqual([]);
     expect(x.s.outbox()).toEqual([]);
   });
+  describe("answers queued for Naydra", () => {
+    async function answered() {
+      const x = new Sim();
+      const run = (await x.press("runs", { kind: "custom", on: null, brief: "Do the first task" })).id;
+      const other = (await x.press("runs", { kind: "custom", on: null, brief: "Do the other task" })).id;
+      await x.tick();
+      const q = x.s.ask(x.s.getRun(run), "Which colour?", []);
+      const next = x.s.ask(x.s.getRun(other), "Which size?", []);
+      await x.press(`questions/${q.id}/answer`, { text: "Blue" });
+      await x.press(`questions/${next.id}/answer`, { text: "Small" });
+      return { x, run, other, q };
+    }
+
+    test("a cancellation drops the undelivered answer and leaves the other agent's answer", async () => {
+      const { x, run, other, q } = await answered();
+      await x.press(`runs/${run}/cancel`);
+      const { jobs } = await x.lines.poll();
+      expect(jobs).toHaveLength(2);
+      expect(jobs.find((j) => j.run === run)?.type).toBe("stop");
+      expect(jobs.find((j) => j.run === other)?.type).toBe("say");
+      for (const j of jobs) await x.d.run(j);
+      expect(x.thread(run).heard.slice(1)).toEqual([expect.stringContaining("The user cancelled this")]);
+      expect(x.thread(other).heard.at(-1)).toContain("Answer: Small");
+      expect(x.s.getQuestion(q.id)).toMatchObject({ text: "Which colour?", answer: "Blue" });
+    });
+
+    test.each(["acknowledges", "reports a failure for"])("Naydra %s an answer it already held during cancellation", async (result) => {
+      const { x, run, other } = await answered();
+      const { jobs } = await x.lines.poll();
+      const held = jobs.find((j) => j.run === run && j.type === "say");
+      if (!held) throw new Error("Naydra did not get the answer");
+      await x.press(`runs/${run}/cancel`);
+      expect(x.s.outbox().some((j) => j.id === held.id)).toBe(false);
+      await x.lines.sent(held.id);
+      if (result === "reports a failure for") await x.lines.update({ run, state: "failed", error: "The thread didn't answer." });
+      expect(x.s.getRun(run)).toMatchObject({ state: "cancelled", error: null });
+      const after = (await x.lines.poll()).jobs;
+      expect(after).toHaveLength(2);
+      expect(after.find((j) => j.run === run)?.type).toBe("stop");
+      expect(after.find((j) => j.run === other)?.type).toBe("say");
+    });
+
+    test("an answer left in the outbox by an older server is dropped too", async () => {
+      const { x, run, other } = await answered();
+      x.s.updateRun(run, { state: "cancelled" });
+      expect((await x.lines.poll()).jobs).toMatchObject([{ type: "say", run: other }]);
+      expect(x.s.outbox().some((j) => j.run === run)).toBe(false);
+    });
+  });
   test("a job that Lines drops while Naydra has it doesn't take the next ones with it", async () => {
     const x = new Sim();
     const k = x.addPull({ author: "me" });

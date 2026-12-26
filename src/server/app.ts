@@ -118,6 +118,11 @@ export function createApp(o: AppOptions) {
     const out: Job[] = [];
     const last: Job[] = [];
     for (const x of store.outbox()) {
+      // Older servers left answers in the outbox when a run was cancelled.
+      if (x.type === "say" && store.getRun(x.run).state === "cancelled") {
+        store.sent(x.id);
+        continue;
+      }
       const job: Job = { type: x.type, id: x.id, run: x.run, thread: x.thread, text: x.text };
       if (x.type !== "assign" && x.type !== "settle") out.push(job);
       else if (behind || (x.notBefore && x.notBefore > now)) continue;

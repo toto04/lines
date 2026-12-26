@@ -271,7 +271,9 @@ export class Store {
   cancelRun(i: string) {
     const r = this.getRun(i);
     if (!isActive(r)) throw new Conflict("This run is already over");
-    for (const x of this.outbox()) if (x.run === i && (x.type === "wake" || x.type === "assign")) this.sent(x.id);
+    this.db
+      .query("DELETE FROM outbox WHERE json_extract(json, '$.run') = ? AND json_extract(json, '$.type') IN ('say', 'wake', 'assign')")
+      .run(i);
     if (r.thread && r.state !== "watching") this.send(r, "stop", "");
     for (const q of this.all<Question>("questions", 200))
       if (q.run === i && !q.answer) this.put("questions", { ...q, answer: "(cancelled)" } as Question);
@@ -354,7 +356,7 @@ export class Store {
     const done = { ...q, answer: text };
     this.put("questions", done);
     const r = this.getRun(q.run);
-    if (r.thread)
+    if (r.thread && r.state !== "cancelled")
       this.send(r, "say", `Answer to your question in Lines.\n\nYou asked: ${q.text}\nAnswer: ${text}\n\nCarry on with the task.`);
     const more = this.all<Question>("questions", 200).some((x) => x.run === r.id && !x.answer);
     if (r.state === "question" && !more) this.updateRun(r.id, { state: "working" });
