@@ -12,6 +12,7 @@ const app = createApp({
   store,
   auth: auth(),
   poke: () => void syncer.now(),
+  look: (root) => syncer.look(root),
   dist: resolve(import.meta.dir, "../../dist"),
   webhookSecret: env.webhookSecret,
 });

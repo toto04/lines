@@ -14,7 +14,7 @@ const AGENT = "agent-token-agent-token-agent";
 const WIDGET = "widget-token-widget-token-wid";
 const conf = { team: "team.example", aud: "aud-1", emails: [], agentToken: AGENT, widgetToken: WIDGET };
 function setup(s: Store, auth = createAuth({ ...conf, mode: "off" })) {
-  const app = createApp({ store: s, auth, poke: () => {}, dist: "/nonexistent", webhookSecret: "hook", pollMs: 20 });
+  const app = createApp({ store: s, auth, poke: () => {}, look: async () => {}, dist: "/nonexistent", webhookSecret: "hook", pollMs: 20 });
   const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = { "x-lines": "1" }) => {
     const res = await app(
       new Request(`http://x${path}`, {

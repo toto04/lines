@@ -31,6 +31,8 @@ export interface State {
   by: "plan" | "person" | "repo";
   days: number;
   showDone: boolean;
+  /** The finished plans are unfolded. */
+  past: boolean;
   trail: Key[];
   at: number;
   find: boolean;
@@ -66,6 +68,7 @@ let s: State = {
   by: "plan",
   days: 7,
   showDone: false,
+  past: false,
   trail: [],
   at: -1,
   find: false,
@@ -135,7 +138,7 @@ export function select(key: Key, o: { from?: Element | null; history?: boolean; 
   // A roadmap issue without any others names a plan that isn't there.
   const plan = its && m.plans.has(its) ? its : undefined;
   const done = () => {
-    set({ sel: key, trail, at, sheet: !o.quiet, find: false, ...(plan ? { plan } : {}) });
+    set({ sel: key, trail, at, sheet: !o.quiet, find: false, ...(plan ? shown(plan) : {}) });
     hash();
   };
   const sign = o.from?.closest("[data-key]")?.querySelector<HTMLElement>(".sign");
@@ -161,8 +164,10 @@ export function close() {
   set({ sheet: false, ...(wide() ? { sel: null } : {}) });
   hash();
 }
+/** A finished plan is opened together with the place where it's kept. */
+const shown = (plan: string): Partial<State> => ({ plan, ...(s.model?.finished(plan) && s.plan !== plan ? { past: true } : {}) });
 export function toPlan(id: string, key?: Key) {
-  set({ plan: id, view: "plans", sheet: false });
+  set({ ...shown(id), view: "plans", sheet: false });
   select(key ?? `plan:${id}`, { quiet: true });
 }
 let toastTimer: ReturnType<typeof setTimeout>;
@@ -198,11 +203,10 @@ function arrive(last: boolean) {
 /** Shows a world: the saved copy first, then what the server sends. */
 function take(w: World, saved = false) {
   const model = new Model({ ...w, now: new Date().toISOString() });
-  set({
-    model,
-    link: saved ? "stale" : "live",
-    plan: s.plan && model.plans.has(s.plan) ? s.plan : (w.plans.find((p) => p.road)?.id ?? w.plans[0]?.id ?? null),
-  });
+  // A plan that finishes while it's open stays open. The next visit starts with one that is under way.
+  const keep = s.plan && model.plans.has(s.plan) && (s.model || !model.finished(s.plan));
+  const { going, over } = model.roads();
+  set({ model, link: saved ? "stale" : "live", plan: keep ? s.plan : ((going[0] ?? over[0]?.plan ?? w.plans[0])?.id ?? null) });
   arrive(!saved);
 }
 const feed = createFeed({

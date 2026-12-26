@@ -95,7 +95,15 @@ GitHub comments and review requests reach people, and a message starts an agent'
 
 ## Plans
 
-Any open issue with three or more sub-issues becomes a plan. `config/plans.ts` gives known ones a better name and colour. A pull request finds its plan through the issue it closes, then its title's scope, then the issues it mentions, then its repo.
+Any open issue with three or more sub-issues becomes a plan. No pull request here is needed for that. What a plan holds and in which order is read from GitHub's sub-issues and "blocked by" links, and lives nowhere else.
+
+**How it looks** is up to the agents. `lines_plan` sets a name, two letters, a colour, the words that put work in it, and other roadmap issues that belong to it, and the page shows that at once. It also reads the plan from GitHub again and lists what its text says but no link does, with the commands that add the links. Whoever plans work for you should call it at the end, and for somebody else's plan it's enough to ask any agent. What it saves wins over `config/plans.ts`, which has the first plans and the repos' streams.
+
+**What belongs to it**, in this order: the issue a pull request closes, the plan's own repo, the scope in a title (`feat(switches): …`, or `[Switches] …` for an issue by the team), a line such as "Part of backend#306" or "Follow-up to backend#307", the issues a pull request mentions, its repo. A mention alone doesn't count for work newer than the plan's last issue.
+
+**When it's finished** it moves to "finished plans", below the others, by itself, and leaves the map and the widgets. Finished means that no issue, pull request or to-do of it is open. The roadmap issue itself may still be, and the plan then says so. Nothing is stored about this: when the team opens something that belongs to the plan, it's back, and once that is closed it's away again. Pull requests from outside the team don't bring it back.
+
+GitHub doesn't count a new link as a change to an issue, so each minute Lines also compares the links of the ten issues last touched in each repo. A link on an older one shows up with the daily full read, or at once when an agent calls `lines_plan`.
 
 ## How an open page keeps up
 

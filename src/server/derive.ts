@@ -1,6 +1,6 @@
 /** Turns GitHub's data into items with a plan, a CodeRabbit state and a short text. Pure functions. */
 import { MIN_SUB_ISSUES, type PlanConfig, ROADS, SPARE_COLORS, STREAMS } from "../../config/plans";
-import type { Finding, Item, OpenRoadmapRoot, Plan, Pull, Rabbit, RabbitState, Review, Talk } from "../shared/types";
+import type { Finding, Item, Key, OpenRoadmapRoot, Plan, PlanSetup, Pull, Rabbit, RabbitState, Review, Talk } from "../shared/types";
 import { LATEST, type Raw, type RawIssue, type RawPull, type RawThread, rawKey } from "./raw";
 
 const RABBIT = "coderabbitai";
@@ -16,6 +16,25 @@ export function shortTitle(t: string): string {
     .trim();
   return s ? s[0]?.toUpperCase() + s.slice(1) : t;
 }
+
+/** Tags that say what an issue is, not what it's about. */
+const KINDS = /^(epic|roadmap|plan|tracking|umbrella|meta|wip|bug|feature|feature request|chore|design)$/i;
+/** "[Switches] Roadmap: turn features on" has its plan's name in front. Nothing else about the title is as short. */
+const tagged = (t: string) => {
+  const tag = /^\[([^\]]+)\]\s*roadmap\b/i.exec(t.trim())?.[1]?.trim();
+  return tag && !KINDS.test(tag) ? tag : null;
+};
+export function planName(t: string): string {
+  const s = tagged(t) ?? shortTitle(shortTitle(t).replace(/^(roadmap|epic|plan):\s*/i, ""));
+  return (s[0]?.toUpperCase() ?? "") + s.slice(1);
+}
+export function planCode(name: string): string {
+  const words = name.split(/[^\p{L}\d]+/u).filter(Boolean);
+  return ((words[0]?.[0] ?? "?") + (words[1]?.[0] ?? words[0]?.[1] ?? "")).toUpperCase();
+}
+export const planId = (root: Key) => root.replace("#", "-").toLowerCase();
+/** The word in a title that says where work belongs: feat(groups): …, [Groups] …, [Groups · Search] … */
+const scopeOf = (title: string) => (/^\w+\(([^)]+)\)/.exec(title)?.[1] ?? /^\[([^\]·|:/]+)/.exec(title)?.[1])?.trim().toLowerCase();
 
 /** The first real sentence of a description. */
 export function excerpt(body: string | null): string {
@@ -191,26 +210,49 @@ export function reviewers(raws: Raw[], team: string[]): { team: string[]; review
 }
 
 const MENTION = /(?:github\.com\/PoliNetworkOrg\/([\w.-]+)\/(?:issues|pull)\/(\d+))|(?:(?:PoliNetworkOrg\/)?([A-Za-z][\w.-]*))?#(\d+)/g;
-function mentions(p: RawPull, known: Map<string, Raw>): string[] {
-  const self = rawKey(p);
+/** Every PR and issue that a text of `of` names, in order. */
+export function mentions(of: Raw, known: { has(k: Key): boolean }, text = of.body): Key[] {
+  const self = rawKey(of);
   const out = new Set<string>();
-  for (const [, a, b, c, d] of (p.body ?? "").matchAll(MENTION)) {
-    const k = `${a ?? c ?? p.repository.name}#${b ?? d}`;
+  for (const [, a, b, c, d] of (text ?? "").matchAll(MENTION)) {
+    const k = `${a ?? c ?? of.repository.name}#${b ?? d}`;
     if (k !== self && known.has(k)) out.add(k);
   }
   return [...out];
 }
+/** Lines like "Part of backend#306" and "Follow-up to admin#80" say it outright. */
+const PART_OF = /^\W*(?:part of|follow[- ]?up (?:to|of|for)|continues)\b[^\n]*/gim;
+const partOf = (r: Raw, known: { has(k: Key): boolean }) => mentions(r, known, (r.body?.match(PART_OF) ?? []).join("\n"));
 
-export function derive(raws: Raw[], team: string[] = [], now = Date.now()): { plans: Plan[]; items: Item[]; openRoots: OpenRoadmapRoot[] } {
+export function derive(
+  raws: Raw[],
+  team: string[] = [],
+  now = Date.now(),
+  saved: PlanSetup[] = [],
+): { plans: Plan[]; items: Item[]; openRoots: OpenRoadmapRoot[] } {
   const known = new Set(team);
   const all = new Map(raws.map((r) => [rawKey(r), r]));
-  const roads: (PlanConfig & { auto?: boolean })[] = [...ROADS];
+  const setup = new Map(saved.map((s) => [s.id, s]));
+  const roads: PlanConfig[] = [];
   const rootPlan = new Map<string, string>();
-  for (const p of ROADS) for (const r of p.roots ?? []) rootPlan.set(r, p.id);
   const byRepo = new Map<string, string>();
   for (const p of STREAMS) for (const r of p.repos ?? []) byRepo.set(r, p.id);
   const wholeRepo = new Map(ROADS.flatMap((p) => (p.repos ?? []).map((r) => [r, p.id] as const)));
-  const scopes = new Map([...ROADS, ...STREAMS].flatMap((p) => (p.scopes ?? []).map((s) => [s, p.id] as const)));
+  /** Adds a plan the way an agent has set it up. An issue that is in one already stays there. */
+  const add = (p: PlanConfig) => {
+    const s = setup.get(p.id);
+    const roots = [...new Set([...(p.roots ?? []), ...(s?.also ?? [])])].filter((k) => !rootPlan.has(k));
+    for (const k of roots) rootPlan.set(k, p.id);
+    roads.push({
+      ...p,
+      roots,
+      name: s?.name ?? p.name,
+      code: s?.code ?? (s?.name ? planCode(s.name) : p.code),
+      color: s?.color ?? p.color,
+      scopes: s?.scopes ?? p.scopes,
+    });
+  };
+  ROADS.forEach(add);
 
   /** Top of an issue's tree, or a known root on the way up. */
   const rootOf = (k: string): string => {
@@ -227,24 +269,29 @@ export function derive(raws: Raw[], team: string[] = [], now = Date.now()): { pl
   };
 
   const issues = raws.filter((r): r is RawIssue => r.__typename === "Issue");
+  const configured = new Set(ROADS.map((p) => p.id));
+  const below = (k: Key | null) => {
+    const r = k && all.get(k);
+    return r && r.__typename === "Issue" ? r.subIssues.totalCount : 0;
+  };
+  // Only a plan that exists can take others in.
+  const joined = new Set(saved.filter((s) => configured.has(s.id) || below(s.root)).flatMap((s) => s.also ?? []));
   let spare = 0;
-  for (const i of issues) {
+  // Oldest first, and closed ones too: a plan keeps its colour whatever happens to the others.
+  for (const i of [...issues].sort((a, b) => (a.createdAt < b.createdAt ? -1 : 1))) {
     const k = rawKey(i);
-    if (i.parent || i.state !== "OPEN" || i.subIssues.totalCount < MIN_SUB_ISSUES || rootPlan.has(k) || wholeRepo.has(i.repository.name))
-      continue;
-    const name = shortTitle(i.title);
-    const words = name.split(/[^\p{L}\d]+/u).filter(Boolean);
-    const code = ((words[0]?.[0] ?? "?") + (words[1]?.[0] ?? words[0]?.[1] ?? "")).toUpperCase();
-    roads.push({
-      id: k.replace("#", "-").toLowerCase(),
-      name,
-      code,
-      color: SPARE_COLORS[spare++ % SPARE_COLORS.length],
-      roots: [k],
-      auto: true,
-    });
-    rootPlan.set(k, k.replace("#", "-").toLowerCase());
+    const enough = setup.has(planId(k)) ? 1 : MIN_SUB_ISSUES;
+    if (i.parent || i.subIssues.totalCount < enough || wholeRepo.has(i.repository.name) || rootPlan.has(k)) continue;
+    const color = SPARE_COLORS[spare++ % SPARE_COLORS.length];
+    if (joined.has(k)) continue;
+    const name = planName(i.title);
+    const tag = tagged(i.title)?.toLowerCase();
+    add({ id: planId(k), name, code: planCode(name), color, roots: [k], scopes: tag ? [tag] : [] });
   }
+  const scopes = new Map<string, string>();
+  // What an agent chose comes first, then the config. A tag in a title only counts where nobody else wants the word.
+  for (const l of [roads.filter((p) => setup.get(p.id)?.scopes), roads.filter((p) => configured.has(p.id)), STREAMS, roads])
+    for (const p of l) for (const s of p.scopes ?? []) if (!scopes.has(s)) scopes.set(s, p.id);
 
   const tree = new Map<string, string>();
   for (const i of issues) {
@@ -252,22 +299,43 @@ export function derive(raws: Raw[], team: string[] = [], now = Date.now()): { pl
     if (plan) tree.set(rawKey(i), plan);
   }
   const fallback = (repo: string) => byRepo.get(repo) ?? "other";
+  /** When the last issue of a plan's tree was closed. Nothing while one is open. */
+  const treeEnded = new Map<string, string>();
+  for (const i of issues) {
+    const plan = tree.get(rawKey(i));
+    if (!plan || rootPlan.has(rawKey(i))) continue;
+    const end = i.state === "OPEN" ? "9" : (i.closedAt ?? "");
+    if (end > (treeEnded.get(plan) ?? "")) treeEnded.set(plan, end);
+  }
+
+  /** Issues that belong to a plan without being in its tree. Only the team's: anybody can open an issue with a tag. */
+  const loose = new Map<string, string>();
+  for (const i of issues) {
+    const k = rawKey(i);
+    if (tree.has(k) || (known.size && !known.has(login(i)))) continue;
+    const s = scopes.get(scopeOf(i.title) ?? "") ?? partOf(i, all).flatMap((r) => tree.get(r) ?? [])[0];
+    if (s) loose.set(k, s);
+  }
 
   const place = (p: RawPull, refs: string[], closes: string[]): [string, Pull["via"]] => {
     if (login(p) === "dependabot" || /^\w+\(deps/.test(p.title)) return ["deps", "deps"];
     for (const c of closes) {
-      const t = tree.get(c);
+      const t = tree.get(c) ?? loose.get(c);
       if (t) return [t, "closes"];
     }
     const whole = wholeRepo.get(p.repository.name);
     if (whole) return [whole, "repo"];
-    const scope = /^\w+\(([^)]+)\)/.exec(p.title)?.[1]?.toLowerCase();
-    const s = scope && scopes.get(scope);
+    const s = scopes.get(scopeOf(p.title) ?? "");
     if (s) return [s, "scope"];
+    const said = partOf(p, all).flatMap((r) => tree.get(r) ?? [])[0];
+    if (said) return [said, "says"];
+    // A mention is only a guess. It counts for work from the plan's own time, or one that names an old issue in passing
+    // would bring a finished plan back.
+    const at = p.mergedAt ?? p.closedAt ?? "8";
     const votes = new Map<string, number>();
     for (const r of refs) {
       const t = tree.get(r);
-      if (t) votes.set(t, (votes.get(t) ?? 0) + 1);
+      if (t && at <= (treeEnded.get(t) ?? "9")) votes.set(t, (votes.get(t) ?? 0) + 1);
     }
     const top = [...votes].sort((a, b) => b[1] - a[1])[0];
     return top ? [top[0], "mentions"] : [fallback(p.repository.name), "repo"];
@@ -297,7 +365,7 @@ export function derive(raws: Raw[], team: string[] = [], now = Date.now()): { pl
         ...base(r),
         type: "issue",
         open: r.state === "OPEN",
-        plan: plan ?? fallback(r.repository.name),
+        plan: plan ?? loose.get(k) ?? fallback(r.repository.name),
         tree: !!plan,
         assignees: some(r.assignees).map((a) => a.login),
         blockedBy: some(r.blockedBy)
@@ -357,7 +425,19 @@ export function derive(raws: Raw[], team: string[] = [], now = Date.now()): { pl
   }
   const used = new Set(items.map((i) => i.plan));
   const plans: Plan[] = [
-    ...roads.map((p): Plan => ({ id: p.id, name: p.name, code: p.code, road: true, color: p.color, root: p.roots?.[0] })),
+    ...roads.map(
+      (p): Plan => ({
+        id: p.id,
+        name: p.name,
+        code: p.code,
+        road: true,
+        color: p.color,
+        root: p.roots?.[0],
+        roots: p.roots,
+        rootOpen: p.roots?.some((k) => all.get(k)?.state === "OPEN"),
+        scopes: p.scopes,
+      }),
+    ),
     ...STREAMS.map((p): Plan => ({ id: p.id, name: p.name, code: p.code, road: false })),
   ].filter((p) => used.has(p.id));
   return { plans, items, openRoots: [...openRoots.values()] };

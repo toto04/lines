@@ -80,6 +80,7 @@ class Sim {
       store: this.s,
       auth: async (r) => (/dispatch|mcp/.test(r.url) ? "agent" : "user"),
       poke: () => {},
+      look: async () => {},
       dist: "/no",
       webhookSecret: "",
       pollMs: 0,
@@ -277,6 +278,49 @@ class Sim {
   why = (k: string) => [...Object.values(this.board())].flat().find((d) => d.key === k) as { why: string; on?: string; verb: string };
 }
 afterEach(() => void setSystemTime());
+
+test("a plan is put away when its last work is done, and comes and goes with whatever is opened for it later", async () => {
+  const x = new Sim();
+  const over = () => !!x.s.model().finished("people");
+  const shown = () =>
+    x.s
+      .model()
+      .widget()
+      .plans.map((p) => p.id);
+  x.addIssue("web#1");
+  x.addIssue("web#2", { open: false });
+  await x.tick();
+  expect(over()).toBe(false);
+  const k = x.addPull({ author: "anna", closes: ["web#1"] });
+  await x.tick();
+  x.end(k, "MERGED");
+  await x.tick();
+  expect([over(), shown()]).toEqual([true, []]);
+  // A pull request with the plan's scope, by somebody who never heard of Lines.
+  const fix = x.addPull({ author: "bruno", title: "fix(people): keep the filter" });
+  await x.tick();
+  expect([over(), shown()]).toEqual([false, ["people"]]);
+  x.end(fix, "CLOSED");
+  await x.tick();
+  expect(over()).toBe(true);
+  // An issue that nobody linked, and then one that is.
+  x.issues.set("web#3", { title: "[People · Census] Export it", author: "anna" });
+  await x.tick();
+  expect(over()).toBe(false);
+  x.issues.set("web#3", { title: "[People · Census] Export it", author: "anna", open: false });
+  x.addIssue("web#4");
+  await x.tick();
+  expect(over()).toBe(false);
+  x.addIssue("web#4", { open: false });
+  await x.tick();
+  expect(over()).toBe(true);
+  const { id } = (await x.press("tasks", { title: "Tell the Direttivo", who: "You", why: "They asked", detail: "", from: "web#4" })) as {
+    id: string;
+  };
+  expect(over()).toBe(false);
+  await x.press(`tasks/${id}`, { state: "done" });
+  expect(over()).toBe(true);
+});
 
 describe("handing over an issue", () => {
   async function handed(o: I = {}) {

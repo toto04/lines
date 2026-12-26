@@ -254,11 +254,15 @@ function PlanBody({ id }: { id: string }) {
   const open = m.pulls.filter((x) => x.plan === id && x.state === "open");
   const tasks = m.w.tasks.filter((t) => t.plan === id && t.state !== "done");
   const now = m.line(id).filter((s) => s.state === "ready" || s.state === "pr");
+  const over = m.finished(id);
   return (
     <>
       <div className="crest" style={planStyle(p)}>
         <Ring id={id} size="l" />
-        <h2>{p?.name}</h2>
+        <div>
+          <h2>{p?.name}</h2>
+          {over && <p className="soft">Finished {age(over, m.now)}</p>}
+        </div>
       </div>
       {p?.road && <Strip id={id} max={14} />}
       <div className="btns">
@@ -444,7 +448,7 @@ function PullBody({ p }: { p: Pull }) {
     { k: p.key, rel: `this pull request, ${refText(p.key)}`, me: true },
     ...p.closes.map((c) => ({ k: c, rel: "closes" })),
     ...opens.slice(0, 6).map((d) => ({ k: d, rel: "then opens the way to", dash: true })),
-    { k: `plan:${p.plan}`, rel: road && p.via !== "closes" ? "probably part of" : "part of" },
+    { k: `plan:${p.plan}`, rel: road && p.via !== "closes" && p.via !== "says" ? "probably part of" : "part of" },
   ];
   const reviewers = uniq([...p.requested, ...p.reviews.map((r) => r.by)]);
   return (

@@ -87,6 +87,7 @@ const app = (s: Store) => {
     store: s,
     auth: async (r) => (/dispatch|mcp/.test(r.url) ? "agent" : "user"),
     poke: () => {},
+    look: async () => {},
     dist: "/no",
     webhookSecret: "",
     pollMs: 0,

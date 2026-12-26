@@ -28,6 +28,7 @@ function start(...raw: (RawIssue | RawPull)[]) {
     store: s,
     auth: async (r) => (r.url.includes("dispatch") ? "agent" : "user"),
     poke: () => {},
+    look: async () => {},
     dist: "/no",
     webhookSecret: "",
     pollMs: 5,

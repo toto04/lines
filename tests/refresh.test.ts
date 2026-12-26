@@ -22,6 +22,7 @@ const serve = (s: Store, o: { pollMs?: number; beatMs?: number } = {}) =>
     store: s,
     auth: async (r) => (r.url.includes("/dispatch/") ? "agent" : "user"),
     poke: () => {},
+    look: async () => {},
     dist: "/nonexistent",
     webhookSecret: "",
     pollMs: 1,

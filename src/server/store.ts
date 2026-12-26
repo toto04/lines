@@ -1,11 +1,11 @@
-/** Everything Lines remembers: a copy of GitHub, plus what only lives here (to-dos, runs, questions, notes). */
+/** Everything Lines remembers: a copy of GitHub, plus what only lives here (to-dos, runs, questions, notes, how plans look). */
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { ACTIVE, connected, isActive, Model, pushedBy } from "../shared/logic";
-import type { Follow, Key, Note, Question, Run, RunKind, Task, World } from "../shared/types";
+import type { Follow, Key, Note, PlanSetup, Question, Run, RunKind, Task, World } from "../shared/types";
 import { derive, reviewers } from "./derive";
-import { type Raw, rawKey, tidy } from "./raw";
+import { links, type Raw, rawKey, tidy } from "./raw";
 
 /** The first dispatcher that can wake agents and ask for reviews says 2. */
 export const DISPATCHER = 2;
@@ -100,6 +100,7 @@ export class Store {
   readonly db: Database;
   private raws = new Map<Key, Raw>();
   private stamps = new Map<string, string>();
+  private linked = new Map<string, string>();
   private people: string[] = [];
   private derived: (ReturnType<typeof derive> & ReturnType<typeof reviewers>) | null = null;
   private listeners = new Set<() => void>();
@@ -118,7 +119,7 @@ export class Store {
     this.db.run("PRAGMA journal_mode=WAL");
     this.db.run("CREATE TABLE IF NOT EXISTS gh(key TEXT PRIMARY KEY, json TEXT NOT NULL)");
     // Small documents that always load together: one table each, stored as JSON.
-    for (const t of ["tasks", "runs", "questions", "notes", "outbox"])
+    for (const t of ["tasks", "runs", "questions", "notes", "outbox", "plans"])
       this.db.run(`CREATE TABLE IF NOT EXISTS ${t}(id TEXT PRIMARY KEY, created TEXT NOT NULL, json TEXT NOT NULL)`);
     for (const [name, on] of Object.entries(INDEXES)) this.db.run(`CREATE INDEX IF NOT EXISTS ${name} ON ${on}`);
     this.db.run("CREATE TABLE IF NOT EXISTS mine(key TEXT PRIMARY KEY, text TEXT NOT NULL)");
@@ -137,7 +138,7 @@ export class Store {
   set(k: string, v: string) {
     this.db.query("INSERT INTO kv VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(k, v);
   }
-  private put(table: "tasks" | "runs" | "questions" | "notes" | "outbox", o: { id: string; created?: string }) {
+  private put(table: "tasks" | "runs" | "questions" | "notes" | "outbox" | "plans", o: { id: string; created?: string }) {
     this.db
       .query(`INSERT INTO ${table} VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET json=excluded.json`)
       .run(o.id, o.created ?? now(), JSON.stringify(o));
@@ -198,6 +199,7 @@ export class Store {
   }
   private indexRaw(r: Raw) {
     this.stamps.set(r.id, r.updatedAt);
+    if (r.__typename === "Issue") this.linked.set(r.id, links(r.parent, r.subIssues.totalCount, r.blockedBy.nodes.length));
   }
   /** Saves what changed, and forgets the records in `gone` that aren't in the list. Returns the keys that are different from before. */
   saveRaw(list: Raw[], gone: Key[] = [], sync?: SyncWrite): Key[] {
@@ -250,6 +252,7 @@ export class Store {
     for (const k of drop) this.raws.delete(k);
     if (drop.size || replaced) {
       this.stamps.clear();
+      this.linked.clear();
       for (const r of this.raws.values()) this.indexRaw(r);
     }
     const diff = [...fresh.keys(), ...drop];
@@ -264,6 +267,11 @@ export class Store {
   }
   /** When the stored copy of an issue or PR was last updated on GitHub. */
   stamp = (id: string) => this.stamps.get(id);
+  raw = (k: Key) => this.raws.get(k);
+  links = (id: string) => this.linked.get(id);
+  /** The ids of an issue's direct sub-issues. */
+  below = (k: Key) =>
+    [...this.raws.values()].filter((r) => r.__typename === "Issue" && r.parent && rawKey(r.parent) === k).map((r) => r.id);
   setTeam(team: string[]) {
     const people = [...new Set([...team, this.me])];
     this.set("team", JSON.stringify(people));
@@ -282,10 +290,12 @@ export class Store {
   world(): World {
     if (!this.derived) {
       const raws = [...this.raws.values()];
-      this.derived = { ...derive(raws, this.people), ...reviewers(raws, this.people) };
+      this.derived = { ...derive(raws, this.people, Date.now(), this.setups()), ...reviewers(raws, this.people) };
     }
     const { plans, items, team, reviewers: usual } = this.derived;
-    const tasks = this.all<Task>("tasks");
+    const planOf = new Map(items.map((i) => [i.key, i.plan]));
+    // A to-do moves along when the issue it comes from gets a plan.
+    const tasks = this.all<Task>("tasks").map((t) => ({ ...t, plan: planOf.get(t.from ?? "") ?? t.plan }));
     const questions = this.all<Question>("questions", 200);
     const open = new Set(items.filter((i) => (i.type === "issue" ? i.open : i.state === "open")).map((i) => i.key));
     for (const t of tasks) if (t.state !== "done") open.add(`task:${t.id}`);
@@ -363,6 +373,21 @@ export class Store {
   note(key: Key, text: string) {
     if (text.trim()) this.db.query("INSERT INTO mine VALUES(?,?) ON CONFLICT(key) DO UPDATE SET text=excluded.text").run(key, text);
     else this.db.query("DELETE FROM mine WHERE key=?").run(key);
+    this.changed();
+  }
+
+  /* How plans look */
+  setups = () => this.all<PlanSetup>("plans").reverse();
+  setPlan(i: string, root: Key | null, p: Partial<Pick<PlanSetup, "name" | "code" | "color" | "scopes" | "also">>) {
+    const old = this.setups().find((s) => s.id === i);
+    this.put("plans", { created: now(), ...old, ...p, id: i, root, updated: now() } as PlanSetup);
+    this.derived = null;
+    this.changed();
+  }
+  /** Back to what GitHub and the config say. */
+  resetPlan(i: string) {
+    this.db.query("DELETE FROM plans WHERE id=?").run(i);
+    this.derived = null;
     this.changed();
   }
 

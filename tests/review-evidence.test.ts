@@ -80,6 +80,7 @@ describe("the commit that an agent reports", () => {
       store: s,
       auth: async (r) => (/mcp|dispatch/.test(r.url) ? "agent" : "user"),
       poke: () => {},
+      look: async () => {},
       dist: "/no",
       webhookSecret: "",
     });

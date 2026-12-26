@@ -48,6 +48,11 @@ export function Now() {
           <p>
             Since you left {age(m.w.awaySince, m.now)}: <b>{human.length} merged</b>, {away.opened.length} opened,{" "}
             {plural(away.closed.length, "issue")} closed
+            {away.finished.length > 0 && (
+              <>
+                . Finished: <b>{away.finished.map((x) => x.plan.name).join(", ")}</b>
+              </>
+            )}
           </p>
         </div>
       </header>
@@ -166,6 +171,7 @@ export function Now() {
                         <Ring id={p.id} size="m" />
                         <button type="button" onClick={() => toPlan(p.id)}>
                           {p.name}
+                          {m.finished(p.id) && <small>Finished</small>}
                         </button>
                         <b>{l.length}</b>
                       </header>

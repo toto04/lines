@@ -34,6 +34,7 @@ class Rig {
     store: this.s,
     auth: async (r) => (r.url.includes("dispatch") ? "agent" : "user"),
     poke: () => {},
+    look: async () => {},
     dist: "/no",
     webhookSecret: "",
     pollMs: 0,

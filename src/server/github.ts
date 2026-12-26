@@ -1,6 +1,8 @@
 /** Reads the organization from GitHub. Nothing here writes to GitHub. */
+
+import type { Key } from "../shared/types";
 import { env } from "./env";
-import { LATEST, type Raw, tidy } from "./raw";
+import { LATEST, links, type Raw, type RawIssue, type Ref, tidy } from "./raw";
 
 const BASE = "id number title createdAt updatedAt closedAt body author{login} repository{name isPrivate}";
 const ISSUE = `fragment I on Issue{__typename ${BASE} state assignees(first:6){nodes{login}} parent{number repository{name}} subIssues{totalCount} blockedBy(first:30){nodes{number repository{name}}}}`;
@@ -254,30 +256,52 @@ interface Stamp {
   id: string;
   updatedAt: string;
 }
+/** These objects are free. The lists they count would cost 10 points each time. */
+const LINKS = "parent{number repository{name}} subIssuesSummary{total} issueDependenciesSummary{totalBlockedBy}";
+interface IssueStamp extends Stamp {
+  parent: Ref | null;
+  subIssuesSummary: { total: number };
+  issueDependenciesSummary: { totalBlockedBy: number };
+}
 const LOOK = 10;
 /**
  * Which issues and PRs changed, from each repo's latest ones. GitHub's search would be the obvious way, but it answers
  * with an empty list instead of an error when it doesn't like the query or the token.
+ *
+ * Linking a sub-issue or a blocker isn't an update for GitHub, so those are compared by themselves. `links` is what the
+ * issues say about it now.
  */
-export async function changedIds(known: (id: string) => string | undefined, since: string): Promise<{ ids: string[]; raws: Raw[] }> {
+export async function changedIds(
+  known: (id: string) => string | undefined,
+  linked: (id: string) => string | undefined,
+  since: string,
+): Promise<{ ids: string[]; raws: Raw[]; links: Map<string, string> }> {
   const ids: string[] = [];
   const raws: Raw[] = [];
+  const now = new Map<string, string>();
   let c: string | null = null;
   do {
     const d: {
-      organization: { repositories: Page<{ name: string; isPrivate: boolean; issues: Page<Stamp>; pullRequests: Page<Stamp> }> };
+      organization: { repositories: Page<{ name: string; isPrivate: boolean; issues: Page<IssueStamp>; pullRequests: Page<Stamp> }> };
     } = await gql(
-      `query($o:String!,$c:String){rateLimit{remaining resetAt} organization(login:$o){repositories(first:100,after:$c){nodes{name isPrivate issues(first:${LOOK},${recent}){nodes{id updatedAt}} pullRequests(first:${LOOK},${recent}){nodes{id updatedAt}}} pageInfo{hasNextPage endCursor}}}}`,
+      `query($o:String!,$c:String){rateLimit{remaining resetAt} organization(login:$o){repositories(first:100,after:$c){nodes{name isPrivate issues(first:${LOOK},${recent}){nodes{id updatedAt ${LINKS}}} pullRequests(first:${LOOK},${recent}){nodes{id updatedAt}}} pageInfo{hasNextPage endCursor}}}}`,
       { o: env.org, c },
     );
     const p = d.organization.repositories;
     for (const r of p.nodes) {
       if (!r || !wanted(r)) continue;
+      for (const n of r.issues.nodes) {
+        if (!n) continue;
+        const l = links(n.parent, n.subIssuesSummary.total, n.issueDependenciesSummary.totalBlockedBy);
+        now.set(n.id, l);
+        const was = linked(n.id);
+        if (was !== undefined && was !== l) ids.push(n.id);
+      }
       for (const [field, frag, name] of [
         ["issues", ISSUE, "I"],
         ["pullRequests", PULL, "P"],
       ] as const) {
-        const all = r[field].nodes.filter((n) => n !== null);
+        const all = (r[field].nodes as (Stamp | null)[]).filter((n) => n !== null);
         const fresh = all.filter((n) => known(n.id) !== n.updatedAt && n.updatedAt > since);
         // More changed than this look can show.
         if (fresh.length === LOOK) raws.push(...(await pages(r.name, field, frag, name, 20, recent, since)));
@@ -286,7 +310,29 @@ export async function changedIds(known: (id: string) => string | undefined, sinc
     }
     c = p.pageInfo.hasNextPage ? p.pageInfo.endCursor : null;
   } while (c);
-  return { ids, raws };
+  return { ids: [...new Set(ids)], raws, links: now };
+}
+
+/** An issue with everything below it, as it is on GitHub now. */
+export async function fetchTree(root: Key): Promise<Raw[]> {
+  const out = new Map<string, Raw>();
+  const todo = [root];
+  for (let k = todo.pop(); k && out.size < 300; k = todo.pop()) {
+    const [r, n] = k.split("#");
+    const d: { repository: { issue: (RawIssue & { below?: { nodes: (RawIssue | null)[] } }) | null } | null } = await gql(
+      `query($o:String!,$r:String!,$n:Int!){rateLimit{remaining resetAt} repository(owner:$o,name:$r){issue(number:$n){...I below:subIssues(first:100){nodes{...I}}}}} ${ISSUE}`,
+      { o: env.org, r, n: Number(n) },
+    );
+    const i = d.repository?.issue;
+    if (!i) continue;
+    const { below, ...self } = i;
+    for (const x of [self, ...(below?.nodes ?? [])]) {
+      if (!x || !keep(x) || out.has(x.id)) continue;
+      out.set(x.id, x);
+      if (x.id !== self.id && x.subIssues.totalCount) todo.push(`${x.repository.name}#${x.number}`);
+    }
+  }
+  return [...out.values()];
 }
 
 /** A short text per open PR. When it differs from the last one, the PR is worth reading in full. */

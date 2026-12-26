@@ -214,6 +214,7 @@ describe("what has left the scope goes", () => {
       expect(x.keys()).toEqual(WEB);
       expect(x.shown()).toEqual(WEB);
       expect(x.s.stamp("api#1")).toBeUndefined();
+      expect(x.s.links("api#1")).toBeUndefined();
       expect(x.s.openPullIds()).toEqual(["web#3"]);
       await x.after(MIN);
       expect(x.keys()).toEqual(WEB);
@@ -471,11 +472,13 @@ describe("a full read that isn't complete changes nothing", () => {
       expect(x.s.sync.error).toBe("refused");
       expect(snapshot()).toEqual(was);
       expect(x.s.stamp("api#1")).toBe(stamp);
+      expect(x.s.links("api#1")).toBeDefined();
       x.s.db.run("DROP TRIGGER no");
       await x.after(2 * MIN);
       expect(x.s.sync.error).toBeNull();
       expect(x.keys()).toEqual(WEB);
       expect(x.s.stamp("api#1")).toBeUndefined();
+      expect(x.s.links("api#1")).toBeUndefined();
       expect(x.s.team).toContain("bruno");
     });
 
@@ -648,4 +651,34 @@ test("what Lines keeps for itself outlives its issue", async () => {
   expect(x.keys()).toEqual(WEB);
   expect(own()).toEqual(was);
   expect(s.world().mine).toEqual({ "api#1": "My own words" });
+});
+
+test("a plan refresh waits for a full read of the same cache", async () => {
+  const s = new Store(":memory:", "me");
+  const sync = new Syncer(s);
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const order: string[] = [];
+  const fetch = async (_: unknown, init?: RequestInit) => {
+    const { query } = JSON.parse(String(init?.body));
+    if (query.includes("organization(login:")) {
+      order.push("full");
+      started.resolve();
+      await finish.promise;
+      return Response.json({ data: { organization: { repositories: { nodes: [], pageInfo: { hasNextPage: false } } } } });
+    }
+    order.push("plan");
+    return Response.json({ data: { repository: { issue: issue("web#1") } } });
+  };
+  spyOn(globalThis, "fetch").mockImplementation(fetch as never);
+  const full = sync.now();
+  await started.promise;
+  const plan = sync.look("web#1");
+  await Promise.resolve();
+  expect(order).toEqual(["full"]);
+  finish.resolve();
+  await Promise.all([full, plan]);
+  expect(order).toEqual(["full", "plan"]);
+  expect(s.stamp("web#1")).toBeDefined();
+  s.db.close();
 });

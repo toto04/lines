@@ -3,7 +3,7 @@ import { rabbitCommand } from "../shared/logic";
 import type { Key, Run } from "../shared/types";
 import { env } from "./env";
 import { followTick } from "./follow";
-import { changedIds, fetchAll, fetchByIds, fetchTeam, lookUp, pulses, quota } from "./github";
+import { changedIds, fetchAll, fetchByIds, fetchTeam, fetchTree, lookUp, pulses, quota } from "./github";
 import { type Raw, rawKey } from "./raw";
 import type { Store } from "./store";
 
@@ -48,9 +48,12 @@ async function reconcile(raws: Raw[], missing: Raw[]) {
 export class Syncer {
   private running: Promise<void> | null = null;
   private again = false;
+  private queued = Promise.resolve();
   private pulse = new Map<string, string>();
   /** The last full read, if it failed. */
   private failed: { delay: number; until: number; error: string } | null = null;
+  /** What GitHub last said about an issue's links. It can count blockers that this token doesn't see, so our copy may differ for good. */
+  private links = new Map<string, string>();
   constructor(private store: Store) {}
 
   start() {
@@ -71,7 +74,7 @@ export class Syncer {
       this.again = true;
       return this.running;
     }
-    this.running = this.read().finally(() => {
+    this.running = this.serial(() => this.read()).finally(() => {
       this.running = null;
       if (this.again) {
         this.again = false;
@@ -79,6 +82,24 @@ export class Syncer {
       }
     });
     return this.running;
+  }
+
+  /** A plan refresh and a sync can touch the same records. Finish each read and write before the next one starts. */
+  private serial(work: () => Promise<void>): Promise<void> {
+    const next = this.queued.then(work);
+    this.queued = next.catch(() => {});
+    return next;
+  }
+
+  /** Reads one issue and everything below it now. Linking issues isn't an update for GitHub, so an old one could wait a day. */
+  look(root: Key): Promise<void> {
+    return this.serial(async () => {
+      const found = await fetchTree(root);
+      const ids = new Set(found.map((r) => r.id));
+      // What was taken out of it still says otherwise here.
+      const gone = this.store.below(root).filter((id) => !ids.has(id));
+      if (this.store.saveRaw([...found, ...(await fetchByIds(gone))]).length) this.store.changed();
+    });
   }
 
   private async read() {
@@ -119,16 +140,19 @@ export class Syncer {
         diff += store.saveRaw(list, gone, { at, full: { shape: SHAPE, listed, repos: Object.fromEntries(scope), team } }).length;
         const open = new Set(store.openPullIds());
         for (const id of this.pulse.keys()) if (!open.has(id)) this.pulse.delete(id);
+        for (const id of this.links.keys()) if (store.links(id) === undefined) this.links.delete(id);
         this.failed = null;
       } else if (!full) {
         // Nothing to go on from until the first full read works.
         error = this.failed?.error ?? null;
       } else {
-        const [a, now] = await Promise.all([changedIds(store.stamp, full), pulses(store.openPullIds())]);
+        const linked = (id: string) => this.links.get(id) ?? store.links(id);
+        const [a, now] = await Promise.all([changedIds(store.stamp, linked, full), pulses(store.openPullIds())]);
         const ids = new Set(a.ids);
         for (const [id, p] of now) if (this.pulse.get(id) !== p) ids.add(id);
         diff += store.saveRaw([...a.raws, ...(await fetchByIds([...ids]))], [], { at }).length;
         for (const [id, p] of now) this.pulse.set(id, p);
+        for (const [id, l] of a.links) this.links.set(id, l);
       }
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
