@@ -410,6 +410,17 @@ describe("a field that the token may not see", () => {
   test.each([
     ["another kind of error at the same place", (a: Answer) => team(a, "INTERNAL")],
     [
+      "a refusal in a different field of a visible pull request",
+      (a: Answer) => {
+        const { nodes } = (a.data as { repository: { pullRequests: { nodes: { body: string | null }[] } } }).repository.pullRequests;
+        const errors = nodes.map((r, i) => {
+          r.body = null;
+          return { type: "FORBIDDEN", path: ["repository", "pullRequests", "nodes", i, "body"], message: "No" };
+        });
+        return { ...a, errors };
+      },
+    ],
+    [
       "a whole pull request that is refused",
       (a: Answer) => {
         const { nodes } = (a.data as Pages).repository.pullRequests;

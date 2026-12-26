@@ -33,10 +33,14 @@ export interface Job {
   thread?: string;
   /** For `launch` and `find`: the thread can't be older than this. */
   created?: string;
-  /** When Naydra last began it, if it did: it may be done already. How often, and if the thread showed a question then. */
+  /** When Naydra last began it, if it did. How often, and if the thread showed a question then. */
   tried?: string;
   tries?: number;
   asks?: boolean;
+  threadRun?: string | null;
+  /** A command timed out. Look for its outcome without sending it again. */
+  checkOnly?: boolean;
+  priorComments?: string[];
   reviewRound?: boolean;
   reviewRequest?: { head: string; at: string; updated: string };
 }
@@ -92,7 +96,13 @@ const Body = {
       .max(500)
       .optional(),
   }),
-  attempt: z.object({ id: z.string(), asks: z.boolean().optional() }),
+  attempt: z.object({
+    id: z.string(),
+    asks: z.boolean().optional(),
+    previous: z.iso.datetime().optional(),
+    priorComments: z.array(z.string()).optional(),
+    threadRun: z.string().nullable().optional(),
+  }),
   sent: z.object({
     id: z.string(),
     busy: z.boolean().optional(),
@@ -185,7 +195,15 @@ export function createApp(o: AppOptions) {
         const round = x.type === "wake" && reviewEvidence && reviewsChanges(r) ? { ...place(r.pr), reviewRound: true } : {};
         // The dispatcher recognizes the message by its id when it has to look if it arrived.
         // An older dispatcher may have answered a question, which won't be in the history.
-        out.push({ ...job, ...round, text: `${x.text}\n\nMessage id: ${x.id}`, tried: x.tried, tries: x.tries, asks: x.asks ?? !!x.tried });
+        out.push({
+          ...job,
+          ...round,
+          text: `${x.text}\n\nMessage id: ${x.id}`,
+          tried: x.tried,
+          tries: x.tries,
+          asks: x.asks ?? !!x.tried,
+          threadRun: x.threadRun,
+        });
         if (blind && !x.tried) store.attempt(x.id);
       } else if (x.type === "stop") out.push(job);
       else if (behind || (x.notBefore && x.notBefore > now)) continue;
@@ -205,7 +223,14 @@ export function createApp(o: AppOptions) {
     for (const r of store.activeRuns()) {
       const at = place(r.on);
       if (isCommand(r)) {
-        const job: Job = { type: r.kind === "ask-review" ? "ask-review" : "comment", id: r.id, run: r.id, text: r.brief, ...at };
+        const job: Job = {
+          type: r.kind === "ask-review" ? "ask-review" : "comment",
+          id: r.id,
+          run: r.id,
+          text: r.brief,
+          ...at,
+          ...(r.priorComments ? { priorComments: r.priorComments } : {}),
+        };
         if (r.kind === "ask-review") {
           const request = r.reviewRequest;
           const mine = request === "manual";
@@ -214,17 +239,38 @@ export function createApp(o: AppOptions) {
         }
         if (blind) {
           // The first job that fails takes the rest with it there. So one at a time, and before everything else.
-          if (r.state !== "queued" || out.some((x) => x.type === "comment" || x.type === "ask-review")) continue;
+          if (
+            r.state !== "queued" ||
+            (r.notBefore && r.notBefore > now) ||
+            out.some((x) => x.type === "comment" || x.type === "ask-review")
+          )
+            continue;
           if (store.attempt(r.id)) out.unshift(job);
-        } else if (r.state === "queued") out.push(job);
+        } else if (r.state === "queued" && !(r.notBefore && r.notBefore > now)) out.push(job);
         else if (r.state === "working" && !r.posted && !(r.notBefore && r.notBefore > now))
           out.push({ ...job, tried: r.tried ?? r.updated, tries: r.tries });
-      } else if (r.state === "queued") {
+      } else if (r.state === "queued" && !(r.notBefore && r.notBefore > now) && !(blind && r.tried)) {
         out.push({
           type: "launch",
           ...agent(r),
           text: fullBrief(store.model(), r),
+          ...(r.tried ? { tried: r.tried, tries: r.tries } : {}),
           ...(reviewEvidence && reviewsChanges(r) ? { ...place(r.pr), reviewRound: true } : {}),
+        });
+      }
+    }
+    if (!blind) {
+      for (const r of store.uncertainCommands()) {
+        if (!r.tried || (r.notBefore && r.notBefore > now)) continue;
+        out.push({
+          type: r.kind === "ask-review" ? "ask-review" : "comment",
+          id: r.id,
+          run: r.id,
+          ...place(r.on),
+          text: r.brief,
+          tried: r.tried,
+          checkOnly: true,
+          ...(r.priorComments ? { priorComments: r.priorComments } : {}),
         });
       }
     }
@@ -450,14 +496,15 @@ export function createApp(o: AppOptions) {
       only("agent");
       if (at === "GET /api/dispatch/poll") return json(await poll(req.signal, url.searchParams.get("v") ?? "1"));
       if (at === "POST /api/dispatch/attempt") {
-        const { id, asks } = await read(req, Body.attempt);
-        return json({ go: store.attempt(id, asks ?? false) });
+        const { id, asks, previous, priorComments, threadRun } = await read(req, Body.attempt);
+        return json({ go: store.attempt(id, asks ?? false, previous, { priorComments, threadRun }) });
       }
       if (at === "POST /api/dispatch/sent") {
         const s = await read(req, Body.sent);
         if (s.unclear === "later") store.lookLater(s.id);
         else if (s.unclear) store.lost(s.id);
-        else if (s.busy || s.error) store.notNow(s.id, Date.now(), s.error);
+        else if (s.busy) store.notNow(s.id, Date.now(), s.error);
+        else if (s.error) store.refusedMessage(s.id, s.error);
         else {
           const job = store.outbox().find((x) => x.id === s.id);
           if (job?.type === "wake" && s.reviewBase) {
@@ -503,6 +550,7 @@ export function createApp(o: AppOptions) {
           return json(
             store.updateRun(run, {
               ...p,
+              ...(p.state === "failed" && r.state === "queued" && !isCommand(r) ? { tried: null } : {}),
               ...(p.state ? { seen: false, unsure: false } : {}),
               ...(p.thread && !r.thread && p.state === "working" ? { reviewRound: reviewRound(r, reviewBase) } : {}),
             }),

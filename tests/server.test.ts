@@ -301,7 +301,7 @@ describe("dispatcher", () => {
     const job = { type: "say", id: "o1", run: "r", thread: "t", text: "Hi" } as const;
     for (let i = 0; i < 4; i++) expect(d.run(job)).rejects.toThrow("No such thread");
     await d.run(job);
-    expect(log).toMatchObject([{ sent: "o1" }, { run: "r", state: "failed" }]);
+    expect(log).toEqual([{ error: "o1" }]);
   });
   test("tells Lines that a thread waits for the user, once", async () => {
     const { d, log } = make({ status: async () => ({ running: true, waiting: true, link: "https://t3/x", failed: false, last: null }) });

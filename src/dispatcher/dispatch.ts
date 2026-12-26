@@ -6,10 +6,10 @@ import { signature, type Threads } from "./t3.ts";
 export interface Lines {
   poll(): Promise<{ jobs: Job[]; watch: Watched[] }>;
   /**
-   * Puts an attempt on record right before it's made. False: it isn't wanted any more. `asks`: the thread shows a question,
-   * so the message will answer it.
+   * Puts an attempt on record right before it's made. False: it isn't wanted any more. `asks`: the message may answer a
+   * question that T3 Code won't show in history.
    */
-  attempt(id: string, asks?: boolean): Promise<boolean>;
+  attempt(id: string, asks?: boolean, previous?: string, observed?: Observation): Promise<boolean>;
   /** An attempt may have worked. `later`: worth another look. `never`: nobody can tell any more. */
   unclear(id: string, how: "later" | "never"): Promise<void>;
   update(u: {
@@ -22,7 +22,7 @@ export interface Lines {
     link?: string;
     reviewBase?: string;
   }): Promise<void>;
-  /** `busy`: not sent, because the agent is doing something else. Lines tries again later. */
+  /** `busy`: try again later. An error without `busy` is a confirmed refusal. */
   sent(id: string, busy?: boolean, error?: string, reviewBase?: string): Promise<void>;
 }
 /** Lines doesn't answer at all, so there is no use in going on with the next job. */
@@ -39,7 +39,8 @@ export type AssignMe = (repo: string, number: number, me: string) => Promise<voi
 
 /** Finds out if something that may have happened did. */
 export interface Lookup {
-  commented(repo: string, number: number, body: string, since: string): Promise<boolean>;
+  priorComments(repo: string, number: number, body: string, since: string): Promise<string[]>;
+  commented(repo: string, number: number, body: string, since: string, prior?: string[]): Promise<boolean>;
   asked(repo: string, number: number, login: string, since: string): Promise<boolean>;
 }
 /** What the dispatcher remembers about an attempt that Lines has on record. After a restart it's `unknown`. */
@@ -54,6 +55,14 @@ interface Attempt {
   first: boolean;
   /** When it last mattered. An attempt that Lines has dropped isn't offered again, so it gets old. */
   seen: number;
+}
+export interface Observation {
+  priorComments?: string[];
+  threadRun?: string | null;
+}
+interface Ready extends Observation {
+  asks: boolean;
+  base?: string;
 }
 
 /** The only comments the dispatcher posts by itself. Anything else goes through an agent. */
@@ -100,7 +109,7 @@ export class Dispatcher {
     askReview: AskReview = async () => {},
     assignMe: AssignMe = async () => {},
     readReviewPull?: ReadReviewPull,
-    lookup: Lookup = { commented: async () => false, asked: async () => false },
+    lookup: Lookup = { priorComments: async () => [], commented: async () => false, asked: async () => false },
   ) {
     this.lines = lines;
     this.t3 = t3;
@@ -152,13 +161,13 @@ export class Dispatcher {
        * The last check before every attempt, also before a repeat. False: not now, and Lines knows. `asks`: the thread shows
        * a question.
        */
-      ready?(): Promise<false | { asks: boolean; base?: string }>;
+      ready?(): Promise<false | Ready>;
     },
   ): Promise<boolean> {
     // Without an attempt on record at Lines, whatever is remembered here is about an earlier one.
     const known = j.tried ? this.attempts.get(j.id) : undefined;
     if (known?.state === "done") return true;
-    if (j.tried && known?.state !== "none") {
+    if (j.tried && (known?.state !== "none" || j.checkOnly)) {
       const a: Attempt = known ?? { run: j.run, state: "unknown", since: j.tried, asks: !!j.asks, first: false, seen: 0 };
       a.seen = Date.now();
       this.attempts.set(j.id, a);
@@ -173,6 +182,10 @@ export class Dispatcher {
         if (!a.first) a.base = undefined;
         return true;
       }
+      if (j.checkOnly) {
+        await this.lines.unclear(j.id, "later");
+        return false;
+      }
       const age = Date.now() - +new Date(a.since);
       if (seen === "never" || (seen === "later" && age > GIVE_UP)) {
         await this.lines.unclear(j.id, "never");
@@ -186,19 +199,20 @@ export class Dispatcher {
       // It didn't happen, so it can be done again. Not forever, though.
       if ((j.tries ?? 0) >= TRIES) throw new Refused(`It didn't arrive in ${j.tries} attempts.`);
     }
-    const ready: false | { asks: boolean; base?: string } = o.ready ? await o.ready() : { asks: false };
+    const ready = o.ready ? await o.ready() : { asks: false };
     if (!ready) return false;
     const a: Attempt = {
       run: j.run,
       state: "none",
       since: new Date().toISOString(),
-      ...ready,
+      asks: ready.asks,
+      base: ready.base,
       first: !j.tried,
       seen: Date.now(),
     };
     this.attempts.set(j.id, a);
     // If the answer gets lost, Lines has an attempt on record that was never made. `none` remembers that.
-    if (!(await this.lines.attempt(j.id, ready.asks))) {
+    if (!(await this.lines.attempt(j.id, ready.asks, j.tried, { priorComments: ready.priorComments, threadRun: ready.threadRun }))) {
       this.attempts.delete(j.id);
       return false;
     }
@@ -233,6 +247,17 @@ export class Dispatcher {
     this.attempts.delete(j.id);
   }
 
+  private async prepare(j: Job, read: () => Promise<Ready>): Promise<Ready | false> {
+    try {
+      return await read();
+    } catch (e) {
+      if (e instanceof Refused) throw e;
+      console.error("look:", say(e));
+      await this.lines.unclear(j.id, "later");
+      return false;
+    }
+  }
+
   /** Tells Lines which thread the agent has. */
   private async register(run: string) {
     const s = this.started.get(run);
@@ -260,22 +285,31 @@ export class Dispatcher {
       await this.register(j.run);
     } else if (j.type === "launch") {
       if (!this.started.has(j.run)) {
-        let started: { thread: string; reviewBase?: string };
+        let before: string | null;
         try {
           // The dispatcher can have started it and then stopped before it could tell Lines.
-          const before = await this.find(j);
-          if (before) started = { thread: before };
-          else {
-            const base = j.repo && (await this.defaultBranch(j.repo));
-            const reviewBase = await this.readRoundBase(j);
-            const thread = await this.t3.launch({ title: title(j), message: message(j), repo: j.repo, base, run: j.run });
-            started = { thread, reviewBase };
-          }
+          before = await this.find(j);
         } catch (e) {
-          await this.lines.update({ run: j.run, state: "failed", error: `Naydra couldn't start the agent. ${say(e)}` });
-          return;
+          if (e instanceof Refused && !j.tried) return this.launchFailed(j, say(e));
+          console.error("find:", say(e));
+          return this.lines.unclear(j.id, "later");
         }
-        this.started.set(j.run, started);
+        if (before) this.started.set(j.run, { thread: before });
+        else {
+          if (j.tried && Date.now() - Date.parse(j.tried) < SHOWN_AFTER) return this.lines.unclear(j.id, "later");
+          if ((j.tries ?? 0) >= TRIES) return this.launchFailed(j, `No thread appeared after ${j.tries} attempts.`);
+          const base = j.repo ? await this.defaultBranch(j.repo) : undefined;
+          const reviewBase = await this.readRoundBase(j);
+          if (!(await this.lines.attempt(j.id, undefined, j.tried))) return;
+          try {
+            const thread = await this.t3.launch({ title: title(j), message: message(j), repo: j.repo, base, run: j.run });
+            this.started.set(j.run, { thread, reviewBase });
+          } catch (e) {
+            if (e instanceof Refused) return this.launchFailed(j, say(e));
+            console.error("launch:", say(e));
+            return this.lines.unclear(j.id, "later");
+          }
+        }
       }
       await this.register(j.run);
     } else if (j.type === "comment") {
@@ -285,8 +319,13 @@ export class Dispatcher {
         "The comment wasn't posted.",
         RABBIT_COMMANDS.has(text) && !!repo && !!number,
         {
+          ready: () =>
+            this.prepare(j, async () => ({
+              asks: false,
+              priorComments: j.tried ? undefined : await this.lookup.priorComments(repo, number, text, new Date().toISOString()),
+            })),
           send: () => this.comment(repo, number, text),
-          look: async (a) => ((await this.lookup.commented(repo, number, text, a.since)) ? "yes" : "no"),
+          look: async (a) => ((await this.lookup.commented(repo, number, text, a.since, j.priorComments)) ? "yes" : "no"),
         },
         () => this.lines.sent(j.id),
       );
@@ -297,12 +336,11 @@ export class Dispatcher {
         `${text} wasn't asked.`,
         LOGIN.test(text) && !!repo && !!number,
         {
-          ready: async () => {
-            await this.unchanged(j).catch((e: unknown) => {
-              throw new Refused(say(e));
-            });
-            return { asks: false };
-          },
+          ready: () =>
+            this.prepare(j, async () => {
+              await this.unchanged(j);
+              return { asks: false };
+            }),
           send: () => this.askReview(repo, number, text),
           look: async (a) => ((await this.lookup.asked(repo, number, text, a.since)) ? "yes" : "no"),
         },
@@ -329,9 +367,8 @@ export class Dispatcher {
         const n = (this.failed.get(j.id) ?? 0) + 1;
         this.failed.set(j.id, n);
         if (n < TRIES) throw e;
-        await this.lines.sent(j.id);
+        await this.lines.sent(j.id, false, `The thread in T3 Code doesn't answer. ${say(e)}`);
         this.forget(j.id);
-        await this.lines.update({ run: j.run, state: "failed", error: `The thread in T3 Code doesn't answer. ${say(e)}` });
         return;
       }
       await this.lines.sent(j.id, false, undefined, this.attempts.get(j.id)?.base);
@@ -341,6 +378,10 @@ export class Dispatcher {
   private forget(id: string) {
     this.failed.delete(id);
     this.attempts.delete(id);
+  }
+
+  private launchFailed(j: Job, error: string) {
+    return this.lines.update({ run: j.run, state: "failed", error: `Naydra couldn't start the agent. ${error}` });
   }
 
   /** False: not now. The user may still be talking to it, or this T3 Code can't settle threads yet. */
@@ -368,20 +409,21 @@ export class Dispatcher {
     }
     return this.deliver(j, {
       ready: async () => {
-        const { running, waiting } = await status();
+        const { running, waiting, latestRunId } = await status();
         // The user may be talking to it, and a message to a thread that shows a question would answer the question.
         if (j.type === "wake" && running) {
           await this.lines.sent(j.id, true);
           this.forget(j.id);
           return false;
         }
-        return { asks: waiting, base: await this.readRoundBase(j) };
+        return { asks: running || waiting, threadRun: latestRunId, base: await this.readRoundBase(j) };
       },
       send: () => this.t3.say(thread, text),
       look: async (a) => {
         // Lines puts the job's id into the text.
-        const seen = await this.t3.heard(thread, j.id).catch((e: unknown) => {
-          throw GONE.test(say(e)) ? new Refused(say(e)) : e;
+        const seen = await this.t3.heard(thread, j.id, j.threadRun).catch((e: unknown): Seen => {
+          if (GONE.test(say(e))) return "never";
+          throw e;
         });
         // T3 Code took it as the answer to its own question, and doesn't show those among the messages.
         return seen === "no" && a.asks ? "never" : seen;
@@ -403,7 +445,7 @@ export class Dispatcher {
       +new Date(current.updated) !== +new Date(want.updated) ||
       +new Date(current.reviewedAt ?? "") !== +new Date(want.at)
     )
-      throw new Error("The pull request changed since Lines prepared the request.");
+      throw new Refused("The pull request changed since Lines prepared the request.");
   }
 
   private async readRoundBase(j: Job): Promise<string | undefined> {

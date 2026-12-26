@@ -67,6 +67,7 @@ class Sim {
   crashes: () => boolean = () => false;
   /** What T3 Code answers to everything while it's down. */
   down: string | null = null;
+  githubReadError: string | null = null;
   /** Something that happens while a thread is being started. */
   meanwhile: ((run: string) => Promise<unknown>) | null = null;
   private clock = Date.now();
@@ -95,7 +96,8 @@ class Sim {
       // Like the real one, which throws at anything but a 200.
       update: async (u) => void (await told("dispatch/update", u)),
       sent: async (id, busy, error, reviewBase) => void (await told("dispatch/sent", { id, busy, error, reviewBase })),
-      attempt: async (id, asks) => ((await told("dispatch/attempt", { id, asks })) as unknown as { go: boolean }).go,
+      attempt: async (id, asks, previous, observed) =>
+        this.version < 5 || ((await told("dispatch/attempt", { id, asks, previous, ...observed })) as unknown as { go: boolean }).go,
       unclear: async (id, how) => void (await told("dispatch/sent", { id, unclear: how })),
     };
     const at = (id: string) => {
@@ -164,6 +166,7 @@ class Sim {
           this.assigned.push(`${repo}#${number}`);
         },
         async (repo, number, reviewer) => {
+          if (this.githubReadError) throw new Error(this.githubReadError);
           const p = this.pr(`${repo}#${number}`);
           return {
             head: p.head ?? "",
@@ -176,7 +179,10 @@ class Sim {
           };
         },
         {
-          commented: async (repo, number, body) => this.commands.includes(`${repo}#${number} ${body}`),
+          priorComments: async (repo, number, body) =>
+            this.commands.flatMap((c, i) => (c === `${repo}#${number} ${body}` ? [String(i)] : [])),
+          commented: async (repo, number, body, _since, prior = []) =>
+            this.commands.some((c, i) => c === `${repo}#${number} ${body}` && !prior.includes(String(i))),
           asked: async (repo, number, login) => !!this.pr(`${repo}#${number}`).requested?.includes(login),
         },
       );
@@ -877,6 +883,63 @@ describe("when Naydra and Lines cross", () => {
       expect(x.s.getRun(run)).toMatchObject({ state: "working", thread: t.id, error: null });
       expect(t.heard).toHaveLength(1);
     });
+    test("a start that T3 Code accepted before losing its reply gets registered", async () => {
+      const x = new Sim();
+      const run = (await x.press("runs", { kind: "custom", on: null, brief: "Do a small task" })).id;
+      x.meanwhile = async () => {
+        x.drops = () => {
+          x.drops = () => false;
+          return true;
+        };
+      };
+      const { jobs } = await x.lines.poll();
+      await x.d.batch(jobs);
+      expect(x.threads.size).toBe(1);
+      expect(x.s.getRun(run).state).toBe("queued");
+      x.restart();
+      await x.tick(1);
+      expect(x.s.getRun(run)).toMatchObject({ state: "working", thread: `th-${run}`, error: null });
+      expect(x.threads.size).toBe(1);
+    });
+    test("temporary failure while looking for an earlier start keeps the launch queued", async () => {
+      const x = new Sim();
+      const run = (await x.press("runs", { kind: "custom", on: null, brief: "Do a small task" })).id;
+      x.down = "No running T3 Code server uses this folder";
+      await x.tick(1);
+      expect(x.s.getRun(run)).toMatchObject({ state: "queued", error: null });
+      expect((await x.lines.poll()).jobs).toEqual([]);
+      x.down = null;
+      await x.tick(1);
+      expect(x.s.getRun(run)).toMatchObject({ state: "working", thread: `th-${run}`, error: null });
+    });
+    test("a downgrade can't replay a launch that version 5 might have started", async () => {
+      const { x, run, t } = await unheard(async () => {});
+      x.restart();
+      x.version = 4;
+      const other = (await x.press("runs", { kind: "custom", on: null, brief: "Something else" })).id;
+      expect((await x.lines.poll()).jobs).toMatchObject([{ type: "launch", run: other }]);
+      x.version = 5;
+      await x.tick(1);
+      expect(x.s.getRun(run).thread).toBe(t.id);
+    });
+    test("after a restart, a cancelled launch is found and told to stop", async () => {
+      const { x, run, t } = await unheard(asks);
+      await answer(x);
+      await x.press(`runs/${run}/cancel`);
+      t.running = true;
+      x.restart();
+      for (let i = 0; i < 2; i++) await x.tick(1);
+      expect(t.heard.slice(1)).toEqual([expect.stringContaining("The user cancelled this")]);
+      expect(x.s.getRun(run)).toMatchObject({ state: "cancelled", thread: t.id });
+    });
+    test("after a restart, a finished agent's report gains its thread", async () => {
+      const { x, run, t } = await unheard(async (sim, id) => {
+        await sim.mcp("lines_report", { run: id, summary: "Finished the task." });
+      });
+      x.restart();
+      await x.tick(1);
+      expect(x.s.getRun(run)).toMatchObject({ state: "reported", thread: t.id, summary: "Finished the task." });
+    });
     test.each([false, true])("the next round goes to the agent that reported, restart: %s", async (restarts) => {
       const x = new Sim();
       const k = x.addPull({ author: "me", checks: "FAILURE" });
@@ -999,6 +1062,41 @@ describe("when Naydra and Lines cross", () => {
       x.s.updateRun(run, { state: "cancelled" });
       expect((await x.lines.poll()).jobs).toMatchObject([{ type: "say", run: other }]);
       expect(x.s.outbox().some((j) => j.run === run)).toBe(false);
+    });
+
+    test("an answer can be retried if Lines stops before storing its outgoing message", async () => {
+      const x = new Sim();
+      const run = (await x.press("runs", { kind: "custom", on: null, brief: "Do a small task" })).id;
+      await x.tick();
+      const q = x.s.ask(x.s.getRun(run), "Which colour?", []);
+      x.s.db.run("CREATE TRIGGER outage BEFORE INSERT ON outbox BEGIN SELECT RAISE(ABORT, 'outage'); END");
+      expect(() => x.s.answer(q.id, "Blue")).toThrow("outage");
+      expect(x.s.getQuestion(q.id).answer).toBeNull();
+      x.s.db.run("DROP TRIGGER outage");
+      await x.press(`questions/${q.id}/answer`, { text: "Blue" });
+      await x.tick();
+      expect(x.thread(run).heard.slice(1)).toEqual([expect.stringContaining("Answer: Blue")]);
+    });
+    test("an answer waits if Lines stops before storing the recovered thread", async () => {
+      const x = new Sim();
+      const run = (await x.press("runs", { kind: "custom", on: null, brief: "Do a small task" })).id;
+      const q = x.s.ask(x.s.getRun(run), "Which colour?", []);
+      await x.press(`questions/${q.id}/answer`, { text: "Blue" });
+      x.s.db.run("CREATE TRIGGER outage BEFORE UPDATE ON runs BEGIN SELECT RAISE(ABORT, 'outage'); END");
+      expect(() => x.s.updateRun(run, { thread: "th" })).toThrow("outage");
+      expect(x.s.outbox()).toMatchObject([{ run, thread: null }]);
+      x.s.db.run("DROP TRIGGER outage");
+      x.s.updateRun(run, { thread: "th" });
+      expect(x.s.outbox()).toMatchObject([{ run, thread: "th" }]);
+    });
+    test("a failed cancellation preserves the answer and puts no stop in its place", async () => {
+      const { x, run } = await answered();
+      x.s.db.run("CREATE TRIGGER outage BEFORE UPDATE ON runs BEGIN SELECT RAISE(ABORT, 'outage'); END");
+      expect(() => x.s.cancelRun(run)).toThrow("outage");
+      expect(x.s.outbox().filter((o) => o.run === run)).toMatchObject([{ type: "say", run }]);
+      x.s.db.run("DROP TRIGGER outage");
+      x.s.cancelRun(run);
+      expect(x.s.outbox().filter((o) => o.run === run)).toMatchObject([{ type: "stop", run }]);
     });
   });
   test("a job that Lines drops while Naydra has it doesn't take the next ones with it", async () => {
@@ -1612,6 +1710,18 @@ describe("proof for a reviewer when answers get lost", () => {
     await x.tick(2);
     await x.tick(2);
     expect(x.asked).toEqual([`${k} anna ${p.head}`]);
+  });
+  test("a temporary read failure before an automatic request leaves it queued for another check", async () => {
+    const { x, k, p, ask } = await ready();
+    x.githubReadError = "HTTP 502: Bad Gateway";
+    await x.d.batch((await x.lines.poll()).jobs);
+    expect(x.asked).toEqual([]);
+    expect(x.s.getRun(ask)).toMatchObject({ state: "queued", error: null });
+    expect((await x.lines.poll()).jobs).toEqual([]);
+    x.githubReadError = null;
+    await x.tick(1);
+    expect(x.asked).toEqual([`${k} anna ${p.head}`]);
+    expect(x.s.getRun(ask).state).toBe("reported");
   });
   test("a request isn't repeated once the pull request has changed, and it's the user's to ask", async () => {
     const changes: ((x: Sim, k: string) => void)[] = [

@@ -19,6 +19,7 @@ export interface ThreadStatus {
   running: boolean;
   /** It shows a question or a confirmation. */
   waiting: boolean;
+  latestRunId?: string | null;
   /** Opens it in T3 Code. */
   link: string | null;
   failed: boolean;
@@ -32,7 +33,7 @@ export interface Threads {
   find(l: Lost): Promise<string | null>;
   say(thread: string, text: string): Promise<void>;
   /** Whether a message with this text in it has arrived. */
-  heard(thread: string, mark: string): Promise<Seen>;
+  heard(thread: string, mark: string, previousRun?: string | null): Promise<Seen>;
   status(thread: string): Promise<ThreadStatus>;
   /** Takes it off the active list. False if this version of T3 Code can't. */
   settle(thread: string): Promise<boolean>;
@@ -67,21 +68,24 @@ export const exec: Exec = (cmd, stdin) =>
  */
 const NOT_SENT =
   /\bENOENT\b|No running T3 Code server|This T3 Code server has no|The server refused|was not found|is no longer available|is waiting on|is not a thread id|The message is empty/i;
+const GONE = /\bthread(?: \S+)? (?:was not found|is no longer available)/i;
 /** The line of the first message that names the run. Agents can quote a run's id elsewhere. */
 export const signature = (run: string) => `The user sent this from Lines, their overview app. Run id: ${run}\n`;
+const branch = (run: string) => `lines/${run}`;
 /** The server's clock and this one can differ by this much. */
 const SLACK = 10 * 60_000;
 /** How many messages back a lost one is looked for. An agent can write a lot in one turn. */
 const LOOK_BACK = 500;
 
 interface Shown {
-  thread: { status: string; activeRunId: string | null; pendingRequestCount: number; link?: string };
+  thread: { status: string; activeRunId: string | null; latestRunId?: string | null; pendingRequestCount: number; link?: string };
   messages: { role: string; text: string }[];
 }
 interface Listed {
   threadId: string;
   title: string;
   createdAt: string;
+  branch?: string | null;
   parentThreadId?: string | null;
 }
 const busy = ({ thread: t }: Shown) =>
@@ -116,7 +120,7 @@ export class T3 implements Threads {
       );
       if (known) return path;
     }
-    throw new Error(
+    throw new Refused(
       clones.length
         ? `Add ${clones[0]} as a project in T3 Code first.`
         : `Clone ${repo} on Naydra and add it as a project in T3 Code first.`,
@@ -129,9 +133,11 @@ export class T3 implements Threads {
     if (l.repo) {
       where = await this.project(l.repo);
       const base = l.base ?? "main";
-      await this.exec(["git", "-C", where, "fetch", "--quiet", "origin", base]);
+      await this.exec(["git", "-C", where, "fetch", "--quiet", "origin", base]).catch((e: unknown) => {
+        throw new Refused(String(e));
+      });
       // The branch carries the run's id, so the same run can never start twice.
-      args.push("--worktree", `origin/${base}`, "--branch", `lines/${l.run}`);
+      args.push("--worktree", `origin/${base}`, "--branch", branch(l.run));
     }
     const out = JSON.parse(await this.exec(["t3", "thread", "start", ...args, where, "-"], l.message)) as {
       threadId?: string;
@@ -145,11 +151,25 @@ export class T3 implements Threads {
     const where = l.repo ? await this.project(l.repo) : this.scratch;
     const list = JSON.parse(await this.exec(["t3", "thread", "list", "--project", where, "--json"])) as Listed[];
     const since = l.created ? +new Date(l.created) - SLACK : 0;
-    for (const t of list) {
-      if (t.parentThreadId || t.title.trim() !== l.title.trim() || +new Date(t.createdAt) < since) continue;
-      const { messages } = await this.show(t.threadId, LOOK_BACK);
-      if (messages.some((m) => m.role === "user" && m.text.includes(signature(l.run)))) return t.threadId;
+    const candidates = list.filter((t) => !t.parentThreadId && Date.parse(t.createdAt) >= since);
+    const likely = (t: Listed) => t.title.trim() === l.title.trim() || t.branch === branch(l.run);
+    // The branch survives a rename. Scratch threads instead need a look at the other recent starts in that project.
+    const ordered = candidates.filter(likely).concat(l.repo ? [] : candidates.filter((t) => !likely(t)));
+    let incomplete = false;
+    for (const t of ordered) {
+      const shown = await this.show(t.threadId, LOOK_BACK).catch((e: unknown) => {
+        if (GONE.test(String(e))) return null;
+        throw e;
+      });
+      if (!shown) continue;
+      if (shown.messages.length === LOOK_BACK) {
+        incomplete ||= likely(t);
+        continue;
+      }
+      const first = shown.messages.find((m) => m.role === "user");
+      if (first?.text.includes(`\n---\n${signature(l.run)}Use the lines MCP tools with this run id:`)) return t.threadId;
     }
+    if (incomplete) throw new Error("T3 Code didn't show the first message of a possible match");
     return null;
   }
   async say(thread: string, text: string) {
@@ -165,10 +185,12 @@ export class T3 implements Threads {
    * T3 Code doesn't show a message that still waits behind another turn, so a busy thread proves nothing. When the thread
    * is free, everything that was queued has had its turn.
    */
-  async heard(thread: string, mark: string): Promise<Seen> {
+  async heard(thread: string, mark: string, previousRun?: string | null): Promise<Seen> {
     const d = await this.show(thread, LOOK_BACK);
-    if (d.messages.some((m) => m.role === "user" && m.text.includes(mark))) return "yes";
+    if (d.messages.some((m) => m.role === "user" && m.text.trimEnd().endsWith(`\n\nMessage id: ${mark}`))) return "yes";
     if (busy(d)) return "later";
+    // A turn that started after the status check may have asked a question that this message answered.
+    if (previousRun !== undefined && d.thread.latestRunId !== previousRun) return "never";
     return d.messages.length < LOOK_BACK ? "no" : "never";
   }
   async settle(thread: string) {
@@ -187,6 +209,7 @@ export class T3 implements Threads {
     return {
       running: busy(d),
       waiting: pendingRequestCount > 0,
+      latestRunId: d.thread.latestRunId,
       link: d.thread.link?.startsWith("https://") ? d.thread.link : null,
       failed: status !== "completed",
       last: d.messages.filter((m) => m.role === "assistant").at(-1)?.text ?? null,
