@@ -53,7 +53,7 @@ export function RunCard({ r, plain, ref }: { r: Run; plain?: boolean; ref?: Ref<
   const m = useModel();
   const now = useNow(r.state === "scheduled" ? 1000 : 60_000);
   const q = m.question(r.id);
-  const [act, label] = face(r);
+  const [act, label] = q ? FACE.question : face(r);
   const p = r.pr ? m.pull(r.pr) : undefined;
   const mine = p?.author === m.w.me;
   const resume =
@@ -179,10 +179,10 @@ export function Agents() {
   const link = useDispatcher();
   const some = (...s: Run["state"][]) => m.w.runs.filter((r) => s.includes(r.state));
   const back = m.waiting();
-  const busy = some("working", "queued", "scheduled").filter((r) => !r.waiting);
+  const busy = some("working", "queued", "scheduled").filter((r) => !r.waiting && !m.needsAnswer(r));
   const watching = some("watching").filter((r) => !back.includes(r));
   const old = some("reported", "failed", "cancelled")
-    .filter((r) => r.seen || r.state === "cancelled")
+    .filter((r) => (r.seen || r.state === "cancelled") && !m.needsAnswer(r))
     .slice(0, 12);
   const by = m.w.tasks.filter((t) => t.origin === "agent" && t.state !== "done");
   const cards = (l: Run[]) => (

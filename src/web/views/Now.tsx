@@ -1,6 +1,6 @@
 import { motion } from "motion/react";
 import type { Ref } from "react";
-import { age, asks, DEPENDABOT, type Duty, plural } from "../../shared/logic";
+import { age, DEPENDABOT, type Duty, plural } from "../../shared/logic";
 import type { Action } from "../../shared/types";
 import { select, set, toPlan, useModel, useUI } from "../state";
 import { Chain, Flaps, Flow, flow, HandOff, planStyle, Ring, Row, Section, Sign, Strip } from "../ui/bits";
@@ -26,7 +26,7 @@ export function Now() {
   const n: Partial<Record<Action, number>> = {};
   for (const x of d.todo) n[group(x.act)] = (n[group(x.act)] ?? 0) + 1;
   const list = d.todo.filter((x) => !filter || group(x.act) === filter);
-  const back = m.waiting().filter((r) => r.kind !== "rabbit-trigger" && !asks(r));
+  const back = m.waiting().filter((r) => r.kind !== "rabbit-trigger" && !m.needsAnswer(r));
   const away = m.since(m.w.awaySince);
   const human = away.merged.filter((p) => p.author !== DEPENDABOT);
   const moved = m.w.plans
