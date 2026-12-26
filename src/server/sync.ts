@@ -94,11 +94,19 @@ export function rabbitTick(store: Store, at = Date.now()) {
   if (!runs.length) return;
   const m = store.model();
   const over = (r: Run, summary: string) => store.updateRun(r.id, { state: "reported", summary });
+  const closed = (r: Run) => over(r, "The pull request was closed in the meantime.");
   const later = (r: Run, lifts: string) =>
     store.updateRun(r.id, { state: "scheduled", notBefore: new Date(+new Date(lifts) + 60_000).toISOString() });
 
+  // A command can wait in the queue while Naydra is off. Clear it before it can hold up the next one.
+  const pending: Run[] = [];
+  for (const r of runs) {
+    if ((r.state === "scheduled" || r.state === "queued") && (!r.on || m.pull(r.on)?.state !== "open")) closed(r);
+    else pending.push(r);
+  }
+
   let busy = false;
-  for (const r of runs.filter((x) => x.state === "working" || x.state === "queued")) {
+  for (const r of pending.filter((x) => x.state === "working" || x.state === "queued")) {
     const b = r.on ? m.pull(r.on)?.rabbit : null;
     if (r.state === "queued") {
       busy = true;
@@ -114,13 +122,13 @@ export function rabbitTick(store: Store, at = Date.now()) {
   if (busy) return;
 
   // One limit covers all of a person's pull requests, so the latest one known holds every trigger back.
-  const lifts = runs.map((r) => (r.on ? m.pull(r.on)?.rabbit?.lifts : null)).filter((x) => !!x && +new Date(x) > at) as string[];
+  const lifts = pending.map((r) => (r.on ? m.pull(r.on)?.rabbit?.lifts : null)).filter((x) => !!x && +new Date(x) > at) as string[];
   const hold = lifts.sort().at(-1);
-  const waiting = runs.filter((r) => store.getRun(r.id).state === "scheduled").sort((a, b) => (a.created < b.created ? -1 : 1));
+  const waiting = pending.filter((r) => store.getRun(r.id).state === "scheduled").sort((a, b) => (a.created < b.created ? -1 : 1));
   for (const r of waiting) {
     const p = r.on ? m.pull(r.on) : undefined;
     if (p?.state !== "open") {
-      over(r, "The pull request was closed in the meantime.");
+      closed(r);
       continue;
     }
     if (p.rabbit && ["running", "clean", "found"].includes(p.rabbit.state) && !p.rabbit.stale) {

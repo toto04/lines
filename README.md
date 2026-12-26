@@ -52,6 +52,7 @@ An agent ends its turn when its work is posted. From then on Lines watches the p
 - Cancelling a run keeps its question history and drops answers that Naydra hasn't picked up yet.
 - **Threads in T3 Code are settled** when their pull request is merged or closed, or, without one, when their issue is closed. A thread that is busy is left alone until it's free, and a new message brings it back. This needs T3 Code 0.1.18 on Naydra. Until then the threads wait in line.
 - What waited while Naydra was off and has become pointless isn't sent any more.
+- CodeRabbit commands go out one at a time and wait for its rate limit to lift. If a pull request closes or merges while its command is waiting, Lines drops that command and says why.
 
 `tests/flows.test.ts` plays these journeys, and random ones, against a made-up GitHub and T3 Code.
 

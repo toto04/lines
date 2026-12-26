@@ -499,6 +499,44 @@ describe("threads in T3 Code", () => {
   });
 });
 
+describe("asking CodeRabbit for a review", () => {
+  test.each(["MERGED", "CLOSED"] as const)("drops scheduled and queued commands when their pull requests are %s", async (state) => {
+    const x = new Sim();
+    const first = x.addPull({ author: "me" });
+    const next = x.addPull({ author: "me" });
+    const open = x.addPull({ author: "me" });
+    x.read();
+    const queued = await x.hand("rabbit-trigger", first);
+    const scheduled = await x.hand("rabbit-trigger", next);
+    const stillOpen = await x.hand("rabbit-trigger", open);
+    expect([queued.state, scheduled.state, stillOpen.state]).toEqual(["queued", "scheduled", "scheduled"]);
+
+    x.s.saveRaw([pull(first, { author: "me", state }), pull(next, { author: "me", state })]);
+    const { jobs } = await x.lines.poll();
+    expect(jobs).toMatchObject([{ type: "comment", run: stillOpen.id, text: "@coderabbitai review" }]);
+    for (const r of [queued, scheduled])
+      expect(x.s.getRun(r.id)).toMatchObject({ state: "reported", summary: "The pull request was closed in the meantime." });
+  });
+
+  test("a closed pull request's scheduled command is cleared while an open one waits for CodeRabbit", async () => {
+    const x = new Sim();
+    const open = x.addPull({ author: "me" });
+    const closing = x.addPull({ author: "me" });
+    x.read();
+    const sent = await x.hand("rabbit-trigger", open);
+    const scheduled = await x.hand("rabbit-trigger", closing);
+    expect((await x.lines.poll()).jobs).toMatchObject([{ type: "comment", run: sent.id }]);
+    expect(x.s.getRun(sent.id).state).toBe("working");
+    expect(scheduled.state).toBe("scheduled");
+
+    x.end(closing, "CLOSED");
+    x.read();
+    expect(x.s.getRun(scheduled.id)).toMatchObject({ state: "reported", summary: "The pull request was closed in the meantime." });
+    expect(x.s.getRun(sent.id).state).toBe("working");
+    expect((await x.lines.poll()).jobs).toEqual([]);
+  });
+});
+
 describe("when Naydra and Lines cross", () => {
   test("a question asked while the agent starts stays on the list and gets its answer", async () => {
     const x = new Sim();
