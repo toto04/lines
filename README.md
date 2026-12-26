@@ -50,6 +50,7 @@ An agent ends its turn when its work is posted. From then on Lines watches the p
 - An issue takes one agent at a time. Before you send one, Lines says if somebody else is assigned or has a pull request open.
 - **Threads in T3 Code are settled** when their pull request is merged or closed, or, without one, when their issue is closed. A thread that is busy is left alone until it's free, and a new message brings it back. This needs T3 Code 0.1.18 on Naydra. Until then the threads wait in line.
 - What waited while Naydra was off and has become pointless isn't sent any more.
+- **What isn't over never drops out of sight**, however much has happened since: active runs, open to-dos, questions without an answer, and the runs and notes about anything still open. Only what is over is limited: the page gets the newest 100 runs, 500 to-dos, 200 questions and 300 notes. The rest stays in the database.
 
 `tests/flows.test.ts` plays these journeys, and random ones, against a made-up GitHub and T3 Code.
 

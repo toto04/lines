@@ -573,6 +573,32 @@ describe("when Naydra and Lines cross", () => {
     await x.tick(5);
     expect(x.why("web#1").verb).toBe("Still yours?");
   });
+  test("an agent that takes long is still with its issue after hundreds of other runs", async () => {
+    const x = new Sim();
+    x.addIssue("web#1");
+    x.read();
+    const run = (await x.hand("work", "web#1")).id;
+    await x.tick();
+    for (let i = 0; i < 600; i++) {
+      setSystemTime(Date.now() + 1000);
+      x.s.addRun({ kind: "custom", on: null, title: "", brief: "x", state: "reported" });
+    }
+    await x.tick(15);
+    expect(x.where("web#1")).toEqual(["agents"]);
+    expect((await x.call("POST", "/api/runs", { kind: "work", on: "web#1" })).status).toBe(409);
+    // Naydra still looks after its thread.
+    x.thread(run).waiting = true;
+    await x.tick();
+    expect(x.why(`run:${run}`).verb).toBe("Answer");
+    x.thread(run).waiting = false;
+    const k = x.addPull({ author: "me", branch: `lines/${run}`, closes: ["web#1"] });
+    x.report(run);
+    await x.tick();
+    expect(x.s.getRun(run)).toMatchObject({ pr: k, state: "watching" });
+    x.end(k, "MERGED");
+    await x.tick();
+    expect(x.thread(run).settled).toBe(true);
+  });
 });
 
 describe("changes that a reviewer asked for", () => {

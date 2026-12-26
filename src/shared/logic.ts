@@ -1,5 +1,5 @@
 /** What everything means. No drawing and no I/O: the server, the widgets, the MCP and the page all use this file. */
-import type { Action, Follow, Issue, Item, Key, Plan, Pull, Review, Run, RunKind, Talk, Task, Widget, World } from "./types";
+import type { Action, Follow, Issue, Item, Key, Plan, Pull, Review, Run, RunKind, RunState, Talk, Task, Widget, World } from "./types";
 
 const HOUR = 36e5;
 const MIN = 60_000;
@@ -48,7 +48,8 @@ export interface Stop {
   depth: number;
 }
 
-export const isActive = (r: Run) => ["scheduled", "queued", "working", "question", "watching"].includes(r.state);
+export const ACTIVE: RunState[] = ["scheduled", "queued", "working", "question", "watching"];
+export const isActive = (r: Run) => ACTIVE.includes(r.state);
 
 /** It asked something and stands still until the user answers, in Lines or in T3 Code. */
 export const asks = (r: Run) => r.state === "question" || (r.state === "working" && r.waiting);

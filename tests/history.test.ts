@@ -1,0 +1,341 @@
+/** What isn't over stays, however much has happened since. Only what is over is limited. */
+import { Database } from "bun:sqlite";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createApp } from "../src/server/app";
+import { follow, followTick } from "../src/server/follow";
+import { Store } from "../src/server/store";
+import type { Note, Question, Run, Task } from "../src/shared/types";
+import { issue, pull, store } from "./helpers";
+
+/** Past every limit there is. */
+const MANY = 700;
+const T0 = Date.now() - 30 * 864e5;
+/** Records are written as an older version left them, `n` minutes after the first. */
+const at = (n: number) => new Date(T0 + n * 60_000).toISOString();
+const run = (id: string, n: number, o: Partial<Run> = {}): Run => ({
+  id,
+  kind: "custom",
+  on: null,
+  title: id,
+  brief: "x",
+  state: "reported",
+  notBefore: null,
+  thread: null,
+  link: null,
+  waiting: false,
+  pr: null,
+  follow: null,
+  summary: "Done.",
+  links: [],
+  error: null,
+  seen: true,
+  created: at(n),
+  updated: at(n),
+  ...o,
+});
+const task = (id: string, n: number, o: Partial<Task> = {}): Task => ({
+  id,
+  title: id,
+  why: "",
+  detail: "",
+  who: "You",
+  kind: "hand",
+  plan: "other",
+  from: null,
+  gates: [],
+  message: null,
+  state: "done",
+  origin: "agent",
+  run: null,
+  created: at(n),
+  updated: at(n),
+  ...o,
+});
+const question = (id: string, n: number, o: Partial<Question> = {}): Question => ({
+  id,
+  run: "other",
+  on: null,
+  text: id,
+  options: [],
+  answer: "Yes",
+  created: at(n),
+  ...o,
+});
+const note = (id: string, n: number, o: Partial<Note> = {}): Note => ({
+  id,
+  run: null,
+  on: null,
+  kind: "finding",
+  text: id,
+  created: at(n),
+  ...o,
+});
+type Doc = { id: string; created: string };
+const write = (db: Database, table: string, ...docs: Doc[]) =>
+  db.transaction(() => {
+    for (const d of docs) db.query(`INSERT INTO ${table} VALUES(?,?,?)`).run(d.id, d.created, JSON.stringify(d));
+  })();
+const later = <T>(make: (id: string, n: number) => T, n = MANY) => Array.from({ length: n }, (_, i) => make(`new${i}`, 1000 + i));
+const ids = (l: { id: string }[]) => l.map((x) => x.id);
+
+const app = (s: Store) => {
+  const handle = createApp({
+    store: s,
+    auth: async (r) => (/dispatch|mcp/.test(r.url) ? "agent" : "user"),
+    poke: () => {},
+    dist: "/no",
+    webhookSecret: "",
+    pollMs: 0,
+  });
+  return async (method: string, path: string, body?: unknown) => {
+    const res = await handle(
+      new Request(`http://x/${path === "mcp" ? "" : "api/"}${path}`, {
+        method,
+        headers: { "x-lines": "1", "content-type": "application/json", accept: "application/json, text/event-stream" },
+        body: body ? JSON.stringify(body) : undefined,
+      }),
+    );
+    return {
+      status: res.status,
+      body: (await res.json()) as { jobs: { run: string }[]; watch: { run: string }[]; result: { isError?: boolean } },
+    };
+  };
+};
+
+/** An agent adds a to-do. */
+async function todo(s: Store, title: string) {
+  const params = { name: "lines_todo", arguments: { title, who: "You", why: "" } };
+  const { body } = await app(s)("POST", "mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params });
+  return body.result;
+}
+
+describe("an old run that isn't over", () => {
+  test("is still dispatched, watched and in the world", async () => {
+    const s = store(issue("web#1"), issue("web#2"));
+    write(
+      s.db,
+      "runs",
+      run("waits", 0, { kind: "work", on: "web#1", state: "queued" }),
+      run("works", 1, { kind: "work", on: "web#2", state: "working", thread: "th" }),
+      ...later(run),
+    );
+    expect(ids(s.activeRuns()).sort()).toEqual(["waits", "works"]);
+    expect(ids(s.world().runs)).toContain("works");
+    const { body } = await app(s)("GET", "dispatch/poll?v=3");
+    expect(body.jobs.map((j) => j.run)).toEqual(["waits"]);
+    expect(body.watch.map((w) => w.run)).toEqual(["works"]);
+  });
+  test("keeps a second agent away from its issue and its pull request", async () => {
+    const s = store(issue("web#1"), pull("web#2", { author: "anna" }));
+    write(
+      s.db,
+      "runs",
+      run("works", 0, { kind: "work", on: "web#1", state: "working", thread: "a" }),
+      run("reviews", 1, { kind: "review", on: "web#2", pr: "web#2", state: "watching", thread: "b", follow: follow("reviewer") }),
+      ...later(run),
+    );
+    const call = app(s);
+    expect((await call("POST", "runs", { kind: "work", on: "web#1" })).status).toBe(409);
+    expect((await call("POST", "runs", { kind: "review", on: "web#2" })).status).toBe(409);
+  });
+});
+
+describe("what is over", () => {
+  test("stays if an open issue or pull request depends on it", () => {
+    const s = store(issue("web#1", { assignees: ["me"] }), pull("web#2", { author: "me" }), issue("web#3", { open: false }));
+    write(
+      s.db,
+      "runs",
+      run("first", 0, { kind: "work", on: "web#1", state: "failed", thread: "a" }),
+      run("gaveBack", 1, { kind: "work", on: "web#1", state: "cancelled", thread: "b" }),
+      run("wrote", 2, { kind: "work", on: "web#3", pr: "web#2", thread: "c" }),
+      run("asked", 3, { kind: "ask-review", on: "web#2", brief: "anna" }),
+      run("closed", 4, { kind: "work", on: "web#3" }),
+      ...later(run),
+    );
+    const m = s.model();
+    expect(ids(m.w.runs.slice(-4))).toEqual(["asked", "wrote", "gaveBack", "first"]);
+    expect(m.gaveBack("web#1")?.id).toBe("gaveBack");
+    expect(m.board().todo.find((d) => d.key === "web#1")).toMatchObject({ verb: "Still yours?" });
+  });
+  test("stays with the to-do that it prepared, until that is done", () => {
+    const s = store();
+    write(s.db, "tasks", task("choose", 0, { state: "todo" }));
+    write(s.db, "runs", run("prepared", 0, { kind: "prepare", on: "task:choose" }), ...later(run));
+    expect(ids(s.model().runsOn("task:choose"))).toEqual(["prepared"]);
+    s.updateTask("choose", { state: "done" });
+    expect(s.model().runsOn("task:choose")).toEqual([]);
+  });
+  test("is limited, and the limit doesn't count what isn't", () => {
+    const s = store();
+    write(s.db, "runs", ...later((id, n) => run(id, n, n % 2 ? { state: "working" } : {})));
+    write(s.db, "tasks", ...later(task));
+    write(s.db, "questions", ...later(question));
+    write(s.db, "notes", ...later(note));
+    const w = s.world();
+    expect(w.runs.filter((r) => r.state === "working")).toHaveLength(MANY / 2);
+    expect(w.runs.filter((r) => r.state === "reported")).toHaveLength(100);
+    expect([w.tasks.length, w.questions.length, w.notes.length]).toEqual([500, 200, 300]);
+    for (const l of [w.runs, w.tasks, w.questions, w.notes]) {
+      expect(l[0]?.id).toBe(`new${MANY - 1}`);
+      expect(l.map((x) => x.created)).toEqual(l.map((x) => x.created).sort((a, b) => (a < b ? 1 : -1)));
+    }
+  });
+  test("isn't read again each time somebody asks who is active", () => {
+    const s = store();
+    write(s.db, "runs", run("works", 0, { state: "working" }), ...later(run));
+    const parse = spyOn(JSON, "parse");
+    try {
+      s.activeRuns();
+      expect(parse).toHaveBeenCalledTimes(1);
+      parse.mockClear();
+      // Nothing here is about a pull request or an issue, so the tick has only the run that works to look at.
+      followTick(s);
+      expect(parse.mock.calls.filter(([j]) => String(j).includes('"new0"'))).toEqual([]);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+});
+
+test("SQLite finds what is open by its index, without going through the rest", () => {
+  const s = store();
+  const query = spyOn(s.db, "query");
+  s.activeRuns();
+  s.world();
+  const asked = [...new Set(query.mock.calls.map(([sql]) => sql))].filter((sql) => sql.includes("UNION ALL"));
+  query.mockRestore();
+  const plan = asked
+    .flatMap((sql) =>
+      s.db.query(`EXPLAIN QUERY PLAN ${sql}`).all(0, ...(sql.includes("?3") ? ["[]", "[]"] : sql.includes("?2") ? ["[]"] : [])),
+    )
+    .map((r) => (r as { detail: string }).detail);
+  for (const t of ["tasks", "runs", "questions"]) {
+    expect(plan).toContain(`SCAN ${t} USING INDEX ${t}_open`);
+    expect(plan).toContain(`SCAN ${t} USING INDEX ${t}_over`);
+    expect(plan).not.toContain(`SCAN ${t}`);
+  }
+});
+
+describe("the oldest", () => {
+  test("to-do is still to do, holds up its issue, and isn't added twice", async () => {
+    const s = store(issue("web#1"));
+    write(
+      s.db,
+      "tasks",
+      task("decide", 0, { state: "todo", gates: ["web#1"] }),
+      task("asked", 1, { state: "asked", who: "anna" }),
+      ...later(task),
+    );
+    const m = s.model();
+    expect(m.board().todo.map((d) => d.key)).toEqual(["task:decide"]);
+    expect(m.board().wait.map((d) => d.key)).toEqual(["task:asked"]);
+    expect(m.issue("web#1") && m.state(m.issue("web#1") as never)).toBe("blocked");
+    expect((await todo(s, "decide")).isError).toBe(true);
+    expect((await todo(s, "Something else")).isError).toBeUndefined();
+    s.db.run("DELETE FROM tasks WHERE json_extract(json,'$.title')='Something else'");
+    expect((await app(s)("POST", "tasks/decide", { state: "done" })).status).toBe(200);
+    expect(s.model().board().todo).toEqual([]);
+  });
+  test("question is shown, and its run goes on only when all of its questions have an answer", async () => {
+    const s = store();
+    write(s.db, "runs", run("asks", 0, { state: "question", thread: "th" }), ...later(run));
+    write(
+      s.db,
+      "questions",
+      question("one", 0, { run: "asks", answer: null }),
+      question("two", 1, { run: "asks", answer: null }),
+      ...later(question),
+    );
+    expect(s.model().board().todo).toMatchObject([{ key: "run:asks", why: "two" }]);
+    await app(s)("POST", "questions/two/answer", { text: "Yes" });
+    expect(s.getRun("asks").state).toBe("question");
+    expect(s.model().board().todo).toMatchObject([{ key: "run:asks", why: "one" }]);
+    await app(s)("POST", "questions/one/answer", { text: "Yes" });
+    expect(s.getRun("asks").state).toBe("working");
+  });
+  test("question is taken back with its run", () => {
+    const s = store();
+    write(s.db, "runs", run("asks", 0, { state: "question" }));
+    write(s.db, "questions", question("one", 0, { run: "asks", answer: null }), ...later(question));
+    s.cancelRun("asks");
+    expect(s.getQuestion("one").answer).toBe("(cancelled)");
+  });
+  test("note stays with what is open and with the agent that works", () => {
+    const s = store(issue("web#1"), issue("web#2", { open: false }));
+    write(s.db, "runs", run("works", 0, { state: "working" }), ...later(run));
+    write(
+      s.db,
+      "notes",
+      note("open", 0, { on: "web#1" }),
+      note("closed", 1, { on: "web#2" }),
+      note("progress", 2, { run: "works" }),
+      ...later(note),
+    );
+    expect(ids(s.world().notes.slice(300))).toEqual(["progress", "open"]);
+  });
+  test("job for Naydra goes out first, and none is left behind", () => {
+    const s = store();
+    const job = (id: string, n: number) => ({ id, run: "r", thread: "th", type: "say", text: id, created: at(n) });
+    write(s.db, "outbox", job("oldest", 0), ...later(job));
+    expect(s.outbox()).toHaveLength(MANY + 1);
+    expect(s.outbox()[0]?.id).toBe("oldest");
+  });
+});
+
+describe("an old run whose agent is done", () => {
+  test("still finds the pull request from its branch", () => {
+    const s = store(pull("web#5", { author: "me", branch: "lines/slow" }));
+    s.sync.at = new Date().toISOString();
+    write(s.db, "runs", run("slow", 0, { kind: "work", thread: "th", follow: follow("author") }), ...later(run));
+    followTick(s);
+    expect(s.getRun("slow")).toMatchObject({ pr: "web#5", state: "watching" });
+  });
+  test("still has its thread settled when its issue is closed, and brought back by a new message", () => {
+    const s = store(issue("web#1"), pull("web#2", { author: "me" }));
+    write(
+      s.db,
+      "runs",
+      run("done", 0, { kind: "work", on: "web#1", thread: "a" }),
+      run("wrote", 1, { kind: "work", pr: "web#2", thread: "b", settled: at(2) }),
+      run("looks", 2, { kind: "look-after", on: "web#2", pr: "web#2", thread: "b", state: "watching", follow: follow("author") }),
+      ...later(run),
+    );
+    followTick(s);
+    expect(s.outbox()).toEqual([]);
+    s.saveRaw([issue("web#1", { open: false })]);
+    followTick(s);
+    followTick(s);
+    expect(s.outbox()).toMatchObject([{ type: "settle", thread: "a" }]);
+    expect(s.getRun("done").settled).toBeTruthy();
+    s.wake("looks", follow("author"), "News.");
+    expect(s.getRun("wrote").settled).toBeNull();
+  });
+});
+
+describe("a database from before", () => {
+  const dir = mkdtempSync(join(tmpdir(), "lines-history-"));
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  test("needs nothing but the new version", () => {
+    const path = join(dir, "lines.db");
+    const old = new Database(path, { create: true });
+    for (const t of ["tasks", "runs", "questions", "notes", "outbox"])
+      old.run(`CREATE TABLE ${t}(id TEXT PRIMARY KEY, created TEXT NOT NULL, json TEXT NOT NULL)`);
+    write(old, "runs", run("works", 0, { state: "working", kind: "work", on: "web#1" }), ...later(run));
+    write(old, "tasks", task("decide", 0, { state: "todo" }), ...later(task));
+    write(old, "questions", question("one", 0, { run: "works", answer: null }), ...later(question));
+    old.close();
+    // Twice, because the second start finds what the first one added.
+    for (let i = 0; i < 2; i++) {
+      const s = new Store(path, "me");
+      const w = s.world();
+      expect(ids(s.activeRuns())).toEqual(["works"]);
+      expect(ids(w.tasks.filter((t) => t.state !== "done"))).toEqual(["decide"]);
+      expect(ids(w.questions.filter((q) => !q.answer))).toEqual(["one"]);
+      s.db.close();
+    }
+  });
+});

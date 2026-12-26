@@ -124,14 +124,13 @@ export function wakeText(m: Model, r: Run, p: Pull, list: string[]): string {
 }
 
 export function followTick(store: Store, at = Date.now()) {
-  const runs = store.runs();
   const m = store.model();
   const me = m.w.me;
 
   // Runs find their pull request by its branch. Its author has to be the user: anybody can give a branch that name in a fork.
   const mine = new Map(m.pulls.filter((p) => p.author === me && p.branch.startsWith("lines/")).map((p) => [p.branch.slice(6), p]));
-  for (const r of runs) {
-    const p = r.pr ? undefined : mine.get(r.id);
+  for (const r of store.withoutPull([...mine.keys()])) {
+    const p = mine.get(r.id);
     if (!p) continue;
     const late = r.state === "reported" && !!r.follow && p.state === "open";
     store.updateRun(r.id, { pr: p.key, ...(late ? { state: "watching" as const } : {}) });
@@ -251,7 +250,7 @@ function againTick(store: Store, at: number) {
  */
 function settleTick(store: Store, m: Model) {
   const threads = new Map<string, Run[]>();
-  for (const r of store.runs()) if (r.thread) threads.set(r.thread, [...(threads.get(r.thread) ?? []), r]);
+  for (const r of store.unsettled()) if (r.thread) threads.set(r.thread, [...(threads.get(r.thread) ?? []), r]);
   for (const [thread, runs] of threads) {
     if (runs.some(isActive) || runs.every((r) => r.settled)) continue;
     const over = (r: Run) => {
