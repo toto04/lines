@@ -101,6 +101,7 @@ export class Model {
   private opens = new Map<Key, Key[]>();
   private solvers = new Map<Key, Pull[]>();
   private mentions = new Map<Key, Key[]>();
+  private depthCache: Map<Key, number> | null = null;
   private lineCache = new Map<string, Stop[]>();
   private needCache = new Map<Key, Need | null>();
 
@@ -187,15 +188,28 @@ export class Model {
     return seen.size;
   }
 
-  private depth(i: Issue, seen: Key[] = []): number {
-    if (seen.includes(i.key)) return 0;
-    return Math.max(
-      0,
-      ...this.blockers(i).map((b) => {
+  private depths(): Map<Key, number> {
+    if (this.depthCache) return this.depthCache;
+    const depths = new Map<Key, number>();
+    const visiting = new Set<Key>();
+    const visit = (i: Issue): number => {
+      const hit = depths.get(i.key);
+      if (hit !== undefined) return hit;
+      if (visiting.has(i.key)) return 0;
+      visiting.add(i.key);
+      let depth = 0;
+      for (const b of this.blockers(i)) {
         const x = this.issue(b);
-        return x ? 1 + this.depth(x, [...seen, i.key]) : 1;
-      }),
-    );
+        depth = Math.max(depth, 1 + (x ? visit(x) : 0));
+      }
+      visiting.delete(i.key);
+      depths.set(i.key, depth);
+      return depth;
+    };
+    // Count the edge that loops back, then stop there. Visit in world order so the first plan opened doesn't decide where to stop.
+    for (const i of this.issues) visit(i);
+    this.depthCache = depths;
+    return depths;
   }
 
   /** A plan's issues in travel order: done, being solved, can start, blocked. */
@@ -205,7 +219,7 @@ export class Model {
     const o = { done: 0, pr: 1, ready: 2, blocked: 3 };
     const l = this.issues
       .filter((i) => i.tree && i.plan === plan)
-      .map((issue) => ({ issue, state: this.state(issue), depth: this.depth(issue) }))
+      .map((issue) => ({ issue, state: this.state(issue), depth: this.depths().get(issue.key) ?? 0 }))
       .sort(
         (a, b) =>
           o[a.state] - o[b.state] ||
