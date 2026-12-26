@@ -3,10 +3,13 @@ import { rabbitCommand } from "../shared/logic";
 import type { Run } from "../shared/types";
 import { env } from "./env";
 import { followTick } from "./follow";
-import { changedIds, fetchAll, fetchByIds, fetchTeam, pulses, quota } from "./github";
+import { changedIds, fetchAll, fetchByIds, fetchTeam, lookUp, pulses, quota } from "./github";
 import type { Store } from "./store";
 
 const FULL_EVERY = 24 * 36e5;
+/** A full read that failed is tried again after this long, then twice as long, up to an hour. It costs too much for every minute. */
+const FULL_RETRY = 2 * 60_000;
+const FULL_RETRY_MAX = 36e5;
 /** Raise it when the fragments in github.ts ask for something new, so that everything is read again once. */
 const SHAPE = "4";
 const TRIGGER_TIMEOUT = 20 * 60_000;
@@ -15,6 +18,8 @@ export class Syncer {
   private running: Promise<void> | null = null;
   private again = false;
   private pulse = new Map<string, string>();
+  /** The last full read, if it failed. */
+  private failed: { times: number; until: number; error: string } | null = null;
   constructor(private store: Store) {}
 
   start() {
@@ -56,15 +61,26 @@ export class Syncer {
     }
     let diff = 0;
     let error: string | null = null;
+    const due = !full || store.get("shape") !== SHAPE || +started - +new Date(full) > FULL_EVERY;
+    let all = false;
     try {
       if (!env.githubToken) throw new Error("GITHUB_TOKEN is not set");
       if (quota.remaining < 300 && new Date(quota.resetAt) > started) throw new Error(`Waiting for GitHub's quota until ${quota.resetAt}`);
-      if (!full || store.get("shape") !== SHAPE || +started - +new Date(full) > FULL_EVERY) {
+      all = due && +started >= (this.failed?.until ?? 0);
+      if (all) {
         const team = await fetchTeam(store.team);
         if (team.length) store.setTeam(team);
-        diff += store.saveRaw(await fetchAll(60)).length;
+        const { raws, listed, missed } = await fetchAll(60);
+        // The organization has repos, so this says something about GitHub or the token.
+        if (!listed && store.size) throw new Error("GitHub listed no repositories, so Lines keeps what it had");
+        const { gone, raws: found } = await lookUp(store.missing(raws, missed));
+        diff += store.saveRaw([...raws, ...found], gone).length;
         store.set("shape", SHAPE);
         store.set("fullAt", started.toISOString());
+        this.failed = null;
+      } else if (!full) {
+        // Nothing to go on from until the first full read works.
+        throw new Error(this.failed?.error);
       } else {
         const [a, now] = await Promise.all([changedIds(store.stamp, full), pulses(store.openPullIds())]);
         const ids = new Set(a.ids);
@@ -76,10 +92,15 @@ export class Syncer {
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
       console.error("sync:", error);
+      if (all) {
+        const times = (this.failed?.times ?? 0) + 1;
+        this.failed = { times, until: +started + Math.min(FULL_RETRY_MAX, FULL_RETRY * 2 ** (times - 1)), error };
+      }
     }
     const was = store.sync;
-    store.sync = { at: error ? was.at : started.toISOString(), error, busy: false };
-    if (diff || was.busy || was.error !== error) store.changed();
+    // The changes of the last minute can still arrive when the full read doesn't work, but the user should know.
+    store.sync = { at: error ? was.at : started.toISOString(), error: error ?? this.failed?.error ?? null, busy: false };
+    if (diff || was.busy || was.error !== store.sync.error) store.changed();
     rabbitTick(store);
     followTick(store);
   }

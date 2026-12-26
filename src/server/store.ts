@@ -107,11 +107,14 @@ export class Store {
     this.raws.set(rawKey(r), r);
     this.stamps.set(r.id, r.updatedAt);
   }
-  /** Saves what changed. Returns the keys that are different from before. */
-  saveRaw(list: Raw[]): Key[] {
+  /** Saves what changed, and forgets the records in `gone` that aren't in the list. Returns the keys that are different from before. */
+  saveRaw(list: Raw[], gone: Key[] = []): Key[] {
     // Memory changes only after SQLite has it all. If SQLite takes it back, the next read has to see these as new again.
     const fresh = new Map<Key, Raw>();
     const q = this.db.query("INSERT INTO gh VALUES(?,?) ON CONFLICT(key) DO UPDATE SET json=excluded.json");
+    const del = this.db.query("DELETE FROM gh WHERE key=?");
+    const listed = new Set(list.map(rawKey));
+    const drop = gone.filter((k) => this.raws.has(k) && !listed.has(k));
     this.db.transaction(() => {
       for (const x of list) {
         const k = rawKey(x);
@@ -124,10 +127,23 @@ export class Store {
         q.run(k, j);
         fresh.set(k, r);
       }
+      for (const k of drop) del.run(k);
     })();
     for (const r of fresh.values()) this.keepRaw(r);
-    if (fresh.size) this.derived = null;
-    return [...fresh.keys()];
+    if (drop.length) {
+      for (const k of drop) this.raws.delete(k);
+      // After a rename the same id is here twice for a moment, so its stamp can't just be deleted along with the old key.
+      this.stamps.clear();
+      for (const r of this.raws.values()) this.stamps.set(r.id, r.updatedAt);
+    }
+    const diff = [...fresh.keys(), ...drop];
+    if (diff.length) this.derived = null;
+    return diff;
+  }
+  /** Stored records that aren't in the list, although `expected` says that they should be. */
+  missing(list: Raw[], expected: (r: Raw) => boolean): Raw[] {
+    const listed = new Set(list.map(rawKey));
+    return [...this.raws].filter(([k, r]) => !listed.has(k) && expected(r)).map(([, r]) => r);
   }
   /** When the stored copy of an issue or PR was last updated on GitHub. */
   stamp = (id: string) => this.stamps.get(id);
