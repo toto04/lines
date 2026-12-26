@@ -97,9 +97,7 @@ const readable = <T>(errors: Problem[], data: T) =>
       reviewer !== "requestedReviewer"
     )
       return false;
-    const list = path
-      .slice(0, from + 4)
-      .reduce<unknown>((at, p) => (at as Record<string | number, unknown> | null)?.[p], data);
+    const list = path.slice(0, from + 4).reduce<unknown>((at, p) => (at as Record<string | number, unknown> | null)?.[p], data);
     return Array.isArray(list) && list[entry]?.requestedReviewer === null;
   });
 const wanted = (r: { name: string; isPrivate?: boolean }) => !env.skipRepos.includes(r.name) && (env.privateRepos || !r.isPrivate);

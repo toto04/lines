@@ -95,7 +95,8 @@ class Sim {
       // Like the real one, which throws at anything but a 200.
       update: async (u) => void (await told("dispatch/update", u)),
       sent: async (id, busy, error, reviewBase) => void (await told("dispatch/sent", { id, busy, error, reviewBase })),
-      attempt: async (id, asks, previous) => ((await told("dispatch/attempt", { id, asks, previous })) as unknown as { go: boolean }).go,
+      attempt: async (id, asks, previous) =>
+        this.version < 5 || ((await told("dispatch/attempt", { id, asks, previous })) as unknown as { go: boolean }).go,
       unclear: async (id, how) => void (await told("dispatch/sent", { id, unclear: how })),
     };
     const at = (id: string) => {
