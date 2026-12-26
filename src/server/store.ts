@@ -2,7 +2,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { ACTIVE, connected, isActive, Model } from "../shared/logic";
+import { ACTIVE, connected, isActive, Model, pushedBy } from "../shared/logic";
 import type { Follow, Key, Note, Question, Run, RunKind, Task, World } from "../shared/types";
 import { derive, reviewers } from "./derive";
 import { type Raw, rawKey, tidy } from "./raw";
@@ -11,14 +11,25 @@ import { type Raw, rawKey, tidy } from "./raw";
 export const DISPATCHER = 2;
 /** The first one that can assign issues and settle threads says 3. Both wait for it, everything else goes on. */
 export const DISPATCHER_TIDY = 3;
+/** Reads the PR head at the start of an author round and before sending an automatic review request. */
+export const DISPATCHER_REVIEW_EVIDENCE = 4;
+/**
+ * The first one that says when it begins something, and can look if it happened, says 5. Older ones have a command for
+ * GitHub as soon as they are given it, so for them Lines has to assume that every one they got was begun.
+ */
+export const DISPATCHER_ATTEMPTS = 5;
 const BUSY_WAIT = 5 * 60_000;
 const LONGEST_WAIT = 6 * 36e5;
+/** An attempt whose outcome isn't known yet is worth another look after this. */
+const LOOK_AGAIN = 30_000;
 /** An assignment is worth a day of trying: GitHub can be down, or out of points for this hour. */
 const TRIES = 8;
 const AWAY_AFTER = 45 * 60_000;
 export class NotFound extends Error {}
 export class Conflict extends Error {}
 const now = () => new Date().toISOString();
+/** What Naydra does on GitHub by itself, where other people see it. */
+export const isCommand = (r: Pick<Run, "kind">) => r.kind === "ask-review" || r.kind === "rabbit-trigger";
 const id = (p: string) => p + crypto.randomUUID().replaceAll("-", "").slice(0, 10);
 
 /** A field of a stored document, for SQL. */
@@ -73,7 +84,11 @@ export interface Outgoing {
    */
   type: "say" | "stop" | "wake" | "assign" | "settle";
   text: string;
-  /** For `assign` and `settle`, which are tried again later and later. */
+  /** When Naydra last began a `say` or a `wake`, how often it did, and if the thread showed a question of T3 Code then. */
+  tried?: string;
+  tries?: number;
+  asks?: boolean;
+  /** For `assign` and `settle`, which are tried again later and later, and for messages that may have arrived. */
   notBefore?: string;
   waits?: number;
   errors?: number;
@@ -296,6 +311,7 @@ export class Store {
         at: this.dispatcherAt(),
         old: Number(this.get("dispatcherV") ?? 1) < DISPATCHER,
         behind: Number(this.get("dispatcherV") ?? 1) < DISPATCHER_TIDY,
+        reviewEvidence: Number(this.get("dispatcherV") ?? 1) >= DISPATCHER_REVIEW_EVIDENCE,
       },
       awaySince: this.get("awaySince") ?? new Date(Date.now() - 864e5).toISOString(),
       plans,
@@ -406,6 +422,53 @@ export class Store {
     this.put("runs", { ...this.getRun(i), ...p });
     this.changed();
   }
+  /**
+   * Naydra begins a message or a command for GitHub now. From here on it counts as possibly done, until somebody knows
+   * better. False: nobody wants it any more.
+   */
+  attempt(i: string, asks = false): boolean {
+    const x = this.outbox().find((o) => o.id === i);
+    if (x) {
+      const { notBefore: _, ...rest } = x;
+      this.put("outbox", { ...rest, tried: now(), tries: (x.tries ?? 0) + 1, asks } as Outgoing);
+      return true;
+    }
+    const r = this.runs().find((x) => x.id === i);
+    if (!r || !isCommand(r) || (r.state !== "queued" && r.state !== "working")) return false;
+    if (r.on && this.model().pull(r.on)?.state !== "open") {
+      this.updateRun(i, { state: "reported", summary: "The pull request was closed in the meantime." });
+      return false;
+    }
+    this.updateRun(i, { state: "working", tried: now(), tries: (r.tries ?? 0) + 1, notBefore: null });
+    return true;
+  }
+  /** Naydra can't tell yet if it worked. It gets the job again in a moment, to look. */
+  lookLater(i: string) {
+    const notBefore = new Date(Date.now() + LOOK_AGAIN).toISOString();
+    const x = this.outbox().find((o) => o.id === i);
+    if (x) return this.put("outbox", { ...x, notBefore } as Outgoing);
+    const r = this.runs().find((q) => q.id === i);
+    // Nothing happened, so the time it may take keeps running.
+    if (r && isCommand(r)) this.mark(i, { notBefore });
+  }
+  /** Nobody will find out any more if this message arrived. A second one could do harm, so the user has to look. */
+  lost(i: string) {
+    const x = this.outbox().find((o) => o.id === i);
+    if (!x) return;
+    this.sent(i);
+    const what = x.type === "say" ? "your answer" : "the last message";
+    this.addNote({
+      run: x.run,
+      on: this.getRun(x.run).on,
+      kind: "warning",
+      text: `Naydra couldn't tell if ${what} reached the agent, so it wasn't sent again. Look in its thread in T3 Code.`,
+    });
+  }
+  /** CodeRabbit's command is on the pull request. */
+  posted(i: string) {
+    const r = this.runs().find((x) => x.id === i);
+    if (r?.kind === "rabbit-trigger" && r.state === "working") this.updateRun(i, { posted: now() });
+  }
   /** What the reviewer knows about being asked again. */
   markAsked = (r: Run, asked: boolean) => r.follow && this.mark(r.id, { follow: { ...r.follow, asked } });
   /** The user goes on with an issue that this run gave back. Lines asks again later if nothing comes of it. */
@@ -474,9 +537,13 @@ export class Store {
   }
 
   /** An agent has finished, for good or for now: with a pull request to follow, Lines keeps watching. */
-  report(i: string, p: { summary: string; links?: Run["links"]; failed?: boolean; finished?: boolean; pr?: Key | null }): Run {
+  report(
+    i: string,
+    p: { summary: string; links?: Run["links"]; failed?: boolean; finished?: boolean; pr?: Key | null; pushed?: string },
+  ): Run {
     const r = this.getRun(i);
     const on = !!r.follow && !p.failed && !p.finished;
+    const ended = now();
     const done = this.updateRun(i, {
       state: p.failed ? "failed" : on ? "watching" : "reported",
       summary: p.summary,
@@ -484,7 +551,9 @@ export class Store {
       links: p.links ?? r.links,
       pr: r.pr ?? p.pr ?? null,
       seen: false,
-      ended: now(),
+      ended,
+      reviewRound: undefined,
+      pushed: p.failed ? r.pushed : pushedBy(r, ended, p.pushed),
     });
     // Agents write with the user's name. Without this, the one that fixes wouldn't notice what the one that reviews wrote.
     if (on && done.pr)
@@ -501,6 +570,7 @@ export class Store {
       notBefore: null,
       follow,
       woken: now(),
+      reviewRound: undefined,
       ...(r.thread ? { state: "working" as const } : { state: "queued" as const, brief: text }),
     });
   }

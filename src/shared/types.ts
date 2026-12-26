@@ -45,8 +45,9 @@ export interface Rabbit {
 export interface Review {
   by: string;
   state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED" | "PENDING";
+  /** Their latest review of any kind. It tells if they were asked again since they last said something. */
   at: string;
-  /** When they approved or asked for changes. `at` moves on when they only comment later. */
+  /** When they approved or asked for changes. `at` moves on when they only comment later. It tells if a fix came after it. */
   decided: string;
   /** The commit it looked at. */
   commit: string | null;
@@ -191,9 +192,21 @@ export interface Run {
   seen: boolean;
   /** When Lines told Naydra to settle its thread in T3 Code. Empty again when the thread gets a new message. */
   settled?: string | null;
-  /** When its last turn started, if Lines woke it, and when it ended. Commits in between are the agent's. */
+  /** When its last turn started, if Lines woke it, and when it ended. Commits in between can be anybody's: see `pushed`. */
   woken?: string;
   ended?: string;
+  /** A command for GitHub: when Naydra last began it, how often it did, and when it said that it was done. */
+  tried?: string | null;
+  tries?: number;
+  posted?: string | null;
+  /** It ended as `failed`, but it may have worked: nobody could tell Lines. */
+  unsure?: boolean;
+  /** The PR head read by the dispatcher before it delivered the round, and when delivery was acknowledged. */
+  reviewRound?: { head: string; from: string };
+  /** The newest commit the agent says it pushed, and the bounds of the turn that reported it. */
+  pushed?: { sha: string; from: string; until: string };
+  /** The head and review that prompted an automatic request, or how a job without evidence got here. */
+  reviewRequest?: { head: string; at: string } | "manual" | "discarded";
   /** When the user said that they go on with the issue it gave back. */
   kept?: string;
   created: string;
@@ -235,7 +248,7 @@ export interface World {
    * `old`: it runs a version that can't wake agents or ask for reviews yet. `behind`: it can't assign issues or settle
    * threads yet.
    */
-  dispatcher: { at: string | null; old: boolean; behind?: boolean };
+  dispatcher: { at: string | null; old: boolean; behind?: boolean; reviewEvidence?: boolean };
   /** Start of the time you were away, kept until the next long absence. */
   awaySince: string;
   plans: Plan[];

@@ -2,7 +2,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
-import { keyUrl, type Model, pullIn } from "../shared/logic";
+import { COMMIT_SHA, keyUrl, type Model, pullIn } from "../shared/logic";
 import type { Key, Run } from "../shared/types";
 import { Conflict, NotFound, type Store } from "./store";
 
@@ -261,6 +261,13 @@ function build(store: Store, poke: () => unknown): McpServer {
         summary: z.string().min(10).max(2000),
         links: z.array(link).max(8).default([]),
         pr: key.optional().describe("The pull request you opened"),
+        pushed: z
+          .string()
+          .regex(COMMIT_SHA, "Use the full commit SHA, as git rev-parse prints it")
+          .optional()
+          .describe(
+            "The full SHA of the newest commit that you made and pushed to the pull request in this round. Leave it out if you pushed nothing, and never give somebody else's commit: Lines asks reviewers to look again because of it.",
+          ),
         finished: z.boolean().default(false).describe("Only if Lines watches a pull request for you: stop watching, nothing is left to do"),
         failed: z.boolean().default(false).describe("You couldn't do it. The summary says why."),
       },
@@ -273,6 +280,7 @@ function build(store: Store, poke: () => unknown): McpServer {
         summary: string;
         links: z.infer<typeof link>[];
         pr?: string;
+        pushed?: string;
         finished: boolean;
         failed: boolean;
       }) => {
@@ -289,7 +297,14 @@ function build(store: Store, poke: () => unknown): McpServer {
           });
         }
         const wrote = r.kind === "review" ? null : (a.pr ?? a.links.map((l) => pullIn(l.url)).find((x) => x !== null));
-        const done = store.report(r.id, { summary: a.summary, links: a.links, failed: a.failed, finished: a.finished, pr: wrote ?? null });
+        const done = store.report(r.id, {
+          summary: a.summary,
+          links: a.links,
+          failed: a.failed,
+          finished: a.finished,
+          pr: wrote ?? null,
+          pushed: a.pushed,
+        });
         poke();
         return done.state === "watching"
           ? "The user has your report. End your turn: Lines writes to you here when something happens on the pull request."

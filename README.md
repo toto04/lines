@@ -56,7 +56,8 @@ An agent ends its turn when its work is posted. From then on Lines watches the p
 | You're waiting on | other people                                                                                                 |
 
 - **Handing over an issue** assigns it to you on GitHub once the agent has really started. Whoever was assigned before stays. If you cancel, or the agent fails, it stays yours, and "Things need you" asks if it still is: send another agent, unassign yourself on GitHub, or say "I'm on it". That moves it to "Assigned to you", and Lines asks again after a week without a pull request.
-- **When an agent has made the changes a reviewer asked for**, Lines asks that reviewer to look again, once for each of their reviews. It waits for checks and CodeRabbit, up to 20 minutes, and asks nobody while checks fail. If you pushed the changes yourself, sent an agent for something else, the agent left a thread without an answer, or the request failed, "Ask again" is on your list instead.
+- **When an agent has made the changes a reviewer asked for**, Lines asks that reviewer to look again, once for each of their reviews. It waits for checks and CodeRabbit, up to 20 minutes, and asks nobody while checks fail. Agents push with your account, so the agent reports the full SHA it pushed. Dispatcher version 4 reads the PR head before delivering the round and checks the head and latest review again before sending a request. Missing evidence, changes to the PR while the request waits, or a request that failed or may have failed leave "Ask again" on your list when the PR is ready for another review.
+- **A comment after the fix** doesn't bring "Make changes" back, only a new request for changes does. If that comment is in a thread that is still open, answering it comes before asking for another look.
 - An issue takes one agent at a time. Before you send one, Lines says if somebody else is assigned or has a pull request open.
 - An agent can ask or report before Naydra has registered its thread. Lines keeps the question or report when the thread arrives.
 - An agent that is cancelled, or whose issue or pull request is closed, while Naydra starts it is told to stop.
@@ -67,6 +68,28 @@ An agent ends its turn when its work is posted. From then on Lines watches the p
 - What waited while Naydra was off and has become pointless isn't sent any more.
 - CodeRabbit commands go out one at a time and wait for its rate limit to lift. If a pull request closes or merges while its command is waiting, Lines drops that command and says why.
 - **What isn't over never drops out of sight**, however much has happened since: active runs, open to-dos, questions without an answer, and the runs and notes about anything still open. Only what is over is limited: the page gets the newest 100 runs, 500 to-dos, 200 questions and 300 notes. The rest stays in the database.
+
+## When something breaks on the way
+
+GitHub comments and review requests reach people, and a message starts an agent's turn. So none of them may be lost, sent twice or called a failure when it wasn't one. The dispatcher tells Lines right before it begins, and Lines keeps the time (`deliver()` in `src/dispatcher/dispatch.ts`). It needs no file of its own for that, so it can restart at any moment.
+
+| What is known                       | What happens                                                                                            |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| It was never begun                  | It stays in the queue and goes out with the next poll. A job that fails doesn't stop the ones behind it |
+| It was refused                      | A command has failed, and its run says why                                                              |
+| It's done, but Lines wasn't told    | Only Lines is told again                                                                                |
+| Nobody knows, for example a timeout | The dispatcher looks first. If it isn't there after a minute, it goes out again, five times at most     |
+| Nobody can find out                 | It isn't repeated. The run says "May have worked" and what to check                                     |
+
+- For commands, the dispatcher looks at the pull request's review requests, events and comments. Lines also sees a review request in its own copy of GitHub.
+- For messages, it looks in the T3 Code thread for the job's id, which Lines puts at the end of the text. T3 Code doesn't show a message that still waits behind another turn, so in a busy thread the dispatcher waits until the agent is done. An agent isn't taken for finished in the meantime.
+- What stays open: if the thread showed a question of T3 Code, the message became its answer, and T3 Code doesn't list those. When the dispatcher also restarts before it could tell Lines, nobody can find out. The same goes for a thread with 500 newer messages, or one that can't be read for six hours. Lines then doesn't repeat the message and leaves a warning on the run.
+- If you delete a waiting message from T3 Code's queue in that same moment, it looks as if it never arrived, and is sent again.
+- "Stop" may arrive twice. It only says the same again, and waiting to find out would let the agent go on.
+- An automatic request for another look is compared with GitHub right before every attempt, also before a repeat. After an unknown outcome the dispatcher looks for the request first, because one that arrived has changed the pull request itself. A wake that is only found later passes the commit its round started from on only if there was no other attempt. Otherwise nobody is asked, and "Ask again" stays on your list.
+- Dispatchers before version 5 don't say when they begin. They get such commands once, one at a time and before everything else. If one can't say what happened, Lines waits for GitHub to show it, and calls it unknown after 5 minutes (review requests) or 20 (CodeRabbit). They repeat a message until they have told Lines that they sent it, as before.
+
+`tests/delivery.test.ts` breaks each step once.
 
 `tests/flows.test.ts` plays these journeys, and random ones, against a made-up GitHub and T3 Code.
 

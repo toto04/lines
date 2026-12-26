@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { Refused, type Seen } from "./outcome.ts";
 
 export interface Launch {
   title: string;
@@ -26,6 +27,8 @@ export interface ThreadStatus {
 export interface Threads {
   launch(l: Launch): Promise<string>;
   say(thread: string, text: string): Promise<void>;
+  /** Whether a message with this text in it has arrived. */
+  heard(thread: string, mark: string): Promise<Seen>;
   status(thread: string): Promise<ThreadStatus>;
   /** Takes it off the active list. False if this version of T3 Code can't. */
   settle(thread: string): Promise<boolean>;
@@ -53,6 +56,22 @@ export const exec: Exec = (cmd, stdin) =>
     // A command that ends early closes its input. Its exit code says what went wrong.
     p.stdin?.on("error", () => {}).end(stdin);
   });
+
+/**
+ * What `t3 thread send` says when it certainly didn't send anything. Not in here: "Could not reach the T3 Code server",
+ * which it also says when the connection breaks after the message is through.
+ */
+const NOT_SENT =
+  /\bENOENT\b|No running T3 Code server|This T3 Code server has no|The server refused|was not found|is no longer available|is waiting on|is not a thread id|The message is empty/i;
+/** How many messages back a lost one is looked for. An agent can write a lot in one turn. */
+const LOOK_BACK = 500;
+
+interface Shown {
+  thread: { status: string; activeRunId: string | null; pendingRequestCount: number; link?: string };
+  messages: { role: string; text: string }[];
+}
+const busy = ({ thread: t }: Shown) =>
+  !!t.activeRunId || t.pendingRequestCount > 0 || !["completed", "failed", "error", "interrupted", "cancelled"].includes(t.status);
 
 export interface T3Options {
   /** Folders that hold clones, in order of preference. */
@@ -109,7 +128,23 @@ export class T3 implements Threads {
     return id;
   }
   async say(thread: string, text: string) {
-    await this.exec(["t3", "thread", "send", thread, "-"], text);
+    try {
+      await this.exec(["t3", "thread", "send", thread, "-"], text);
+    } catch (e) {
+      throw NOT_SENT.test(String(e)) ? new Refused(e instanceof Error ? e.message : String(e)) : e;
+    }
+  }
+  private show = async (thread: string, messages: number) =>
+    JSON.parse(await this.exec(["t3", "thread", "show", thread, "--messages", String(messages), "--json"])) as Shown;
+  /**
+   * T3 Code doesn't show a message that still waits behind another turn, so a busy thread proves nothing. When the thread
+   * is free, everything that was queued has had its turn.
+   */
+  async heard(thread: string, mark: string): Promise<Seen> {
+    const d = await this.show(thread, LOOK_BACK);
+    if (d.messages.some((m) => m.role === "user" && m.text.includes(mark))) return "yes";
+    if (busy(d)) return "later";
+    return d.messages.length < LOOK_BACK ? "no" : "never";
   }
   async settle(thread: string) {
     try {
@@ -122,13 +157,10 @@ export class T3 implements Threads {
     }
   }
   async status(thread: string): Promise<ThreadStatus> {
-    const d = JSON.parse(await this.exec(["t3", "thread", "show", thread, "--messages", "4", "--json"])) as {
-      thread: { status: string; activeRunId: string | null; pendingRequestCount: number; link?: string };
-      messages: { role: string; text: string }[];
-    };
-    const { status, activeRunId, pendingRequestCount } = d.thread;
+    const d = await this.show(thread, 4);
+    const { status, pendingRequestCount } = d.thread;
     return {
-      running: !!activeRunId || pendingRequestCount > 0 || !["completed", "failed", "error", "interrupted", "cancelled"].includes(status),
+      running: busy(d),
       waiting: pendingRequestCount > 0,
       link: d.thread.link?.startsWith("https://") ? d.thread.link : null,
       failed: status !== "completed",

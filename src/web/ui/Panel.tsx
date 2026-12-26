@@ -227,7 +227,7 @@ const Runs = ({ m, k }: { m: Model; k: Key }) => {
   return l.length ? (
     <Block title="Agents on this">
       {l.map((r) => (
-        <Mini key={r.id} k={`run:${r.id}`} act={r.state === "watching" ? "wait" : r.state === "failed" ? "fix" : "agent"}>
+        <Mini key={r.id} k={`run:${r.id}`} act={r.state === "watching" ? "wait" : r.state === "failed" && !r.unsure ? "fix" : "agent"}>
           {KIND[r.kind]}: {face(r)[1]}
         </Mini>
       ))}

@@ -29,7 +29,8 @@ const FACE: Record<Run["state"], [Action, string]> = {
   cancelled: ["stop", "Cancelled"],
 };
 /** What a run looks like now, as an action and two or three words. */
-export const face = (r: Run): [Action, string] => (r.waiting ? ["agent", "Needs you in T3 Code"] : FACE[r.state]);
+export const face = (r: Run): [Action, string] =>
+  r.waiting ? ["agent", "Needs you in T3 Code"] : r.unsure ? ["agent", "May have worked"] : FACE[r.state];
 
 /** The pull request a run opened or takes care of, with what it needs now. */
 export function PullLine({ m, k }: { m: Model; k: string }) {

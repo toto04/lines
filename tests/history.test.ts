@@ -211,16 +211,18 @@ describe("what is over", () => {
       }),
     );
     s.setTeam(["anna"]);
-    s.set("dispatcherV", "3");
+    s.set("dispatcherV", "5");
+    // The agent has to name the commit it pushed: without that, nobody is asked anyway.
+    const pushed = { sha: s.model().pull("web#2")?.head ?? "", from: at(3), until: at(5) };
     s.sync.at = new Date().toISOString();
     write(
       s.db,
       "runs",
-      run("wrote", 2, { kind: "look-after", pr: "web#2", ended: at(5) }),
+      run("wrote", 2, { kind: "look-after", pr: "web#2", ended: at(5), pushed }),
       run("asked", 6, { kind: "ask-review", on: "web#2", brief: "anna" }),
       ...later(run).slice(1),
       // Older code could drop the request even when it still knew about the agent's work.
-      run("other-fix", 1000, { kind: "look-after", pr: "web#2", ended: at(5) }),
+      run("other-fix", 1000, { kind: "look-after", pr: "web#2", ended: at(5), pushed }),
     );
     expect(
       s
