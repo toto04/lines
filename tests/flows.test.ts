@@ -95,8 +95,8 @@ class Sim {
       // Like the real one, which throws at anything but a 200.
       update: async (u) => void (await told("dispatch/update", u)),
       sent: async (id, busy, error, reviewBase) => void (await told("dispatch/sent", { id, busy, error, reviewBase })),
-      attempt: async (id, asks, previous) =>
-        this.version < 5 || ((await told("dispatch/attempt", { id, asks, previous })) as unknown as { go: boolean }).go,
+      attempt: async (id, asks, previous, priorComments) =>
+        this.version < 5 || ((await told("dispatch/attempt", { id, asks, previous, priorComments })) as unknown as { go: boolean }).go,
       unclear: async (id, how) => void (await told("dispatch/sent", { id, unclear: how })),
     };
     const at = (id: string) => {
@@ -177,7 +177,10 @@ class Sim {
           };
         },
         {
-          commented: async (repo, number, body) => this.commands.includes(`${repo}#${number} ${body}`),
+          priorComments: async (repo, number, body) =>
+            this.commands.flatMap((c, i) => (c === `${repo}#${number} ${body}` ? [String(i)] : [])),
+          commented: async (repo, number, body, _since, prior = []) =>
+            this.commands.some((c, i) => c === `${repo}#${number} ${body}` && !prior.includes(String(i))),
           asked: async (repo, number, login) => !!this.pr(`${repo}#${number}`).requested?.includes(login),
         },
       );

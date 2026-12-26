@@ -39,6 +39,7 @@ export interface Job {
   asks?: boolean;
   /** A command timed out. Look for its outcome without sending it again. */
   checkOnly?: boolean;
+  priorComments?: string[];
   reviewRound?: boolean;
   reviewRequest?: { head: string; at: string; updated: string };
 }
@@ -94,7 +95,12 @@ const Body = {
       .max(500)
       .optional(),
   }),
-  attempt: z.object({ id: z.string(), asks: z.boolean().optional(), previous: z.iso.datetime().optional() }),
+  attempt: z.object({
+    id: z.string(),
+    asks: z.boolean().optional(),
+    previous: z.iso.datetime().optional(),
+    priorComments: z.array(z.string()).optional(),
+  }),
   sent: z.object({
     id: z.string(),
     busy: z.boolean().optional(),
@@ -207,7 +213,14 @@ export function createApp(o: AppOptions) {
     for (const r of store.activeRuns()) {
       const at = place(r.on);
       if (isCommand(r)) {
-        const job: Job = { type: r.kind === "ask-review" ? "ask-review" : "comment", id: r.id, run: r.id, text: r.brief, ...at };
+        const job: Job = {
+          type: r.kind === "ask-review" ? "ask-review" : "comment",
+          id: r.id,
+          run: r.id,
+          text: r.brief,
+          ...at,
+          ...(r.priorComments ? { priorComments: r.priorComments } : {}),
+        };
         if (r.kind === "ask-review") {
           const request = r.reviewRequest;
           const mine = request === "manual";
@@ -218,7 +231,7 @@ export function createApp(o: AppOptions) {
           // The first job that fails takes the rest with it there. So one at a time, and before everything else.
           if (r.state !== "queued" || out.some((x) => x.type === "comment" || x.type === "ask-review")) continue;
           if (store.attempt(r.id)) out.unshift(job);
-        } else if (r.state === "queued") out.push(job);
+        } else if (r.state === "queued" && !(r.notBefore && r.notBefore > now)) out.push(job);
         else if (r.state === "working" && !r.posted && !(r.notBefore && r.notBefore > now))
           out.push({ ...job, tried: r.tried ?? r.updated, tries: r.tries });
       } else if (r.state === "queued" && !(r.notBefore && r.notBefore > now) && !(blind && r.tried)) {
@@ -242,6 +255,7 @@ export function createApp(o: AppOptions) {
           text: r.brief,
           tried: r.tried,
           checkOnly: true,
+          ...(r.priorComments ? { priorComments: r.priorComments } : {}),
         });
       }
     }
@@ -467,8 +481,8 @@ export function createApp(o: AppOptions) {
       only("agent");
       if (at === "GET /api/dispatch/poll") return json(await poll(req.signal, url.searchParams.get("v") ?? "1"));
       if (at === "POST /api/dispatch/attempt") {
-        const { id, asks, previous } = await read(req, Body.attempt);
-        return json({ go: store.attempt(id, asks ?? false, previous) });
+        const { id, asks, previous, priorComments } = await read(req, Body.attempt);
+        return json({ go: store.attempt(id, asks ?? false, previous, priorComments) });
       }
       if (at === "POST /api/dispatch/sent") {
         const s = await read(req, Body.sent);

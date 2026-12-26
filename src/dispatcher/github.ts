@@ -33,17 +33,19 @@ export class GitHub {
   comment = async (repo: string, number: number, body: string) => {
     await this.write(["gh", "pr", "comment", String(number), "--repo", `${this.org}/${repo}`, "--body", body]);
   };
-  /** Whether the user's account has posted this since then. Anybody else could write the same words. */
-  commented = async (repo: string, number: number, body: string, since: string): Promise<boolean> => {
+  /** Matching comments by the user's account. An older copy in the clock-skew window is kept out of the next lookup. */
+  priorComments = async (repo: string, number: number, body: string, since: string): Promise<string[]> => {
     const me = await this.me();
     const at = from(since);
     const path = `repos/${this.org}/${repo}/issues/${number}/comments?per_page=100&since=${at}`;
-    const jq = `.[] | select(.created_at >= "${at}") | [.user.login, .body] | @json`;
-    return lines(await this.exec(["gh", "api", "--paginate", path, "--jq", jq])).some((l) => {
-      const [by, text] = JSON.parse(l) as [string, string];
-      return by === me && text.trim() === body;
+    const jq = `.[] | select(.created_at >= "${at}") | [(.id | tostring), .user.login, .body] | @json`;
+    return lines(await this.exec(["gh", "api", "--paginate", path, "--jq", jq])).flatMap((l) => {
+      const [id, by, text] = JSON.parse(l) as [string, string, string];
+      return by === me && text.trim() === body ? [id] : [];
     });
   };
+  commented = async (repo: string, number: number, body: string, since: string, prior: string[] = []) =>
+    (await this.priorComments(repo, number, body, since)).some((id) => !prior.includes(id));
 
   askReview = async (repo: string, number: number, login: string) => {
     const path = `repos/${this.org}/${repo}/pulls/${number}/requested_reviewers`;

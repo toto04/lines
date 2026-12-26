@@ -9,7 +9,7 @@ export interface Lines {
    * Puts an attempt on record right before it's made. False: it isn't wanted any more. `asks`: the thread shows a question,
    * so the message will answer it.
    */
-  attempt(id: string, asks?: boolean, previous?: string): Promise<boolean>;
+  attempt(id: string, asks?: boolean, previous?: string, priorComments?: string[]): Promise<boolean>;
   /** An attempt may have worked. `later`: worth another look. `never`: nobody can tell any more. */
   unclear(id: string, how: "later" | "never"): Promise<void>;
   update(u: {
@@ -39,7 +39,8 @@ export type AssignMe = (repo: string, number: number, me: string) => Promise<voi
 
 /** Finds out if something that may have happened did. */
 export interface Lookup {
-  commented(repo: string, number: number, body: string, since: string): Promise<boolean>;
+  priorComments(repo: string, number: number, body: string, since: string): Promise<string[]>;
+  commented(repo: string, number: number, body: string, since: string, prior?: string[]): Promise<boolean>;
   asked(repo: string, number: number, login: string, since: string): Promise<boolean>;
 }
 /** What the dispatcher remembers about an attempt that Lines has on record. After a restart it's `unknown`. */
@@ -54,6 +55,11 @@ interface Attempt {
   first: boolean;
   /** When it last mattered. An attempt that Lines has dropped isn't offered again, so it gets old. */
   seen: number;
+}
+interface Ready {
+  asks: boolean;
+  base?: string;
+  priorComments?: string[];
 }
 
 /** The only comments the dispatcher posts by itself. Anything else goes through an agent. */
@@ -100,7 +106,7 @@ export class Dispatcher {
     askReview: AskReview = async () => {},
     assignMe: AssignMe = async () => {},
     readReviewPull?: ReadReviewPull,
-    lookup: Lookup = { commented: async () => false, asked: async () => false },
+    lookup: Lookup = { priorComments: async () => [], commented: async () => false, asked: async () => false },
   ) {
     this.lines = lines;
     this.t3 = t3;
@@ -152,7 +158,7 @@ export class Dispatcher {
        * The last check before every attempt, also before a repeat. False: not now, and Lines knows. `asks`: the thread shows
        * a question.
        */
-      ready?(): Promise<false | { asks: boolean; base?: string }>;
+      ready?(): Promise<false | Ready>;
     },
   ): Promise<boolean> {
     // Without an attempt on record at Lines, whatever is remembered here is about an earlier one.
@@ -190,19 +196,20 @@ export class Dispatcher {
       // It didn't happen, so it can be done again. Not forever, though.
       if ((j.tries ?? 0) >= TRIES) throw new Refused(`It didn't arrive in ${j.tries} attempts.`);
     }
-    const ready: false | { asks: boolean; base?: string } = o.ready ? await o.ready() : { asks: false };
+    const ready = o.ready ? await o.ready() : { asks: false };
     if (!ready) return false;
     const a: Attempt = {
       run: j.run,
       state: "none",
       since: new Date().toISOString(),
-      ...ready,
+      asks: ready.asks,
+      base: ready.base,
       first: !j.tried,
       seen: Date.now(),
     };
     this.attempts.set(j.id, a);
     // If the answer gets lost, Lines has an attempt on record that was never made. `none` remembers that.
-    if (!(await this.lines.attempt(j.id, ready.asks, j.tried))) {
+    if (!(await this.lines.attempt(j.id, ready.asks, j.tried, ready.priorComments))) {
       this.attempts.delete(j.id);
       return false;
     }
@@ -298,8 +305,19 @@ export class Dispatcher {
         "The comment wasn't posted.",
         RABBIT_COMMANDS.has(text) && !!repo && !!number,
         {
+          ready: async () => {
+            if (j.tried) return { asks: false };
+            try {
+              const priorComments = await this.lookup.priorComments(repo, number, text, new Date().toISOString());
+              return { asks: false, priorComments };
+            } catch (e) {
+              console.error("look:", say(e));
+              await this.lines.unclear(j.id, "later");
+              return false;
+            }
+          },
           send: () => this.comment(repo, number, text),
-          look: async (a) => ((await this.lookup.commented(repo, number, text, a.since)) ? "yes" : "no"),
+          look: async (a) => ((await this.lookup.commented(repo, number, text, a.since, j.priorComments)) ? "yes" : "no"),
         },
         () => this.lines.sent(j.id),
       );

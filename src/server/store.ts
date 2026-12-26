@@ -441,7 +441,7 @@ export class Store {
    * Naydra begins a message or a command for GitHub now. From here on it counts as possibly done, until somebody knows
    * better. False: nobody wants it any more.
    */
-  attempt(i: string, asks?: boolean, previous?: string): boolean {
+  attempt(i: string, asks?: boolean, previous?: string, priorComments?: string[]): boolean {
     // Another poll may have handed out the same job. Only the dispatcher that advances its attempt can send it.
     const tried = new Date(Math.max(Date.now(), previous ? Date.parse(previous) + 1 : 0)).toISOString();
     const x = this.outbox().find((o) => o.id === i);
@@ -465,7 +465,8 @@ export class Store {
       this.updateRun(i, { state: "reported", summary: "The pull request was closed in the meantime." });
       return false;
     }
-    this.updateRun(i, { state: "working", tried, tries: (r.tries ?? 0) + 1, notBefore: null });
+    const prior = r.kind === "rabbit-trigger" && r.state === "queued" ? { priorComments } : {};
+    this.updateRun(i, { state: "working", tried, tries: (r.tries ?? 0) + 1, notBefore: null, ...prior });
     return true;
   }
   /** Naydra can't tell yet if it worked. It gets the job again in a moment, to look. */

@@ -46,7 +46,8 @@ class Rig {
       poll: () => this.call("GET", `poll?v=${this.version}`) as never,
       update: async (u) => void (await this.call("POST", "update", u)),
       sent: async (id, busy, error) => void (await this.call("POST", "sent", { id, busy, error })),
-      attempt: async (id, asks, previous) => ((await this.call("POST", "attempt", { id, asks, previous })) as { go: boolean }).go,
+      attempt: async (id, asks, previous, priorComments) =>
+        ((await this.call("POST", "attempt", { id, asks, previous, priorComments })) as { go: boolean }).go,
       unclear: async (id, how) => void (await this.call("POST", "sent", { id, unclear: how })),
     };
     this.d = this.restart();
@@ -106,9 +107,13 @@ class Rig {
       undefined,
       undefined,
       {
-        commented: async (repo, n, body, since) => {
+        priorComments: async (repo, n, body, since) =>
+          this.comments.flatMap((c, i) =>
+            c.what === `${repo}#${n} ${body}` && Date.parse(c.at) >= Date.parse(since) - 30_000 ? [String(i)] : [],
+          ),
+        commented: async (repo, n, body, since, prior = []) => {
           await this.act("look", () => {});
-          return this.comments.some((c) => c.what === `${repo}#${n} ${body}` && c.at >= since);
+          return this.comments.some((c, i) => c.what === `${repo}#${n} ${body}` && c.at >= since && !prior.includes(String(i)));
         },
         asked: async (repo, n, login, since) => {
           await this.act("look", () => {});
@@ -189,6 +194,18 @@ describe("a command for GitHub", () => {
     Object.assign(x.lines, { sent, update });
     await x.restart().batch(second.jobs);
     expect([x.heard.length, x.asked.length, x.comments.length]).toEqual([1, 1, 1]);
+  });
+  test("an identical CodeRabbit comment already on the pull request can't confirm a new attempt", async () => {
+    const x = new Rig();
+    const id = await order(x, COMMANDS[1]);
+    x.comments.push({ what: "web#1 @coderabbitai review", at: now() });
+    x.before.comment = new Error("HTTP 502: Bad Gateway");
+    await x.turn(0);
+    x.before = {};
+    x.restart();
+    await x.turn(70);
+    expect(x.comments).toHaveLength(2);
+    expect(x.run(id).posted).toBeString();
   });
   describe.each(COMMANDS)("$type", (c) => {
     test("is only acknowledged again when that is what failed", async () => {
@@ -695,7 +712,7 @@ describe("the GitHub commands", () => {
   });
   test("find a comment only if the user's account wrote it", async () => {
     const by = (login: string) =>
-      gh((c) => (c.includes("api user") ? "me\n" : `${JSON.stringify([login, "@coderabbitai review"])}\n`)).gh.commented(
+      gh((c) => (c.includes("api user") ? "me\n" : `${JSON.stringify(["1", login, "@coderabbitai review"])}\n`)).gh.commented(
         "web",
         1,
         "@coderabbitai review",

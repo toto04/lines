@@ -200,6 +200,8 @@ export interface Run {
   tries?: number;
   /** When Naydra said it posted the CodeRabbit command. */
   posted?: string | null;
+  /** Matching GitHub comments already present before this CodeRabbit command. */
+  priorComments?: string[];
   /** It ended as `failed`, but it may have worked: nobody could tell Lines. */
   unsure?: boolean;
   /** The PR head read by the dispatcher before it delivered the round, and when delivery was acknowledged. */
