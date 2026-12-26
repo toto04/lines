@@ -10,7 +10,7 @@ import { followTick } from "../src/server/follow";
 import type { Store } from "../src/server/store";
 import { rabbitTick } from "../src/server/sync";
 import { isActive } from "../src/shared/logic";
-import type { Run } from "../src/shared/types";
+import type { Run, Widget } from "../src/shared/types";
 import { issue, pull, store } from "./helpers";
 
 type P = Omit<NonNullable<Parameters<typeof pull>[1]>, "reviews" | "threads"> & {
@@ -134,9 +134,20 @@ class Sim {
   }
   async call(method: string, path: string, body?: unknown) {
     const res = await this.app(
-      new Request(`http://x${path}`, { method, headers: { "x-lines": "1" }, body: body ? JSON.stringify(body) : undefined }),
+      new Request(`http://x${path}`, {
+        method,
+        headers: { "x-lines": "1", "content-type": "application/json", accept: "application/json, text/event-stream" },
+        body: body ? JSON.stringify(body) : undefined,
+      }),
     );
     return { status: res.status, body: (await res.json()) as unknown };
+  }
+  async mcp<T>(name: string, args: unknown): Promise<T> {
+    const r = await this.call("POST", "/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
+    expect(r.status).toBe(200);
+    const { result } = r.body as { result: { content: { text: string }[]; isError?: boolean } };
+    expect(result.isError).toBeFalsy();
+    return JSON.parse(result.content[0]?.text ?? "");
   }
   /** The user presses something. Fails loudly unless told that it may be refused. */
   async press(path: string, body: unknown = {}, ok = true) {
@@ -757,6 +768,46 @@ describe("the user's own work, and other people's", () => {
     x.push(k);
     await x.tick();
     expect(x.why(k)).toMatchObject({ verb: "Merge", why: "approved before the newest commits, checks pass" });
+  });
+  test("an approved pull request can be merged when all its to-dos are done", async () => {
+    const x = new Sim();
+    const k = x.addPull({ author: "me", decision: "APPROVED" });
+    const issueKey = "web#1";
+    x.addIssue(issueKey);
+    x.read();
+    const add = (title: string, who: string) =>
+      x.mcp<{ id: string }>("lines_todo", { title, who, why: "A required check", on: k, gates: [k, issueKey] });
+    const manual = await add("Verify the import", "You");
+    await x.tick(1);
+    const external = await add("Confirm the date", "Anna");
+    const widget = async () => (await x.call("GET", "/api/widget")).body as Widget;
+    const need = () => {
+      const m = x.s.model();
+      const p = m.pull(k);
+      if (!p) throw new Error(`Missing ${k}`);
+      return m.need(p);
+    };
+    const blocked = async (why: string) => {
+      expect(need()).toMatchObject({ act: "wait", why });
+      expect(x.where(k)).toEqual(["wait"]);
+      expect(x.where(issueKey)).toEqual([]);
+      expect(x.why(k).why).toBe(why);
+      const w = await widget();
+      expect(w.counts.merge).toBeUndefined();
+      expect(w.next.some((d) => d.key === k)).toBe(false);
+      expect(await x.mcp("lines_context", { key: k })).toMatchObject({ needs: { action: "Waiting", why } });
+    };
+    await blocked("waits on Confirm the date, Verify the import");
+    await x.press(`tasks/${external.id}`, { state: "asked" });
+    await x.press(`tasks/${manual.id}`, { state: "done" });
+    await blocked("waits on Confirm the date");
+    await x.press(`tasks/${external.id}`, { state: "done" });
+    expect(need()).toMatchObject({ act: "merge" });
+    expect(x.where(k)).toEqual(["todo"]);
+    expect(x.where(issueKey)).toEqual(["ready"]);
+    expect(x.why(k).verb).toBe("Merge");
+    expect(await widget()).toMatchObject({ counts: { merge: 1 }, next: [{ key: k, action: "merge" }] });
+    expect(await x.mcp("lines_context", { key: k })).toMatchObject({ needs: { action: "Merge" } });
   });
   test("a draft that an agent works on is with the agents, not among what can wait", async () => {
     const x = new Sim();

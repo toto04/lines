@@ -149,8 +149,7 @@ export class Model {
   state(i: Issue): IssueState {
     if (!i.open) return "done";
     if (this.solving(i.key).some((p) => p.state === "open")) return "pr";
-    const waits = this.w.tasks.some((t) => t.state !== "done" && t.gates.includes(i.key));
-    return waits || this.blockers(i).length ? "blocked" : "ready";
+    return this.gatesOn(i.key).length || this.blockers(i).length ? "blocked" : "ready";
   }
 
   /** Every open issue that can't finish before this one. */
@@ -236,13 +235,14 @@ export class Model {
     if (this.approved(p)) {
       const by = p.reviews.filter((r) => r.state === "APPROVED" && this.w.team.includes(r.by));
       const how = by.length && by.every((r) => r.commit && r.commit !== p.head) ? "approved before the newest commits" : "approved";
-      return open
-        ? A("fix", "Answer", `${how}, with ${plural(open, "open comment")}`)
-        : A(
-            "merge",
-            "Merge",
-            p.checks === "PENDING" ? `${how}, checks are running` : p.checks ? `${how}, checks pass` : `${how}, no checks`,
-          );
+      if (open) return A("fix", "Answer", `${how}, with ${plural(open, "open comment")}`);
+      const gates = this.gatesOn(p.key);
+      if (gates.length) return A("wait", "Waiting", `waits on ${gates.map((t) => t.title).join(", ")}`, []);
+      return A(
+        "merge",
+        "Merge",
+        p.checks === "PENDING" ? `${how}, checks are running` : p.checks ? `${how}, checks pass` : `${how}, no checks`,
+      );
     }
     if (p.threads) return A("fix", "Answer", plural(open, "open comment"));
     if (p.rabbit?.open) return A("fix", "Answer rabbit", `${plural(p.rabbit.open, "CodeRabbit comment")} open`);
@@ -366,6 +366,8 @@ export class Model {
         else if (p.author === u) parked.push(x);
         else if (p.requested.includes(u) && n.act === "draft")
           wait.push({ ...x, act: "wait", on: p.author, why: "has to finish the draft" });
+      } else if (n.act === "wait") {
+        if (p.author === u || asked) wait.push(x);
       } else if (n.by.includes(u)) {
         // Somebody else wanted changes, but this one hasn't read it yet.
         if (n.verb === "Look again" && !p.reviews.some((r) => r.by === u))
@@ -556,6 +558,7 @@ export class Model {
       .sort((a, b) => b.weight - a.weight);
   }
 
+  gatesOn = (k: Key) => this.w.tasks.filter((t) => t.state !== "done" && t.gates.includes(k));
   tasksOn = (k: Key) => this.w.tasks.filter((t) => t.from === k || t.gates.includes(k));
   runsOn = (k: Key) => this.w.runs.filter((r) => (r.on === k || r.pr === k) && r.kind !== "ask-review");
   /** Logins whose review request is on its way to GitHub. */

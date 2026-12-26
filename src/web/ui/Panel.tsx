@@ -440,10 +440,7 @@ function PullBody({ p }: { p: Pull }) {
   const opens = uniq(p.closes.flatMap(m.dependents));
   const road = m.plans.get(p.plan)?.road;
   const steps: Step[] = [
-    ...m
-      .tasksOn(p.key)
-      .filter((t) => t.gates.includes(p.key) && t.state !== "done")
-      .map((t) => ({ k: `task:${t.id}`, rel: `needs an answer from ${t.who}`, dash: true })),
+    ...m.gatesOn(p.key).map((t) => ({ k: `task:${t.id}`, rel: `needs an answer from ${t.who}`, dash: true })),
     { k: p.key, rel: `this pull request, ${refText(p.key)}`, me: true },
     ...p.closes.map((c) => ({ k: c, rel: "closes" })),
     ...opens.slice(0, 6).map((d) => ({ k: d, rel: "then opens the way to", dash: true })),
@@ -528,7 +525,7 @@ function IssueBody({ i }: { i: Issue }) {
   const m = useModel();
   const st = m.state(i);
   const tasks = m.tasksOn(i.key).filter((t) => t.state !== "done");
-  const gates = tasks.filter((t) => t.gates.includes(i.key));
+  const gates = m.gatesOn(i.key);
   const blockers = m.blockers(i);
   const waits = blockers.length + gates.length;
   const B: Record<typeof st, [Action, string, string]> = {
