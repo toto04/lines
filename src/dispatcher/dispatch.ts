@@ -116,7 +116,7 @@ export class Dispatcher {
     let first: unknown;
     const held = new Set<string>();
     for (const j of jobs) {
-      if (held.has(j.run) || (j.thread && held.has(j.thread))) continue;
+      if (j.type !== "stop" && (held.has(j.run) || (j.thread && held.has(j.thread)))) continue;
       try {
         await this.run(j);
       } catch (e) {
@@ -385,11 +385,11 @@ export class Dispatcher {
 
   /** An agent that stops without reporting shouldn't look busy forever. Two looks in a row, so an answer has time to arrive. */
   async watch(list: Watched[]): Promise<void> {
-    for (const { run, thread, waiting, link } of list) {
+    for (const { run, thread, waiting, link, delivering } of list) {
       try {
         const s = await this.t3.status(thread);
         if (s.waiting !== waiting || (s.link && !link)) await this.lines.update({ run, waiting: s.waiting, link: s.link ?? undefined });
-        if (s.running) {
+        if (s.running || delivering) {
           this.idle.delete(run);
           continue;
         }
