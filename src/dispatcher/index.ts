@@ -1,6 +1,7 @@
 /** Runs on plain Node as well as Bun: no dependencies, only syntax Node can strip, and imports with their extension. */
 import { setTimeout as sleep } from "node:timers/promises";
-import { type AskReview, type AssignMe, type Comment, Dispatcher, type Lines } from "./dispatch.ts";
+import { Dispatcher, type Lines, Unreachable } from "./dispatch.ts";
+import { GitHub } from "./github.ts";
 import { relay } from "./relay.ts";
 import { exec, T3 } from "./t3.ts";
 
@@ -27,59 +28,27 @@ async function api<T>(path: string, body?: unknown): Promise<T> {
     body: body ? JSON.stringify(body) : undefined,
     redirect: "manual",
     signal: AbortSignal.timeout(60_000),
+  }).catch((e: Error) => {
+    throw new Unreachable(`Lines can't be reached. ${e.message}`);
   });
   if (!res.ok)
-    throw new Error(
+    throw new (res.status >= 500 || res.status < 400 ? Unreachable : Error)(
       `Lines answered ${res.status}${res.status >= 300 && res.status < 400 ? " (Cloudflare Access refused the service token)" : ""}`,
     );
   return (await res.json()) as T;
 }
 const lines: Lines = {
-  // Lines keeps back what a version can't do yet: 2 can wake agents and ask for reviews, 3 can assign and settle.
-  poll: () => api("poll?v=3"),
+  // Lines keeps back what a version can't do yet: 2 can wake agents and ask for reviews, 3 can assign and settle. 4 checks
+  // the PR head for automatic review requests. 5 says when it begins something, so Lines doesn't have to guess what
+  // happened to it.
+  poll: () => api("poll?v=5"),
+  attempt: async (id, asks, previous, observed) => (await api<{ go: boolean }>("attempt", { id, asks, previous, ...observed })).go,
+  unclear: async (id, how) => void (await api("sent", { id, unclear: how })),
   update: async (u) => void (await api("update", u)),
-  sent: async (id, busy, error) => void (await api("sent", { id, busy, error })),
+  sent: async (id, busy, error, reviewBase) => void (await api("sent", { id, busy, error, reviewBase })),
 };
-const comment: Comment = async (repo, number, body) => {
-  await exec(["gh", "pr", "comment", String(number), "--repo", `${org}/${repo}`, "--body", body]);
-};
-
-const askReview: AskReview = async (repo, number, login) => {
-  await exec([
-    "gh",
-    "api",
-    "--silent",
-    "--method",
-    "POST",
-    `repos/${org}/${repo}/pulls/${number}/requested_reviewers`,
-    "-f",
-    `reviewers[]=${login}`,
-  ]);
-};
-
-let login = "";
-const assignMe: AssignMe = async (repo, number, me) => {
-  login ||= (await exec(["gh", "api", "user", "--jq", ".login"])).trim();
-  if (login.toLowerCase() !== me.toLowerCase()) throw new Error(`Naydra is signed in to GitHub as ${login}, not as ${me}`);
-  const path = `repos/${org}/${repo}/issues/${number}/assignees`;
-  const now = await exec(["gh", "api", "--method", "POST", path, "-f", `assignees[]=${login}`, "--jq", ".assignees[].login"]);
-  // GitHub says yes and leaves out whoever can't be assigned.
-  if (!now.split("\n").includes(login)) throw new Error(`GitHub didn't accept ${login} for ${repo}#${number}`);
-};
-
-const branches = new Map<string, string>();
-async function defaultBranch(repo: string): Promise<string> {
-  const hit = branches.get(repo);
-  if (hit) return hit;
-  const name = (
-    await exec(["gh", "repo", "view", `${org}/${repo}`, "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"])
-  ).trim();
-  if (!name) throw new Error(`Couldn't read ${repo}'s default branch`);
-  branches.set(repo, name);
-  return name;
-}
-
-const d = new Dispatcher(lines, new T3(), comment, defaultBranch, askReview, assignMe);
+const gh = new GitHub(org, exec);
+const d = new Dispatcher(lines, new T3(), gh.comment, gh.defaultBranch, gh.askReview, gh.assign, gh.readReviewPull, gh);
 console.log(`Dispatcher: ${base} → T3 Code`);
 // Optional: the Lines MCP server for the agents on this machine, at http://127.0.0.1:<port>/mcp.
 const port = process.env.LINES_MCP_PORT;
@@ -89,7 +58,7 @@ let wait = 0;
 for (;;) {
   try {
     const { jobs, watch } = await lines.poll();
-    for (const j of jobs) await d.run(j);
+    await d.batch(jobs);
     // Only now: a job that fails is tried again after longer and longer waits, which gives T3 Code time to restart.
     wait = 0;
     if (Date.now() - looked > 20_000) {

@@ -2,7 +2,7 @@
 import { AnimatePresence, animate, type MotionValue, motion, useIsPresent, useMotionValue } from "motion/react";
 import { type ReactNode, type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { age, asks, doing, isActive, type Model, plural, refText, uniq } from "../../shared/logic";
-import type { Action, Issue, Key, Pull, RunKind, Task } from "../../shared/types";
+import type { Action, Issue, Key, OpenRoadmapRoot, Pull, RunKind, Task } from "../../shared/types";
 import { back, calm, close, send, set, toast, useModel, useUI } from "../state";
 import { face, KIND, PullLine, RunCard } from "../views/Agents";
 import {
@@ -227,7 +227,7 @@ const Runs = ({ m, k }: { m: Model; k: Key }) => {
   return l.length ? (
     <Block title="Agents on this">
       {l.map((r) => (
-        <Mini key={r.id} k={`run:${r.id}`} act={r.state === "watching" ? "wait" : r.state === "failed" ? "fix" : "agent"}>
+        <Mini key={r.id} k={`run:${r.id}`} act={r.state === "watching" ? "wait" : r.state === "failed" && !r.unsure ? "fix" : "agent"}>
           {KIND[r.kind]}: {face(r)[1]}
         </Mini>
       ))}
@@ -254,11 +254,15 @@ function PlanBody({ id }: { id: string }) {
   const open = m.pulls.filter((x) => x.plan === id && x.state === "open");
   const tasks = m.w.tasks.filter((t) => t.plan === id && t.state !== "done");
   const now = m.line(id).filter((s) => s.state === "ready" || s.state === "pr");
+  const over = m.finished(id);
   return (
     <>
       <div className="crest" style={planStyle(p)}>
         <Ring id={id} size="l" />
-        <h2>{p?.name}</h2>
+        <div>
+          <h2>{p?.name}</h2>
+          {over && <p className="soft">Finished {age(over, m.now)}</p>}
+        </div>
       </div>
       {p?.road && <Strip id={id} max={14} />}
       <div className="btns">
@@ -440,14 +444,11 @@ function PullBody({ p }: { p: Pull }) {
   const opens = uniq(p.closes.flatMap(m.dependents));
   const road = m.plans.get(p.plan)?.road;
   const steps: Step[] = [
-    ...m
-      .tasksOn(p.key)
-      .filter((t) => t.gates.includes(p.key) && t.state !== "done")
-      .map((t) => ({ k: `task:${t.id}`, rel: `needs an answer from ${t.who}`, dash: true })),
+    ...m.gatesOn(p.key).map((t) => ({ k: `task:${t.id}`, rel: `needs an answer from ${t.who}`, dash: true })),
     { k: p.key, rel: `this pull request, ${refText(p.key)}`, me: true },
     ...p.closes.map((c) => ({ k: c, rel: "closes" })),
     ...opens.slice(0, 6).map((d) => ({ k: d, rel: "then opens the way to", dash: true })),
-    { k: `plan:${p.plan}`, rel: road && p.via !== "closes" ? "probably part of" : "part of" },
+    { k: `plan:${p.plan}`, rel: road && p.via !== "closes" && p.via !== "says" ? "probably part of" : "part of" },
   ];
   const reviewers = uniq([...p.requested, ...p.reviews.map((r) => r.by)]);
   return (
@@ -528,7 +529,7 @@ function IssueBody({ i }: { i: Issue }) {
   const m = useModel();
   const st = m.state(i);
   const tasks = m.tasksOn(i.key).filter((t) => t.state !== "done");
-  const gates = tasks.filter((t) => t.gates.includes(i.key));
+  const gates = m.gatesOn(i.key);
   const blockers = m.blockers(i);
   const waits = blockers.length + gates.length;
   const B: Record<typeof st, [Action, string, string]> = {
@@ -636,6 +637,29 @@ function IssueBody({ i }: { i: Issue }) {
     </>
   );
 }
+/** An open roadmap issue has no item of its own, but others wait on it. */
+function RootBody({ r }: { r: OpenRoadmapRoot }) {
+  const m = useModel();
+  const steps: Step[] = [
+    { k: r.key, rel: `this roadmap issue, ${refText(r.key)}`, me: true },
+    ...m.dependents(r.key).map((d) => ({ k: d, rel: "then opens the way to", dash: true })),
+    ...(m.plans.has(r.plan) ? [{ k: `plan:${r.plan}`, rel: "the plan it describes" }] : []),
+  ];
+  return (
+    <>
+      <Kind>
+        <span className="glyph">
+          <Mark k={r.key} />
+        </span>
+        Roadmap issue {refText(r.key)}
+      </Kind>
+      <h2>{r.title}</h2>
+      <Block title="How it connects" side={m.behind(r.key) > 1 && `${m.behind(r.key)} wait on it`}>
+        <Route steps={steps} />
+      </Block>
+    </>
+  );
+}
 function Related({ m, k, not }: { m: Model; k: Key; not: Key[] }) {
   const l = uniq([...(m.pull(k)?.refs ?? []), ...m.mentionedBy(k)])
     .filter((x) => !not.includes(x))
@@ -688,6 +712,8 @@ function Body({ k }: { k: Key }) {
         )}
       </>
     );
+  const root = m.openRoot(k);
+  if (root) return <RootBody r={root} />;
   const i = m.byKey.get(k);
   if (!i) return <p className="empty">This isn’t in Lines any more.</p>;
   return i.type === "pull" ? <PullBody p={i} /> : <IssueBody i={i} />;
@@ -764,6 +790,14 @@ function Details({ k, from, dim, ref }: { k: Key; from: keyof typeof AWAY; dim: 
   useLayoutEffect(() => {
     if (here && calm.matches) place.set(HERE[from]);
   }, [here, from, place]);
+  // Focus must not disappear with the panel. It goes back to what is open on the page, or to the page if that has gone.
+  useLayoutEffect(() => {
+    if (here || !box.current?.contains(document.activeElement)) return;
+    const on = `[data-key="${CSS.escape(k)}"]`;
+    const rows = document.querySelectorAll<HTMLElement>(`main ${on}:is(button, [tabindex]), main ${on} [data-run-opener]`);
+    const to = [...rows].find((x) => !x.closest("[inert]")) ?? document.querySelector<HTMLElement>("main");
+    to?.focus({ preventScroll: true });
+  }, [here, k]);
   // A new item starts from the top. The old one fades where the eye left it.
   // biome-ignore lint/correctness/useExhaustiveDependencies: only for a new item
   useLayoutEffect(() => {

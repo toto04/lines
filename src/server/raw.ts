@@ -79,6 +79,8 @@ export interface RawPull extends RawBase {
 }
 export type Raw = RawIssue | RawPull;
 export const rawKey = (r: Ref) => `${r.repository.name}#${r.number}`;
+/** What an issue is linked to, as one short text to compare. */
+export const links = (parent: Ref | null, below: number, blockers: number) => `${parent ? rawKey(parent) : ""} ${below} ${blockers}`;
 
 const none = { nodes: [] };
 /** Fills in what the short fragment leaves out, and keeps only what matters of the long review texts. */

@@ -1,6 +1,8 @@
 /** Reads the organization from GitHub. Nothing here writes to GitHub. */
+
+import type { Key } from "../shared/types";
 import { env } from "./env";
-import { LATEST, type Raw, tidy } from "./raw";
+import { LATEST, links, type Raw, type RawIssue, type Ref, tidy } from "./raw";
 
 const BASE = "id number title createdAt updatedAt closedAt body author{login} repository{name isPrivate}";
 const ISSUE = `fragment I on Issue{__typename ${BASE} state assignees(first:6){nodes{login}} parent{number repository{name}} subIssues{totalCount} blockedBy(first:30){nodes{number repository{name}}}}`;
@@ -25,7 +27,20 @@ statusCheckRollup{state contexts(first:60){nodes{... on CheckRun{title status co
 export class GitHubError extends Error {}
 export let quota = { remaining: Number.POSITIVE_INFINITY, resetAt: "" };
 
-async function gql<T>(query: string, variables: Record<string, unknown>): Promise<T> {
+interface Problem {
+  message: string;
+  type?: string;
+  path?: (string | number)[];
+}
+/**
+ * GitHub can answer with errors and data at once, and then something is missing from the data. `fine` says which errors
+ * the caller can live with. Most can live with any: reading a list of ids has to go on when one of them is gone.
+ */
+async function gql<T>(
+  query: string,
+  variables: Record<string, unknown>,
+  fine: (errors: Problem[], data: T) => boolean = () => true,
+): Promise<T> {
   let last = "";
   for (let attempt = 0; attempt < 4; attempt++) {
     if (attempt) await Bun.sleep(1500 * 2 ** attempt);
@@ -45,13 +60,15 @@ async function gql<T>(query: string, variables: Record<string, unknown>): Promis
     if (res.status === 403 || res.status === 429) throw new GitHubError("GitHub's rate limit is used up");
     const body = (await res.json().catch(() => null)) as {
       data?: T & { rateLimit?: typeof quota };
-      errors?: { message: string; type?: string }[];
+      errors?: Problem[];
     } | null;
-    if (body?.data) {
-      if (body.data.rateLimit) quota = body.data.rateLimit;
-      return body.data;
-    }
-    last = body?.errors?.[0]?.message ?? `HTTP ${res.status}`;
+    if (body?.data?.rateLimit) quota = body.data.rateLimit;
+    const data = body?.data;
+    const errors = body?.errors ?? [];
+    if (res.ok && data && fine(errors, data)) return data;
+    last = data
+      ? `part of the answer is missing. ${errors[0]?.message ?? `HTTP ${res.status}`}`
+      : (errors[0]?.message ?? `HTTP ${res.status}`);
     if (body?.errors?.some((x) => x.type === "RATE_LIMITED" || /rate limit/i.test(x.message)))
       throw new GitHubError("GitHub's rate limit is used up");
   }
@@ -60,88 +77,252 @@ async function gql<T>(query: string, variables: Record<string, unknown>): Promis
 
 interface Page<T> {
   nodes: (T | null)[];
-  pageInfo: { hasNextPage: boolean; endCursor: string };
+  pageInfo: { hasNextPage: boolean; endCursor: string | null };
 }
+/** For a read that decides what is gone: nothing may be missing from the answer. */
+const complete = (errors: Problem[]) => !errors.length;
+/**
+ * GitHub can hide a single requested team. Require the pull request and the rest of its review requests to be present.
+ */
+const readable = <T>(errors: Problem[], data: T) =>
+  errors.every(({ type, path = [] }) => {
+    const from = path[0] === "repository" && path[1] === "pullRequests" ? 2 : 0;
+    const [nodes, item, requests, entries, entry, reviewer] = path.slice(from);
+    if (
+      type !== "FORBIDDEN" ||
+      path.length !== from + 6 ||
+      nodes !== "nodes" ||
+      typeof item !== "number" ||
+      requests !== "reviewRequests" ||
+      entries !== "nodes" ||
+      typeof entry !== "number" ||
+      reviewer !== "requestedReviewer"
+    )
+      return false;
+    const list = path.slice(0, from + 4).reduce<unknown>((at, p) => (at as Record<string | number, unknown> | null)?.[p], data);
+    return Array.isArray(list) && list[entry]?.requestedReviewer === null;
+  });
 const wanted = (r: { name: string; isPrivate?: boolean }) => !env.skipRepos.includes(r.name) && (env.privateRepos || !r.isPrivate);
 const keep = (r: Raw | null): r is Raw => !!r?.repository && wanted(r.repository);
+interface RepoScope {
+  name: string;
+  isPrivate: boolean;
+  owner: { login: string };
+}
+const inScope = (r: RepoScope) => r.owner.login.toLowerCase() === env.org.toLowerCase() && wanted(r);
 
-async function repos(): Promise<string[]> {
-  const out: string[] = [];
-  let c: string | null = null;
-  do {
-    const d: { organization: { repositories: Page<{ name: string; isPrivate: boolean }> } } = await gql(
-      "query($o:String!,$c:String){rateLimit{remaining resetAt} organization(login:$o){repositories(first:100,after:$c){nodes{name isPrivate} pageInfo{hasNextPage endCursor}}}}",
-      { o: env.org, c },
-    );
-    const p = d.organization.repositories;
-    for (const n of p.nodes) if (n && wanted(n)) out.push(n.name);
-    c = p.pageInfo.hasNextPage ? p.pageInfo.endCursor : null;
-  } while (c);
-  return out;
+function nextPage<T>(page: Page<T>, seen: Set<string>): string | null {
+  const { hasNextPage, endCursor } = page.pageInfo;
+  if (typeof hasNextPage !== "boolean" || page.nodes.some((n) => n === null)) throw new GitHubError("GitHub didn't return a complete page");
+  if (!hasNextPage) return null;
+  if (!endCursor || seen.has(endCursor)) throw new GitHubError("GitHub didn't return a complete page");
+  seen.add(endCursor);
+  return endCursor;
 }
 
-async function pages(repo: string, field: string, frag: string, name: string, size: number, args: string, until?: string): Promise<Raw[]> {
-  const out: Raw[] = [];
+/** The repos in scope. `listed` counts what GitHub showed before our settings left some out. */
+async function repos() {
+  const scope = new Map<string, string>();
+  const cursors = new Set<string>();
+  let listed = 0;
   let c: string | null = null;
   do {
-    const d: { repository: Record<string, Page<Raw>> } = await gql(
-      `query($o:String!,$r:String!,$c:String){rateLimit{remaining resetAt} repository(owner:$o,name:$r){${field}(first:${size},after:$c,${args}){nodes{...${name}} pageInfo{hasNextPage endCursor}}}} ${frag}`,
-      { o: env.org, r: repo, c },
+    const d: { organization: { repositories: Page<{ id: string; name: string; isPrivate: boolean }> } } = await gql(
+      "query($o:String!,$c:String){rateLimit{remaining resetAt} organization(login:$o){repositories(first:100,after:$c){nodes{id name isPrivate} pageInfo{hasNextPage endCursor}}}}",
+      { o: env.org, c },
+      complete,
     );
-    const p = d.repository[field] as Page<Raw>;
+    const p = d.organization.repositories;
+    listed += p.nodes.length;
+    for (const n of p.nodes) {
+      if (!n?.id) throw new GitHubError("GitHub didn't return a complete repository list");
+      if (wanted(n)) scope.set(n.name, n.id);
+    }
+    c = nextPage(p, cursors);
+  } while (c);
+  return { scope, listed };
+}
+
+async function pages(
+  repo: string,
+  field: "issues" | "pullRequests",
+  frag: string,
+  name: string,
+  size: number,
+  args: string,
+  until?: string,
+  repoId?: string,
+): Promise<Raw[]> {
+  const out: Raw[] = [];
+  const cursors = new Set<string>();
+  let c: string | null = null;
+  do {
+    const scope = repoId ? "id name isPrivate owner{login} " : "";
+    const d: { repository: (RepoScope & { id: string; issues?: Page<Raw>; pullRequests?: Page<Raw> }) | null } = await gql(
+      `query($o:String!,$r:String!,$c:String){rateLimit{remaining resetAt} repository(owner:$o,name:$r){${scope}${field}(first:${size},after:$c,${args}){nodes{...${name}} pageInfo{hasNextPage endCursor}}}} ${frag}`,
+      { o: env.org, r: repo, c },
+      repoId ? readable : undefined,
+    );
+    const r = d.repository;
+    const p = r?.[field];
+    if (!p && !repoId) break;
+    if (!p || (repoId && (r?.id !== repoId || r.name !== repo || !inScope(r) || p.nodes.some((n) => n && n.repository?.name !== repo))))
+      throw new GitHubError(`GitHub didn't return the records for ${repo}`);
     out.push(...p.nodes.filter(keep).map(tidy));
     const last = p.nodes.at(-1);
-    c = p.pageInfo.hasNextPage && !(until && last && last.updatedAt < until) ? p.pageInfo.endCursor : null;
+    const next = repoId ? nextPage(p, cursors) : p.pageInfo.hasNextPage ? p.pageInfo.endCursor : null;
+    c = until && last && last.updatedAt < until ? null : next;
   } while (c);
   return out;
 }
 
 const recent = "orderBy:{field:UPDATED_AT,direction:DESC}";
-/** Every issue, every open PR, and the PRs touched in the last `days`. */
-export async function fetchAll(days: number): Promise<Raw[]> {
+/**
+ * Every issue, every open PR, and the PRs touched in the last `days`. It's all or nothing: if a page doesn't arrive in
+ * full, this fails. `missed` says whether a stored record should have been here, see `lookUp`.
+ */
+export async function fetchAll(days: number) {
   const until = new Date(Date.now() - days * 864e5).toISOString();
-  const queue = await repos();
-  const out: Raw[] = [];
-  await Promise.all(
+  const { scope, listed } = await repos();
+  const queue = [...scope];
+  const raws: Raw[] = [];
+  const reads = await Promise.allSettled(
     Array.from({ length: 5 }, async () => {
-      for (let r = queue.pop(); r; r = queue.pop()) {
-        out.push(...(await pages(r, "issues", ISSUE, "I", 50, recent)));
-        out.push(...(await pages(r, "pullRequests", PULL, "P", 20, "states:[OPEN]")));
-        out.push(...(await pages(r, "pullRequests", PAST, "P", 50, `states:[MERGED,CLOSED],${recent}`, until)));
+      try {
+        for (let entry = queue.pop(); entry; entry = queue.pop()) {
+          const [r, id] = entry;
+          raws.push(...(await pages(r, "issues", ISSUE, "I", 50, recent, undefined, id)));
+          raws.push(...(await pages(r, "pullRequests", PULL, "P", 20, "states:[OPEN]", undefined, id)));
+          raws.push(...(await pages(r, "pullRequests", PAST, "P", 50, `states:[MERGED,CLOSED],${recent}`, until, id)));
+        }
+      } catch (e) {
+        queue.length = 0;
+        throw e;
       }
     }),
   );
-  return out;
+  for (const read of reads) if (read.status === "rejected") throw read.reason;
+  // Old merged and closed PRs aren't read again. They stay for as long as their repo does.
+  const missed = (r: Raw, oldRepo?: string) => {
+    const currentRepo = scope.get(r.repository.name);
+    return (
+      !currentRepo ||
+      (oldRepo !== undefined && currentRepo !== oldRepo) ||
+      r.__typename === "Issue" ||
+      r.state === "OPEN" ||
+      r.updatedAt >= until
+    );
+  };
+  return { raws, listed, scope, missed };
+}
+
+interface Address {
+  id: string;
+  number: number;
+  repository: RepoScope;
+}
+
+/** Finds the current addresses of records that the full read missed or saw at two addresses. */
+export async function lookUp(missing: string[]): Promise<Raw[]> {
+  const visible = new Map<string, Address>();
+  for (let i = 0; i < missing.length; i += 100) {
+    const some = missing.slice(i, i + 100);
+    const at = "id number repository{name isPrivate owner{login}}";
+    const variables = Object.fromEntries(some.map((id, j) => [`n${j}`, id]));
+    const aliases = Object.keys(variables);
+    const args = aliases.map((a) => `$${a}:ID!`).join(",");
+    const fields = aliases.map((a) => `${a}:node(id:$${a}){... on Issue{${at}} ... on PullRequest{${at}}}`).join(" ");
+    const d = await gql<Record<string, Address | null>>(
+      `query(${args}){rateLimit{remaining resetAt} ${fields}}`,
+      variables,
+      (errors, data) => {
+        // Only a missing node can explain a missing record. An error below a node could hide part of a live record.
+        const absent = new Set(aliases.filter((a) => data[a] === null));
+        return (
+          errors.every(({ type, path }) => type === "NOT_FOUND" && path?.length === 1 && absent.delete(String(path[0]))) && !absent.size
+        );
+      },
+    );
+    for (const [j, id] of some.entries()) {
+      const n = d[`n${j}`];
+      if (n === null) continue;
+      if (n?.id !== id) throw new GitHubError("GitHub didn't answer for every record");
+      if (inScope(n.repository)) visible.set(id, n);
+    }
+  }
+  const raws: Raw[] = [];
+  const ids = [...visible.keys()];
+  for (let i = 0; i < ids.length; i += 20) {
+    const some = ids.slice(i, i + 20);
+    const owner = "repository{owner{login}}";
+    const d = await gql<{ nodes: ((Raw & { repository: Address["repository"] }) | null)[] }>(
+      `query($ids:[ID!]!){rateLimit{remaining resetAt} nodes(ids:$ids){...I ...P ... on Issue{${owner}} ... on PullRequest{${owner}}}} ${ISSUE} ${PULL}`,
+      { ids: some },
+      readable,
+    );
+    if (d.nodes.length !== some.length) throw new GitHubError("GitHub didn't answer for every record");
+    for (const [j, id] of some.entries()) {
+      const n = d.nodes[j];
+      const was = visible.get(id);
+      if (!n || !was || n.id !== id || !inScope(n.repository) || n.repository.name !== was.repository.name || n.number !== was.number)
+        throw new GitHubError("A GitHub record moved or became unavailable while it was being read");
+      const { name, isPrivate } = n.repository;
+      raws.push(tidy({ ...n, repository: { name, isPrivate } }));
+    }
+  }
+  return raws;
 }
 
 interface Stamp {
   id: string;
   updatedAt: string;
 }
+/** These objects are free. The lists they count would cost 10 points each time. */
+const LINKS = "parent{number repository{name}} subIssuesSummary{total} issueDependenciesSummary{totalBlockedBy}";
+interface IssueStamp extends Stamp {
+  parent: Ref | null;
+  subIssuesSummary: { total: number };
+  issueDependenciesSummary: { totalBlockedBy: number };
+}
 const LOOK = 10;
 /**
  * Which issues and PRs changed, from each repo's latest ones. GitHub's search would be the obvious way, but it answers
  * with an empty list instead of an error when it doesn't like the query or the token.
+ *
+ * Linking a sub-issue or a blocker isn't an update for GitHub, so those are compared by themselves. `links` is what the
+ * issues say about it now.
  */
-export async function changedIds(known: (id: string) => string | undefined, since: string): Promise<{ ids: string[]; raws: Raw[] }> {
+export async function changedIds(
+  known: (id: string) => string | undefined,
+  linked: (id: string) => string | undefined,
+  since: string,
+): Promise<{ ids: string[]; raws: Raw[]; links: Map<string, string> }> {
   const ids: string[] = [];
   const raws: Raw[] = [];
+  const now = new Map<string, string>();
   let c: string | null = null;
   do {
     const d: {
-      organization: { repositories: Page<{ name: string; isPrivate: boolean; issues: Page<Stamp>; pullRequests: Page<Stamp> }> };
+      organization: { repositories: Page<{ name: string; isPrivate: boolean; issues: Page<IssueStamp>; pullRequests: Page<Stamp> }> };
     } = await gql(
-      `query($o:String!,$c:String){rateLimit{remaining resetAt} organization(login:$o){repositories(first:100,after:$c){nodes{name isPrivate issues(first:${LOOK},${recent}){nodes{id updatedAt}} pullRequests(first:${LOOK},${recent}){nodes{id updatedAt}}} pageInfo{hasNextPage endCursor}}}}`,
+      `query($o:String!,$c:String){rateLimit{remaining resetAt} organization(login:$o){repositories(first:100,after:$c){nodes{name isPrivate issues(first:${LOOK},${recent}){nodes{id updatedAt ${LINKS}}} pullRequests(first:${LOOK},${recent}){nodes{id updatedAt}}} pageInfo{hasNextPage endCursor}}}}`,
       { o: env.org, c },
     );
     const p = d.organization.repositories;
     for (const r of p.nodes) {
       if (!r || !wanted(r)) continue;
+      for (const n of r.issues.nodes) {
+        if (!n) continue;
+        const l = links(n.parent, n.subIssuesSummary.total, n.issueDependenciesSummary.totalBlockedBy);
+        now.set(n.id, l);
+        const was = linked(n.id);
+        if (was !== undefined && was !== l) ids.push(n.id);
+      }
       for (const [field, frag, name] of [
         ["issues", ISSUE, "I"],
         ["pullRequests", PULL, "P"],
       ] as const) {
-        const all = r[field].nodes.filter((n) => n !== null);
+        const all = (r[field].nodes as (Stamp | null)[]).filter((n) => n !== null);
         const fresh = all.filter((n) => known(n.id) !== n.updatedAt && n.updatedAt > since);
         // More changed than this look can show.
         if (fresh.length === LOOK) raws.push(...(await pages(r.name, field, frag, name, 20, recent, since)));
@@ -150,7 +331,29 @@ export async function changedIds(known: (id: string) => string | undefined, sinc
     }
     c = p.pageInfo.hasNextPage ? p.pageInfo.endCursor : null;
   } while (c);
-  return { ids, raws };
+  return { ids: [...new Set(ids)], raws, links: now };
+}
+
+/** An issue with everything below it, as it is on GitHub now. */
+export async function fetchTree(root: Key): Promise<Raw[]> {
+  const out = new Map<string, Raw>();
+  const todo = [root];
+  for (let k = todo.pop(); k && out.size < 300; k = todo.pop()) {
+    const [r, n] = k.split("#");
+    const d: { repository: { issue: (RawIssue & { below?: { nodes: (RawIssue | null)[] } }) | null } | null } = await gql(
+      `query($o:String!,$r:String!,$n:Int!){rateLimit{remaining resetAt} repository(owner:$o,name:$r){issue(number:$n){...I below:subIssues(first:100){nodes{...I}}}}} ${ISSUE}`,
+      { o: env.org, r, n: Number(n) },
+    );
+    const i = d.repository?.issue;
+    if (!i) continue;
+    const { below, ...self } = i;
+    for (const x of [self, ...(below?.nodes ?? [])]) {
+      if (!x || !keep(x) || out.has(x.id)) continue;
+      out.set(x.id, x);
+      if (x.id !== self.id && x.subIssues.totalCount) todo.push(`${x.repository.name}#${x.number}`);
+    }
+  }
+  return [...out.values()];
 }
 
 /** A short text per open PR. When it differs from the last one, the PR is worth reading in full. */
@@ -184,9 +387,9 @@ export async function fetchByIds(ids: string[]): Promise<Raw[]> {
  * Everybody who can be assigned work in one of the repos: the team, as far as Lines is concerned. When a repo doesn't
  * answer, everybody in `known` stays: the list lasts a day, and who is missing counts as a stranger.
  */
-export async function fetchTeam(known: string[]): Promise<string[]> {
+export async function fetchTeam(known: string[], names: Iterable<string>): Promise<string[]> {
   const out = new Set<string>();
-  const left = await repos();
+  const left = [...names];
   while (left.length)
     await Promise.all(
       left.splice(0, 10).map(async (r) => {

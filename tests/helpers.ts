@@ -16,6 +16,9 @@ export function issue(
     body: string;
     updated: string;
     assignees: string[];
+    author: string;
+    created: string;
+    closed: string;
   }> = {},
 ): RawIssue {
   return {
@@ -23,11 +26,11 @@ export function issue(
     id: k,
     ...ref(k),
     title: o.title ?? `Issue ${k}`,
-    createdAt: day(5),
+    createdAt: o.created ?? day(5),
     updatedAt: o.updated ?? day(1),
-    closedAt: o.open === false ? day(1) : null,
+    closedAt: o.open === false ? (o.closed ?? day(1)) : null,
     body: o.body ?? "",
-    author: { login: "mario" },
+    author: { login: o.author ?? "mario" },
     state: o.open === false ? "CLOSED" : "OPEN",
     assignees: nodes((o.assignees ?? []).map((login) => ({ login }))),
     parent: o.parent ? ref(o.parent) : null,

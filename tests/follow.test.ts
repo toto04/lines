@@ -28,6 +28,7 @@ function start(...raw: (RawIssue | RawPull)[]) {
     store: s,
     auth: async (r) => (r.url.includes("dispatch") ? "agent" : "user"),
     poke: () => {},
+    look: async () => {},
     dist: "/no",
     webhookSecret: "",
     pollMs: 5,
@@ -373,7 +374,9 @@ describe("asking for a review", () => {
     const r = (await post("/api/runs", { kind: "ask-review", on: "web#5", brief: "anna" })).body;
     expect((await post("/api/runs", { kind: "ask-review", on: "web#5", brief: "anna" })).status).toBe(409);
     expect((await post("/api/runs", { kind: "ask-review", on: "web#5", brief: "bruno" })).status).toBe(201);
-    expect(await poll()).toMatchObject([{ type: "ask-review" }, { type: "ask-review" }]);
+    // One at a time for a dispatcher that can't say which of them it began.
+    expect(await poll()).toMatchObject([{ type: "ask-review" }]);
+    expect(await poll()).toMatchObject([{ type: "ask-review" }]);
     expect(await poll()).toEqual([]);
     expect(s.model().asking("web#5").sort()).toEqual(["anna", "bruno"]);
     await post("/api/dispatch/update", { run: r.id, state: "reported", summary: "Asked anna for a review." });

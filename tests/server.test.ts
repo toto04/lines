@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { Dispatcher, type Lines } from "../src/dispatcher/dispatch";
+import { Refused } from "../src/dispatcher/outcome";
 import type { Threads } from "../src/dispatcher/t3";
 import { createApp, type Job } from "../src/server/app";
 import { createAuth } from "../src/server/auth";
@@ -13,7 +14,7 @@ const AGENT = "agent-token-agent-token-agent";
 const WIDGET = "widget-token-widget-token-wid";
 const conf = { team: "team.example", aud: "aud-1", emails: [], agentToken: AGENT, widgetToken: WIDGET };
 function setup(s: Store, auth = createAuth({ ...conf, mode: "off" })) {
-  const app = createApp({ store: s, auth, poke: () => {}, dist: "/nonexistent", webhookSecret: "hook", pollMs: 20 });
+  const app = createApp({ store: s, auth, poke: () => {}, look: async () => {}, dist: "/nonexistent", webhookSecret: "hook", pollMs: 20 });
   const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = { "x-lines": "1" }) => {
     const res = await app(
       new Request(`http://x${path}`, {
@@ -223,13 +224,17 @@ describe("dispatcher", () => {
     const log: unknown[] = [];
     const lines: Lines = {
       poll: async () => ({ jobs: [], watch: [] }),
+      attempt: async () => true,
+      unclear: async (id, how) => void log.push({ [how]: id }),
       update: async (u) => void log.push(u),
       sent: async (id, busy, error) => void log.push(error ? { error: id } : busy ? { busy: id } : { sent: id }),
     };
     const t3: Threads = {
       launch: async (l) => (log.push({ launch: [l.repo, l.base, l.run] }), "th9"),
+      find: async () => null,
       say: async (...a) => void log.push({ say: a }),
       status: async () => ({ running: false, waiting: false, link: null, failed: false, last: "All done" }),
+      heard: async () => "no",
       settle: async (thread) => (log.push({ settle: thread }), true),
       ...t,
     };
@@ -245,6 +250,29 @@ describe("dispatcher", () => {
       ),
     };
   };
+  test("a repo that can't be read holds up nobody, and is said after a few tries", async () => {
+    const log: unknown[] = [];
+    const lines = {
+      attempt: async () => true,
+      unclear: async (id: string, how: string) => void log.push({ [how]: id }),
+      update: async (u: object) => void log.push(u),
+    } as unknown as Lines;
+    const t3 = { find: async () => null, launch: async () => "th9" } as unknown as Threads;
+    const d = new Dispatcher(
+      lines,
+      t3,
+      async () => {},
+      async () => {
+        throw new Error("Could not resolve to a Repository");
+      },
+    );
+    for (let i = 0; i < 5; i++)
+      await d.batch([{ type: "launch", id: "r1", run: "r1", title: "T", text: "Do it", repo: "gone", number: 1 }]);
+    expect(log).toEqual([
+      ...Array(4).fill({ later: "r1" }),
+      { run: "r1", state: "failed", error: "Naydra couldn't start the agent. Could not resolve to a Repository" },
+    ]);
+  });
   test("starts threads in the right project, from the repo's default branch", async () => {
     const { d, log } = make();
     await d.run({ type: "launch", id: "r1", run: "r1", title: "T", text: "Do it", repo: "web", number: 1 });
@@ -290,13 +318,13 @@ describe("dispatcher", () => {
   test("a deleted thread doesn't hold up the others forever", async () => {
     const { d, log } = make({
       say: async () => {
-        throw new Error("No such thread");
+        throw new Refused("No such thread");
       },
     });
     const job = { type: "say", id: "o1", run: "r", thread: "t", text: "Hi" } as const;
     for (let i = 0; i < 4; i++) expect(d.run(job)).rejects.toThrow("No such thread");
     await d.run(job);
-    expect(log).toMatchObject([{ sent: "o1" }, { run: "r", state: "failed" }]);
+    expect(log).toEqual([{ error: "o1" }]);
   });
   test("tells Lines that a thread waits for the user, once", async () => {
     const { d, log } = make({ status: async () => ({ running: true, waiting: true, link: "https://t3/x", failed: false, last: null }) });

@@ -3,16 +3,27 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join, normalize } from "node:path";
 import { z } from "zod";
-import { isActive } from "../shared/logic";
-import type { Run } from "../shared/types";
+import { refused } from "../dispatcher/outcome.ts";
+import { COMMIT_SHA, isActive, reviewsChanges } from "../shared/logic";
+import type { Key, Run } from "../shared/types";
 import { Denied, type Role } from "./auth";
-import { follow, followTick, fullBrief, roleOf } from "./follow";
+import { canSettle, follow, followTick, fullBrief, roleOf, stillAsks } from "./follow";
 import { handleMcp } from "./mcp";
-import { Conflict, NotFound, type Store } from "./store";
+import {
+  Conflict,
+  DELIVERY_WAIT,
+  DISPATCHER,
+  DISPATCHER_ATTEMPTS,
+  DISPATCHER_REVIEW_EVIDENCE,
+  DISPATCHER_TIDY,
+  isCommand,
+  NotFound,
+  type Store,
+} from "./store";
 import { rabbitTick } from "./sync";
 
 export interface Job {
-  type: "launch" | "comment" | "say" | "stop" | "wake" | "ask-review" | "assign" | "settle";
+  type: "launch" | "comment" | "say" | "stop" | "wake" | "ask-review" | "assign" | "settle" | "find";
   id: string;
   run: string;
   title?: string;
@@ -20,6 +31,18 @@ export interface Job {
   number?: number;
   text?: string;
   thread?: string;
+  /** For `launch` and `find`: the thread can't be older than this. */
+  created?: string;
+  /** When Naydra last began it, if it did. How often, and if the thread showed a question then. */
+  tried?: string;
+  tries?: number;
+  asks?: boolean;
+  threadRun?: string | null;
+  /** A command timed out. Look for its outcome without sending it again. */
+  checkOnly?: boolean;
+  priorComments?: string[];
+  reviewRound?: boolean;
+  reviewRequest?: { head: string; at: string; updated: string };
 }
 
 export interface Watched {
@@ -28,6 +51,8 @@ export interface Watched {
   /** What Lines knows already, so the dispatcher only reports changes. */
   waiting: boolean;
   link: boolean;
+  /** There is a message to deliver or confirm before idle status can end the run. */
+  delivering?: boolean;
 }
 
 /** Settling is slow and never urgent, so it doesn't hold up the agents that wait to start. */
@@ -65,12 +90,26 @@ const Body = {
     summary: z.string().max(4000).optional(),
     error: z.string().max(1000).optional(),
     waiting: z.boolean().optional(),
+    reviewBase: z.string().regex(COMMIT_SHA).optional(),
     link: z
       .url({ protocol: /^https$/ })
       .max(500)
       .optional(),
   }),
-  sent: z.object({ id: z.string(), busy: z.boolean().optional(), error: z.string().max(1000).optional() }),
+  attempt: z.object({
+    id: z.string(),
+    asks: z.boolean().optional(),
+    previous: z.iso.datetime().optional(),
+    priorComments: z.array(z.string()).optional(),
+    threadRun: z.string().nullable().optional(),
+  }),
+  sent: z.object({
+    id: z.string(),
+    busy: z.boolean().optional(),
+    error: z.string().max(1000).optional(),
+    unclear: z.enum(["later", "never"]).optional(),
+    reviewBase: z.string().regex(COMMIT_SHA).optional(),
+  }),
 };
 
 const json = (v: unknown, status = 200) => Response.json(v, { status, headers: { "cache-control": "no-store" } });
@@ -96,33 +135,86 @@ export interface AppOptions {
   auth: (req: Request) => Promise<Role>;
   /** Ask GitHub now. */
   poke: () => unknown;
+  /** Read an issue and everything below it now. */
+  look: (root: Key) => Promise<void>;
   dist: string;
   webhookSecret: string;
   pollMs?: number;
+  beatMs?: number;
 }
 
 export function createApp(o: AppOptions) {
   const { store } = o;
   const read = async <T>(req: Request, s: z.ZodType<T>): Promise<T> => s.parse(await req.json());
+  const heldMessage = (version: number, x: ReturnType<Store["outbox"]>[number]) =>
+    (x.type === "wake" && version < DISPATCHER) || (version < DISPATCHER_ATTEMPTS && !!x.tried && x.asks !== undefined);
 
-  /** What the dispatcher should do now. Claims comments, because posting one twice would be visible to everybody. */
-  function jobs(): Job[] {
+  /**
+   * What the dispatcher should do now. What must not happen twice is only given out again with the time of the last attempt,
+   * so that the dispatcher looks first. Older ones can't look: they get a command for GitHub once, and a message until they
+   * say that they sent it.
+   */
+  function jobs(version: number): Job[] {
     rabbitTick(store);
     followTick(store);
     const place = (k: string | null) => {
       const m = k ? /^([\w.-]+)#(\d+)$/.exec(k) : null;
       return m ? { repo: m[1], number: Number(m[2]) } : {};
     };
-    const { behind } = store.world().dispatcher;
+    /** What its thread was started with. */
+    const agent = (r: Run) => {
+      const from = r.on?.startsWith("task:") ? store.model().task(r.on)?.from : null;
+      return { id: r.id, run: r.id, title: r.title, created: r.created, ...place(r.on), ...(from ? { repo: from.split("#")[0] } : {}) };
+    };
+    const old = version < DISPATCHER;
+    const behind = version < DISPATCHER_TIDY;
+    const reviewEvidence = version >= DISPATCHER_REVIEW_EVIDENCE;
+    const blind = version < DISPATCHER_ATTEMPTS;
     const now = new Date().toISOString();
     const out: Job[] = [];
     const last: Job[] = [];
+    const threads = new Set<string>();
     for (const x of store.outbox()) {
-      const job: Job = { type: x.type, id: x.id, run: x.run, thread: x.thread, text: x.text };
-      if (x.type !== "assign" && x.type !== "settle") out.push(job);
+      // Older servers left answers in the outbox when a run was cancelled.
+      if (x.type === "say" && store.getRun(x.run).state === "cancelled") {
+        store.sent(x.id);
+        continue;
+      }
+      // The agent's thread has to be found first. See `find` below.
+      if ((x.type === "say" || x.type === "wake") && !x.thread) continue;
+      const thread = x.thread ?? "";
+      const job: Job = { type: x.type, id: x.id, run: x.run, thread, text: x.text };
+      if (x.type === "say" || x.type === "wake") {
+        if (threads.has(thread)) continue;
+        const held = heldMessage(version, x);
+        if (held && x.tried && Date.now() - +new Date(x.tried) >= DELIVERY_WAIT) {
+          store.lost(x.id);
+          continue;
+        }
+        threads.add(thread);
+        if (held || (x.notBefore && x.notBefore > now)) continue;
+        const r = store.getRun(x.run);
+        const round = x.type === "wake" && reviewEvidence && reviewsChanges(r) ? { ...place(r.pr), reviewRound: true } : {};
+        // The dispatcher recognizes the message by its id when it has to look if it arrived.
+        // An older dispatcher may have answered a question, which won't be in the history.
+        out.push({
+          ...job,
+          ...round,
+          text: `${x.text}\n\nMessage id: ${x.id}`,
+          tried: x.tried,
+          tries: x.tries,
+          asks: x.asks ?? !!x.tried,
+          threadRun: x.threadRun,
+        });
+        if (blind && !x.tried) store.attempt(x.id);
+      } else if (x.type === "stop") out.push(job);
       else if (behind || (x.notBefore && x.notBefore > now)) continue;
-      else if (x.type === "settle") last.push(job);
-      else {
+      else if (x.type === "settle") {
+        if (last.length >= SETTLES) continue;
+        const runs = store.onThread(thread);
+        if (canSettle(store, runs)) last.push(job);
+        else store.withdrawSettlement(x, runs);
+      } else {
         const r = store.getRun(x.run);
         const i = r.on ? store.model().issue(r.on) : undefined;
         // It can have waited for days. Whoever took the issue after the agent was done keeps it.
@@ -131,40 +223,75 @@ export function createApp(o: AppOptions) {
       }
     }
     for (const r of store.activeRuns()) {
-      if (r.state !== "queued") continue;
       const at = place(r.on);
-      if (r.kind === "rabbit-trigger") {
-        store.updateRun(r.id, { state: "working" });
-        out.push({ type: "comment", id: r.id, run: r.id, text: r.brief, ...at });
-      } else if (r.kind === "ask-review") {
-        if (store.world().dispatcher.old) continue;
-        store.updateRun(r.id, { state: "working" });
-        out.push({ type: "ask-review", id: r.id, run: r.id, text: r.brief, ...at });
-      } else {
-        const from = r.on?.startsWith("task:") ? store.model().task(r.on)?.from : null;
-        out.push({
-          type: "launch",
+      if (isCommand(r)) {
+        const job: Job = {
+          type: r.kind === "ask-review" ? "ask-review" : "comment",
           id: r.id,
           run: r.id,
-          title: r.title,
-          text: fullBrief(store.model(), r),
+          text: r.brief,
           ...at,
-          ...(from ? { repo: from.split("#")[0] } : {}),
+          ...(r.priorComments ? { priorComments: r.priorComments } : {}),
+        };
+        if (r.kind === "ask-review") {
+          const request = r.reviewRequest;
+          const mine = request === "manual";
+          if (old || (r.state === "queued" && (!request || request === "discarded" || (!mine && !reviewEvidence)))) continue;
+          if (!mine) job.reviewRequest = automatic(r);
+        }
+        if (blind) {
+          // The first job that fails takes the rest with it there. So one at a time, and before everything else.
+          if (
+            r.state !== "queued" ||
+            (r.notBefore && r.notBefore > now) ||
+            out.some((x) => x.type === "comment" || x.type === "ask-review")
+          )
+            continue;
+          if (store.attempt(r.id)) out.unshift(job);
+        } else if (r.state === "queued" && !(r.notBefore && r.notBefore > now)) out.push(job);
+        else if (r.state === "working" && !r.posted && !(r.notBefore && r.notBefore > now))
+          out.push({ ...job, tried: r.tried ?? r.updated, tries: r.tries });
+      } else if (r.state === "queued" && !(r.notBefore && r.notBefore > now) && !(blind && r.tried)) {
+        out.push({
+          type: "launch",
+          ...agent(r),
+          text: fullBrief(store.model(), r),
+          ...(r.tried ? { tried: r.tried, tries: r.tries } : {}),
+          ...(reviewEvidence && reviewsChanges(r) ? { ...place(r.pr), reviewRound: true } : {}),
         });
       }
     }
-    return [...out, ...last.slice(0, SETTLES)];
+    if (!blind) {
+      for (const r of store.uncertainCommands()) {
+        if (!r.tried || (r.notBefore && r.notBefore > now)) continue;
+        out.push({
+          type: r.kind === "ask-review" ? "ask-review" : "comment",
+          id: r.id,
+          run: r.id,
+          ...place(r.on),
+          text: r.brief,
+          tried: r.tried,
+          checkOnly: true,
+          ...(r.priorComments ? { priorComments: r.priorComments } : {}),
+        });
+      }
+    }
+    // An older dispatcher can't look, and would start a second agent.
+    if (!blind) for (const r of store.withoutThread()) if (!(r.notBefore && r.notBefore > now)) out.push({ type: "find", ...agent(r) });
+    return [...out, ...last];
   }
 
   async function poll(signal: AbortSignal, version: string) {
-    store.set("dispatcherAt", new Date().toISOString());
-    store.set("dispatcherV", version);
-    let list = jobs();
+    if (signal.aborted) return { jobs: [], watch: [] };
+    store.heard(version);
+    const clientVersion = Number(version);
+    let list = jobs(clientVersion);
     if (!list.length) {
       await new Promise<void>((done) => {
         const end = () => {
           off();
           clearTimeout(t);
+          signal.removeEventListener("abort", end);
           done();
         };
         const off = store.onChange(end);
@@ -172,22 +299,51 @@ export function createApp(o: AppOptions) {
         signal.addEventListener("abort", end, { once: true });
       });
       if (signal.aborted) return { jobs: [], watch: [] };
-      list = jobs();
+      list = jobs(clientVersion);
     }
+    const messages = store.outbox().filter((x) => x.type === "say" || x.type === "wake");
+    const delivering = new Set(messages.map((x) => x.thread));
+    const held = new Set(messages.filter((x) => heldMessage(clientVersion, x)).map((x) => x.thread));
     return {
       jobs: list,
       watch: store
         .activeRuns()
-        .filter((r) => r.thread && r.state === "working")
-        .map((r): Watched => ({ run: r.id, thread: r.thread as string, waiting: r.waiting, link: !!r.link })),
+        .filter((r) => r.thread && r.state === "working" && !held.has(r.thread))
+        .map(
+          (r): Watched => ({
+            run: r.id,
+            thread: r.thread as string,
+            waiting: r.waiting,
+            link: !!r.link,
+            ...(r.thread && delivering.has(r.thread) ? { delivering: true } : {}),
+          }),
+        ),
     };
   }
+
+  /**
+   * What an automatic request rests on, for the dispatcher to compare with GitHub right before it asks. If it doesn't hold
+   * any more, an attempt from before may still be looked up, but a time that never matches keeps it from being repeated.
+   */
+  function automatic(r: Run): Job["reviewRequest"] {
+    const m = store.model();
+    const p = r.on ? m.pull(r.on) : undefined;
+    const request = typeof r.reviewRequest === "object" ? r.reviewRequest : { head: "", at: "" };
+    return { ...request, updated: p && stillAsks(m, r) ? p.updated : "" };
+  }
+
+  const reviewRound = (r: Run, head?: string): Run["reviewRound"] =>
+    head && reviewsChanges(r) ? { head: head.toLowerCase(), from: new Date().toISOString() } : undefined;
 
   function events(signal: AbortSignal) {
     const enc = new TextEncoder();
     let stop = () => {};
     const body = new ReadableStream<Uint8Array>({
       start(c) {
+        if (signal.aborted) {
+          c.close();
+          return;
+        }
         const say = (s: string) => {
           try {
             c.enqueue(enc.encode(s));
@@ -195,15 +351,24 @@ export function createApp(o: AppOptions) {
             stop();
           }
         };
-        const tell = () => say(`data: ${store.version}\n\n`);
-        const off = store.onChange(tell);
-        const beat = setInterval(() => say(": beat\n\n"), 20_000);
+        const tell = () => say(`data: ${store.tag}\n\n`);
+        const off = store.onNews(tell);
+        // Keeps the connection open, and says how long ago the dispatcher asked for work. Its polls change nothing else, so
+        // no page has to read the world again for them, and the traffic is the same however often it asks.
+        const beat = () => say(`event: beat\ndata: ${store.silence()}\n\n`);
+        const t = setInterval(beat, o.beatMs ?? 20_000);
         stop = () => {
           off();
-          clearInterval(beat);
+          clearInterval(t);
+          signal.removeEventListener("abort", abort);
         };
-        signal.addEventListener("abort", stop, { once: true });
+        const abort = () => {
+          stop();
+          c.close();
+        };
+        signal.addEventListener("abort", abort, { once: true });
         tell();
+        beat();
       },
       cancel: () => stop(),
     });
@@ -237,7 +402,7 @@ export function createApp(o: AppOptions) {
       if (!LOGIN.test(who) || !m.w.team.includes(who)) throw new Conflict(`${who || "Nobody"} isn't on the team`);
       if (who === p.author) throw new Conflict("The author can't review their own pull request");
       if (m.w.dispatcher.old) throw new Conflict("Naydra has to update its dispatcher first");
-      return store.addRun({ kind: b.kind, on: b.on, title: p.title, brief: who });
+      return store.addRun({ kind: b.kind, on: b.on, title: p.title, brief: who, reviewRequest: "manual" });
     }
     const brief = b.brief?.trim() || (b.on ? m.brief(b.kind, b.on) : "");
     if (!brief) throw new Conflict("The brief is empty");
@@ -326,41 +491,77 @@ export function createApp(o: AppOptions) {
     };
     if (url.pathname === "/mcp") {
       only("agent");
-      return handleMcp(store, req, o.poke);
+      return handleMcp(store, req, o);
     }
     if (at === "GET /api/widget") return json(store.model().widget());
     if (url.pathname.startsWith("/api/dispatch/")) {
       only("agent");
       if (at === "GET /api/dispatch/poll") return json(await poll(req.signal, url.searchParams.get("v") ?? "1"));
+      if (at === "POST /api/dispatch/attempt") {
+        const { id, asks, previous, priorComments, threadRun } = await read(req, Body.attempt);
+        return json({ go: store.attempt(id, asks ?? false, previous, { priorComments, threadRun }) });
+      }
       if (at === "POST /api/dispatch/sent") {
         const s = await read(req, Body.sent);
-        if (s.busy || s.error) store.notNow(s.id, Date.now(), s.error);
+        if (s.unclear === "later") store.lookLater(s.id);
+        else if (s.unclear) store.lost(s.id);
+        else if (s.busy) store.notNow(s.id, Date.now(), s.error);
+        else if (s.error) store.refusedMessage(s.id, s.error);
         else {
-          const assigned = store.outbox().some((x) => x.id === s.id && x.type === "assign");
+          const job = store.outbox().find((x) => x.id === s.id);
+          if (job?.type === "wake" && s.reviewBase) {
+            const r = store.getRun(job.run);
+            // This wake may be confirmed only when the next round is already on its way. Its commit says nothing about that one.
+            const latest = !!job.tried && job.tried >= (r.woken ?? "");
+            if (latest && (r.state === "working" || r.state === "question"))
+              store.updateRun(r.id, { reviewRound: reviewRound(r, s.reviewBase) });
+          }
           store.sent(s.id);
+          store.posted(s.id);
           // Until GitHub is read again, a cancelled run would leave the issue looking free.
-          if (assigned) o.poke();
+          if (job?.type === "assign") o.poke();
         }
         return json({ ok: true });
       }
       if (at === "POST /api/dispatch/update") {
-        const { run, ...p } = await read(req, Body.update);
+        const { run, reviewBase, ...p } = await read(req, Body.update);
         const r = store.getRun(run);
         // Only now is an agent really on it: one that couldn't start leaves the issue as it was.
         if (p.thread && !r.thread && r.kind === "work" && r.on && r.state !== "cancelled") {
           const i = store.model().issue(r.on);
           if (i?.open && !i.assignees.includes(store.me)) store.assign(r);
         }
-        // The agent's own report wins over what the dispatcher sees from outside.
-        if (!isActive(r) && !r.thread && p.thread) return json(store.tooLate(run, p.thread, p.link ?? null));
-        if (!isActive(r) || r.state === "watching")
-          return json(store.updateRun(run, { thread: p.thread ?? r.thread, link: p.link ?? r.link }));
-        if (p.state !== "reported") return json(store.updateRun(run, { ...p, ...(p.state ? { seen: false } : {}) }));
+        // The user cancelled it, or Lines took it back because its issue or pull request was closed. Only a report sets `ended`.
+        const unwanted = r.state === "cancelled" || (!isActive(r) && !r.ended);
+        if (unwanted && !r.thread && p.thread) return json(store.tooLate(run, p.thread, p.link ?? null));
+        // An older dispatcher says "it wasn't posted" also when it couldn't tell Lines that it was. Then nobody knows yet.
+        const blind = Number(store.get("dispatcherV") ?? 1) < DISPATCHER_ATTEMPTS;
+        if (isCommand(r) && p.state === "failed" && blind && !refused(p.error ?? "")) return json(r);
+        // It was given up because nobody knew, and now somebody does.
+        const late = !!r.unsure && r.state === "failed" && !!p.state;
+        // The agent can ask or report before Naydra has registered its thread.
+        if ((!isActive(r) && !late) || r.state === "watching" || (r.state === "question" && p.state === "working"))
+          return json(
+            store.updateRun(run, {
+              thread: p.thread ?? r.thread,
+              link: p.link ?? r.link,
+              ...(p.thread && !r.thread && r.state === "question" ? { reviewRound: reviewRound(r, reviewBase) } : {}),
+            }),
+          );
+        if (p.state !== "reported")
+          return json(
+            store.updateRun(run, {
+              ...p,
+              ...(p.state === "failed" && r.state === "queued" && !isCommand(r) ? { tried: null } : {}),
+              ...(p.state ? { seen: false, unsure: false } : {}),
+              ...(p.thread && !r.thread && p.state === "working" ? { reviewRound: reviewRound(r, reviewBase) } : {}),
+            }),
+          );
         const done = r.kind === "ask-review";
         const now = store.report(run, { summary: p.summary ?? "Finished without a report." });
         o.poke();
         // The page shows the new reviewer. There is nothing else to read.
-        return json(done ? store.updateRun(run, { seen: true }) : now);
+        return json(done ? store.updateRun(run, { seen: true, unsure: false }) : now);
       }
       return json({ error: "Not found" }, 404);
     }
@@ -368,8 +569,9 @@ export function createApp(o: AppOptions) {
     only("user");
     if (req.method === "GET") {
       if (url.pathname === "/api/world") {
-        store.seen();
-        const tag = `"${store.version}"`;
+        // The page also reads in the background, when nobody looks at it.
+        if (req.headers.get("x-lines-visit") === "1") store.seen();
+        const tag = `"${store.tag}"`;
         // `now` moves on every call, so the tag follows the data instead of the bytes.
         if (req.headers.get("if-none-match") === tag) return new Response(null, { status: 304, headers: { etag: tag } });
         const gz = Bun.gzipSync(Buffer.from(JSON.stringify(store.world())));

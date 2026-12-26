@@ -2,14 +2,16 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
-import { keyUrl, type Model, pullIn } from "../shared/logic";
+import { COMMIT_SHA, keyUrl, type Model, pullIn } from "../shared/logic";
 import type { Key, Run } from "../shared/types";
+import { checkPlan, PlanInput, setUpPlan } from "./plans";
 import { Conflict, NotFound, type Store } from "./store";
 
 const INSTRUCTIONS = `Lines is the user's overview of PoliNetwork's work: pull requests, issues, plans, and things to do outside GitHub. What you write here appears in their app at once, so use it instead of long chat messages.
 
 - Start with lines_context to see an item's plan, what it blocks, open to-dos and what other agents already noted.
 - lines_todo: something only a person can do or decide (ask the Direttivo, check with a real account, run something in production). One to-do per action. Include a message ready to send when somebody has to be asked. Check lines_context first so you don't add one twice.
+- lines_plan: whenever you create or reorganise a roadmap, link its issues on GitHub first (sub-issues, and "blocked by" for their order), then call this with the roadmap issue. It gives the plan a short name, a colour and its scopes, and tells you which links are still missing. Use it too when a plan of somebody else looks wrong.
 - lines_note: a fact worth keeping about an item, or progress on long work. Not every step.
 - For a choice that is the user's, use your own question tool: Lines shows them that this thread waits. Without one, use lines_ask and end your turn: the answer arrives as a new message in this thread.
 - lines_report: at the end, or at the end of each round if Lines watches a pull request for you. What changed and what is left, in a few plain sentences.
@@ -36,7 +38,7 @@ function context(m: Model, k: Key) {
     url: keyUrl(k),
     title: i.title,
     author: i.author,
-    plan: plan && { id: plan.id, name: plan.name, root: plan.root },
+    plan: plan && { id: plan.id, name: plan.name, root: plan.root, finished: m.finished(plan.id) ?? undefined },
     ...(i.type === "issue"
       ? { state: m.state(i), waitsOn: m.blockers(i).map(short), pullRequests: m.solving(k).map((p) => short(p.key)) }
       : {
@@ -67,7 +69,13 @@ function context(m: Model, k: Key) {
   };
 }
 
-function build(store: Store, poke: () => unknown): McpServer {
+interface Hooks {
+  /** Reads GitHub again soon. */
+  poke: () => unknown;
+  /** Reads an issue and everything below it now. */
+  look: (root: Key) => Promise<void>;
+}
+function build(store: Store, { poke, look }: Hooks): McpServer {
   const s = new McpServer({ name: "lines", version: "1.0.0" }, { instructions: INSTRUCTIONS });
   const ok = (v: unknown) => ({ content: [{ type: "text" as const, text: typeof v === "string" ? v : JSON.stringify(v, null, 1) }] });
   /** Mistakes an agent can correct come back as text, not as a protocol error. */
@@ -111,6 +119,7 @@ function build(store: Store, poke: () => unknown): McpServer {
           .ready()
           .slice(0, 15)
           .map((x) => ({ key: x.key, title: m.title(x.key), opens: x.weight })),
+        plans: m.roads().going.map((p) => ({ id: p.id, name: p.name, root: p.root })),
         assignedToTheUser: m.board().mine.map(line),
         openTodos: m.w.tasks.filter((t) => t.state !== "done").map((t) => ({ id: t.id, title: t.title, who: t.who, state: t.state })),
       };
@@ -189,6 +198,17 @@ function build(store: Store, poke: () => unknown): McpServer {
   );
 
   s.registerTool(
+    "lines_plan",
+    {
+      title: "Set up a plan",
+      description:
+        "Changes how a plan looks in Lines and what belongs to it, at once. Without settings it only checks the plan. It reads the issues from GitHub first and answers with what is still missing there, such as sub-issues that aren't linked. What a plan contains and in which order comes from GitHub alone.",
+      inputSchema: PlanInput.shape,
+    },
+    safe(async (a: z.infer<typeof PlanInput>) => checkPlan(store, await setUpPlan(store, look, a))),
+  );
+
+  s.registerTool(
     "lines_note",
     {
       title: "Leave a note",
@@ -230,9 +250,7 @@ function build(store: Store, poke: () => unknown): McpServer {
       const q = store.ask(r, a.question, a.options);
       return {
         id: q.id,
-        status: r.thread
-          ? "Asked. End your turn now; the answer will arrive as a message here."
-          : "Asked, but Lines doesn't know your thread yet. Check lines_answer later.",
+        status: "Asked. End your turn now; the answer will arrive as a message here.",
       };
     }),
   );
@@ -261,6 +279,13 @@ function build(store: Store, poke: () => unknown): McpServer {
         summary: z.string().min(10).max(2000),
         links: z.array(link).max(8).default([]),
         pr: key.optional().describe("The pull request you opened"),
+        pushed: z
+          .string()
+          .regex(COMMIT_SHA, "Use the full commit SHA, as git rev-parse prints it")
+          .optional()
+          .describe(
+            "The full SHA of the newest commit that you made and pushed to the pull request in this round. Leave it out if you pushed nothing, and never give somebody else's commit: Lines asks reviewers to look again because of it.",
+          ),
         finished: z.boolean().default(false).describe("Only if Lines watches a pull request for you: stop watching, nothing is left to do"),
         failed: z.boolean().default(false).describe("You couldn't do it. The summary says why."),
       },
@@ -273,6 +298,7 @@ function build(store: Store, poke: () => unknown): McpServer {
         summary: string;
         links: z.infer<typeof link>[];
         pr?: string;
+        pushed?: string;
         finished: boolean;
         failed: boolean;
       }) => {
@@ -289,7 +315,14 @@ function build(store: Store, poke: () => unknown): McpServer {
           });
         }
         const wrote = r.kind === "review" ? null : (a.pr ?? a.links.map((l) => pullIn(l.url)).find((x) => x !== null));
-        const done = store.report(r.id, { summary: a.summary, links: a.links, failed: a.failed, finished: a.finished, pr: wrote ?? null });
+        const done = store.report(r.id, {
+          summary: a.summary,
+          links: a.links,
+          failed: a.failed,
+          finished: a.finished,
+          pr: wrote ?? null,
+          pushed: a.pushed,
+        });
         poke();
         return done.state === "watching"
           ? "The user has your report. End your turn: Lines writes to you here when something happens on the pull request."
@@ -301,9 +334,9 @@ function build(store: Store, poke: () => unknown): McpServer {
 }
 
 /** Every request gets its own server: nothing to clean up, and any replica can answer. */
-export async function handleMcp(store: Store, req: Request, poke: () => unknown): Promise<Response> {
+export async function handleMcp(store: Store, req: Request, hooks: Hooks): Promise<Response> {
   if (req.method !== "POST") return new Response(null, { status: 405, headers: { allow: "POST" } });
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-  await build(store, poke).connect(transport);
+  await build(store, hooks).connect(transport);
   return transport.handleRequest(req);
 }

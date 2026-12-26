@@ -86,8 +86,15 @@ export function Finder() {
     };
     const out: Hit[] = [];
     if (q.trim()) {
-      for (const p of m.w.plans)
-        if (hit(p.name)) out.push({ id: p.id, mark: <Ring id={p.id} />, name: p.name, side: "plan", run: () => select(`plan:${p.id}`) });
+      for (const p of [...m.w.plans].sort((a, b) => Number(!!m.finished(a.id)) - Number(!!m.finished(b.id))))
+        if (hit(p.name))
+          out.push({
+            id: p.id,
+            mark: <Ring id={p.id} />,
+            name: p.name,
+            side: m.finished(p.id) ? "finished plan" : "plan",
+            run: () => select(`plan:${p.id}`),
+          });
       for (const u of new Set(m.pulls.map((p) => p.author)))
         if (hit(u)) out.push({ id: u, mark: <Face u={u} size={26} />, name: u, side: "person", run: () => select(`person:${u}`) });
       for (const t of m.w.tasks) if (hit(`${t.title} ${t.who}`)) out.push(thing(`task:${t.id}`, "outside GitHub"));

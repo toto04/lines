@@ -1,8 +1,9 @@
 import { motion } from "motion/react";
 import type { MouseEvent, Ref } from "react";
-import { age, isActive, type Model, pullIn, refText } from "../../shared/logic";
+import { flushSync } from "react-dom";
+import { age, connected, isActive, type Model, pullIn, refText } from "../../shared/logic";
 import type { Action, Run } from "../../shared/types";
-import { select, send, set, useModel } from "../state";
+import { select, send, set, useModel, useUI } from "../state";
 import { Answers, Chain, countdown, cx, Flow, flow, Item, Md, Mini, Section, Sign, useNow } from "../ui/bits";
 import { Icon } from "../ui/icons";
 import { ReadyRow } from "./Now";
@@ -28,7 +29,8 @@ const FACE: Record<Run["state"], [Action, string]> = {
   cancelled: ["stop", "Cancelled"],
 };
 /** What a run looks like now, as an action and two or three words. */
-export const face = (r: Run): [Action, string] => (r.waiting ? ["agent", "Needs you in T3 Code"] : FACE[r.state]);
+export const face = (r: Run): [Action, string] =>
+  r.waiting ? ["agent", "Needs you in T3 Code"] : r.unsure ? ["agent", "May have worked"] : FACE[r.state];
 
 /** The pull request a run opened or takes care of, with what it needs now. */
 export function PullLine({ m, k }: { m: Model; k: string }) {
@@ -43,16 +45,16 @@ export function PullLine({ m, k }: { m: Model; k: string }) {
   );
 }
 export const useDispatcher = () => {
-  const { at, old, behind } = useModel().w.dispatcher;
-  const now = useNow(15_000);
-  return { at, old, behind, on: !!at && now - +new Date(at) < 90_000 };
+  const { old, behind } = useModel().w.dispatcher;
+  const at = useUI((s) => s.heard);
+  return { at, old, behind, on: connected(at, useNow(15_000)) };
 };
 
 export function RunCard({ r, plain, ref }: { r: Run; plain?: boolean; ref?: Ref<HTMLElement> }) {
   const m = useModel();
   const now = useNow(r.state === "scheduled" ? 1000 : 60_000);
   const q = m.question(r.id);
-  const [act, label] = face(r);
+  const [act, label] = q ? FACE.question : face(r);
   const p = r.pr ? m.pull(r.pr) : undefined;
   const mine = p?.author === m.w.me;
   const resume =
@@ -63,21 +65,44 @@ export function RunCard({ r, plain, ref }: { r: Run; plain?: boolean; ref?: Ref<
     e.stopPropagation();
     void send(`runs/${r.id}/${path}`, body);
   };
+  const key = `run:${r.id}`;
   const lately = m.w.notes.find((n) => n.run === r.id);
   return (
     <motion.article
       {...(plain ? {} : flow)}
       ref={ref}
       className={cx("run card", `a-${act}`, r.waiting ? "question" : r.state)}
-      data-key={plain ? undefined : `run:${r.id}`}
-      onClick={plain ? undefined : (e) => select(`run:${r.id}`, { from: e.currentTarget })}
+      data-key={plain ? undefined : key}
+      onClick={plain ? undefined : (e) => select(key, { from: e.currentTarget })}
     >
       <Sign act={act} verb={label} />
       <div className="b">
         <small className="soft">
           {KIND[r.kind]}, {age(r.updated, m.now)}
         </small>
-        <h3>{r.title}</h3>
+        {plain ? (
+          <h3 data-run-title={r.id} tabIndex={-1}>
+            {r.title}
+          </h3>
+        ) : (
+          <h3>
+            <button
+              type="button"
+              data-run-opener={r.id}
+              aria-label={`Open details for ${r.title}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (e.detail) return select(key, { from: e.currentTarget });
+                // Without a pointer, focus goes along: an unread card can leave the list as soon as its report opens. The
+                // panel may show this report already, so nothing in there would notice.
+                flushSync(() => select(key));
+                document.querySelector<HTMLElement>(`#panel [data-run-title="${r.id}"]`)?.focus({ preventScroll: true });
+              }}
+            >
+              {r.title}
+            </button>
+          </h3>
+        )}
         {r.on && r.on !== r.pr && <Chain k={r.on} />}
         {r.pr && <PullLine m={m} k={r.pr} />}
         {r.state === "watching" && (
@@ -155,10 +180,10 @@ export function Agents() {
   const link = useDispatcher();
   const some = (...s: Run["state"][]) => m.w.runs.filter((r) => s.includes(r.state));
   const back = m.waiting();
-  const busy = some("working", "queued", "scheduled").filter((r) => !r.waiting);
+  const busy = some("working", "queued", "scheduled").filter((r) => !r.waiting && !m.needsAnswer(r));
   const watching = some("watching").filter((r) => !back.includes(r));
   const old = some("reported", "failed", "cancelled")
-    .filter((r) => r.seen || r.state === "cancelled")
+    .filter((r) => (r.seen || r.state === "cancelled") && !m.needsAnswer(r))
     .slice(0, 12);
   const by = m.w.tasks.filter((t) => t.origin === "agent" && t.state !== "done");
   const cards = (l: Run[]) => (

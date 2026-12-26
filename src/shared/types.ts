@@ -10,9 +10,32 @@ export interface Plan {
   code: string;
   /** A road has an issue tree on GitHub. The others only group a repo's work. */
   road: boolean;
+  /** The issue it comes from, and all of them when several are joined. */
   root?: Key;
+  roots?: Key[];
+  /** One of these issues is still open on GitHub. */
+  rootOpen?: boolean;
+  /** Words in a title that put work in this plan: `feat(groups): …`, `[Groups] …`. */
+  scopes?: string[];
   /** Colour name (see styles/tokens.css). Streams have none. */
   color?: string;
+}
+
+/** What an agent has set for a plan. Everything else comes from GitHub and config/plans.ts. */
+export interface PlanSetup {
+  /** The plan's id. */
+  id: string;
+  /** The issue it comes from. Plans made of a whole repo have none. */
+  root: Key | null;
+  name?: string;
+  code?: string;
+  /** A colour name from styles.css. */
+  color?: string;
+  scopes?: string[];
+  /** Other issues whose sub-issues belong to it too. */
+  also?: Key[];
+  created: string;
+  updated: string;
 }
 
 /**
@@ -45,8 +68,9 @@ export interface Rabbit {
 export interface Review {
   by: string;
   state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED" | "PENDING";
+  /** Their latest review of any kind. It tells if they were asked again since they last said something. */
   at: string;
-  /** When they approved or asked for changes. `at` moves on when they only comment later. */
+  /** When they approved or asked for changes. `at` moves on when they only comment later. It tells if a fix came after it. */
   decided: string;
   /** The commit it looked at. */
   commit: string | null;
@@ -88,8 +112,8 @@ export interface Issue extends Base {
 export interface Pull extends Base {
   type: "pull";
   state: "open" | "merged" | "closed";
-  /** How the plan was found. */
-  via: "closes" | "mentions" | "scope" | "repo" | "deps";
+  /** How the plan was found. says: its description has a line like "Part of backend#306". */
+  via: "closes" | "says" | "mentions" | "scope" | "repo" | "deps";
   merged: string | null;
   lines: number;
   closes: Key[];
@@ -191,9 +215,24 @@ export interface Run {
   seen: boolean;
   /** When Lines told Naydra to settle its thread in T3 Code. Empty again when the thread gets a new message. */
   settled?: string | null;
-  /** When its last turn started, if Lines woke it, and when it ended. Commits in between are the agent's. */
+  /** When its last turn started, if Lines woke it, and when it ended. Commits in between can be anybody's: see `pushed`. */
   woken?: string;
   ended?: string;
+  /** When Naydra last began a launch or a command for GitHub, and how often it tried or looked for it. */
+  tried?: string | null;
+  tries?: number;
+  /** When Naydra said it posted the CodeRabbit command. */
+  posted?: string | null;
+  /** Matching GitHub comments already present before this CodeRabbit command. */
+  priorComments?: string[];
+  /** It ended as `failed`, but it may have worked: nobody could tell Lines. */
+  unsure?: boolean;
+  /** The PR head read by the dispatcher before it delivered the round, and when delivery was acknowledged. */
+  reviewRound?: { head: string; from: string };
+  /** The newest commit the agent says it pushed, and the bounds of the turn that reported it. */
+  pushed?: { sha: string; from: string; until: string };
+  /** The head and review that prompted an automatic request, or how a job without evidence got here. */
+  reviewRequest?: { head: string; at: string } | "manual" | "discarded";
   /** When the user said that they go on with the issue it gave back. */
   kept?: string;
   created: string;
@@ -219,6 +258,12 @@ export interface Note {
   created: string;
 }
 
+export interface OpenRoadmapRoot {
+  key: Key;
+  title: string;
+  plan: string;
+}
+
 export interface World {
   /** Whose dashboard this is. */
   me: string;
@@ -229,11 +274,13 @@ export interface World {
    * `old`: it runs a version that can't wake agents or ask for reviews yet. `behind`: it can't assign issues or settle
    * threads yet.
    */
-  dispatcher: { at: string | null; old: boolean; behind?: boolean };
+  dispatcher: { at: string | null; old: boolean; behind?: boolean; reviewEvidence?: boolean };
   /** Start of the time you were away, kept until the next long absence. */
   awaySince: string;
   plans: Plan[];
   items: Item[];
+  /** Roadmap issues may block work even though they are left out of the item list. */
+  openRoots?: OpenRoadmapRoot[];
   /** People who can be asked for a review, the busiest reviewers first. */
   team: string[];
   /** Who has reviewed in each repo lately, most often first. */

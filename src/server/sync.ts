@@ -1,20 +1,59 @@
 /** Keeps the copy of GitHub fresh and moves CodeRabbit runs along. */
 import { rabbitCommand } from "../shared/logic";
-import type { Run } from "../shared/types";
+import type { Key, Run } from "../shared/types";
 import { env } from "./env";
 import { followTick } from "./follow";
-import { changedIds, fetchAll, fetchByIds, fetchTeam, pulses, quota } from "./github";
+import { changedIds, fetchAll, fetchByIds, fetchTeam, fetchTree, lookUp, pulses, quota } from "./github";
+import { type Raw, rawKey } from "./raw";
 import type { Store } from "./store";
 
 const FULL_EVERY = 24 * 36e5;
+/** A full read that failed is tried again after this long, then twice as long, up to an hour. It costs too much for every minute. */
+const FULL_RETRY = 2 * 60_000;
+const FULL_RETRY_MAX = 36e5;
 /** Raise it when the fragments in github.ts ask for something new, so that everything is read again once. */
-const SHAPE = "4";
+const SHAPE = "5";
 const TRIGGER_TIMEOUT = 20 * 60_000;
+
+/** Paged reads can see a moving record at both addresses. Settle disagreements by ID before writing either one. */
+async function reconcile(raws: Raw[], missing: Raw[]) {
+  const check = new Set(missing.map((r) => r.id));
+  const at = new Map<string, Key>();
+  const idAt = new Map<Key, string>();
+  for (const raw of raws) {
+    const key = rawKey(raw);
+    const otherKey = at.get(raw.id);
+    const otherId = idAt.get(key);
+    if (otherKey && otherKey !== key) check.add(raw.id);
+    if (otherId && otherId !== raw.id) {
+      check.add(otherId);
+      check.add(raw.id);
+    }
+    at.set(raw.id, key);
+    idAt.set(key, raw.id);
+  }
+  const found = await lookUp([...check]);
+  const gone = [...missing, ...raws.filter((r) => check.has(r.id))].map(rawKey);
+  const list = [...raws.filter((r) => !check.has(r.id)), ...found];
+  idAt.clear();
+  for (const raw of list) {
+    const key = rawKey(raw);
+    const other = idAt.get(key);
+    if (other && other !== raw.id) throw new Error("GitHub reported different records at the same address");
+    idAt.set(key, raw.id);
+  }
+  return { list, gone };
+}
 
 export class Syncer {
   private running: Promise<void> | null = null;
   private again = false;
+  private queued = Promise.resolve();
   private pulse = new Map<string, string>();
+  /** The last full read, if it failed. */
+  private failed: { delay: number; until: number; error: string } | null = null;
+  /** What GitHub last said about an issue's links. It can count blockers that this token doesn't see, so our copy may differ for good. */
+  private links = new Map<string, string>();
   constructor(private store: Store) {}
 
   start() {
@@ -35,7 +74,7 @@ export class Syncer {
       this.again = true;
       return this.running;
     }
-    this.running = this.read().finally(() => {
+    this.running = this.serial(() => this.read()).finally(() => {
       this.running = null;
       if (this.again) {
         this.again = false;
@@ -45,41 +84,88 @@ export class Syncer {
     return this.running;
   }
 
+  /** A plan refresh and a sync can touch the same records. Finish each read and write before the next one starts. */
+  private serial(work: () => Promise<void>): Promise<void> {
+    const next = this.queued.then(work);
+    this.queued = next.catch(() => {});
+    return next;
+  }
+
+  /** Reads one issue and everything below it now. Linking issues isn't an update for GitHub, so an old one could wait a day. */
+  look(root: Key): Promise<void> {
+    return this.serial(async () => {
+      const found = await fetchTree(root);
+      const ids = new Set(found.map((r) => r.id));
+      // What was taken out of it still says otherwise here.
+      const gone = this.store.below(root).filter((id) => !ids.has(id));
+      if (this.store.saveRaw([...found, ...(await fetchByIds(gone))]).length) this.store.changed();
+    });
+  }
+
   private async read() {
     const { store } = this;
     const started = new Date();
+    const at = started.toISOString();
     const full = store.get("fullAt");
     const first = !store.size;
+    const teamBefore = store.team;
     if (first) {
       store.sync = { ...store.sync, busy: true };
       store.changed();
     }
     let diff = 0;
     let error: string | null = null;
+    const due = !full || store.get("shape") !== SHAPE || +started - +new Date(full) > FULL_EVERY;
+    let all = false;
     try {
       if (!env.githubToken) throw new Error("GITHUB_TOKEN is not set");
       if (quota.remaining < 300 && new Date(quota.resetAt) > started) throw new Error(`Waiting for GitHub's quota until ${quota.resetAt}`);
-      if (!full || store.get("shape") !== SHAPE || +started - +new Date(full) > FULL_EVERY) {
-        const team = await fetchTeam(store.team);
-        if (team.length) store.setTeam(team);
-        diff += store.saveRaw(await fetchAll(60)).length;
-        store.set("shape", SHAPE);
-        store.set("fullAt", started.toISOString());
+      all = due && +started >= (this.failed?.until ?? 0);
+      if (all) {
+        const { raws, listed, scope, missed } = await fetchAll(60);
+        // The organization has repos, so this says something about GitHub or the token.
+        const wasListed = store.get("fullListed");
+        if (!listed && (store.size || Number(wasListed) || (full && wasListed === null)))
+          throw new Error("GitHub listed no repositories, so Lines keeps what it had");
+        const previous = new Map(Object.entries(JSON.parse(store.get("fullRepos") ?? "{}") as Record<string, string>));
+        const missing = store.missing(raws, (r) => missed(r, previous.get(r.repository.name)));
+        const team = await fetchTeam(store.team, scope.keys());
+        const { list, gone } = await reconcile(raws, missing);
+        for (const {
+          repository: { name },
+        } of list) {
+          const known = previous.get(name);
+          if (known && !scope.has(name)) scope.set(name, known);
+        }
+        diff += store.saveRaw(list, gone, { at, full: { shape: SHAPE, listed, repos: Object.fromEntries(scope), team } }).length;
+        const open = new Set(store.openPullIds());
+        for (const id of this.pulse.keys()) if (!open.has(id)) this.pulse.delete(id);
+        for (const id of this.links.keys()) if (store.links(id) === undefined) this.links.delete(id);
+        this.failed = null;
+      } else if (!full) {
+        // Nothing to go on from until the first full read works.
+        error = this.failed?.error ?? null;
       } else {
-        const [a, now] = await Promise.all([changedIds(store.stamp, full), pulses(store.openPullIds())]);
+        const linked = (id: string) => this.links.get(id) ?? store.links(id);
+        const [a, now] = await Promise.all([changedIds(store.stamp, linked, full), pulses(store.openPullIds())]);
         const ids = new Set(a.ids);
         for (const [id, p] of now) if (this.pulse.get(id) !== p) ids.add(id);
-        diff += store.saveRaw([...a.raws, ...(await fetchByIds([...ids]))]).length;
+        diff += store.saveRaw([...a.raws, ...(await fetchByIds([...ids]))], [], { at }).length;
         for (const [id, p] of now) this.pulse.set(id, p);
+        for (const [id, l] of a.links) this.links.set(id, l);
       }
-      store.set("syncAt", started.toISOString());
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
       console.error("sync:", error);
+      if (all) {
+        const delay = this.failed ? Math.min(FULL_RETRY_MAX, this.failed.delay * 2) : FULL_RETRY;
+        this.failed = { delay, until: Date.now() + delay, error };
+      }
     }
     const was = store.sync;
-    store.sync = { at: error ? was.at : started.toISOString(), error, busy: false };
-    if (diff || was.busy || was.error !== error) store.changed();
+    // The changes of the last minute can still arrive when the full read doesn't work, but the user should know.
+    store.sync = { at: error ? was.at : at, error: error ?? this.failed?.error ?? null, busy: false };
+    if (diff || teamBefore !== store.team || was.busy || was.error !== store.sync.error) store.changed();
     rabbitTick(store);
     followTick(store);
   }
@@ -94,11 +180,19 @@ export function rabbitTick(store: Store, at = Date.now()) {
   if (!runs.length) return;
   const m = store.model();
   const over = (r: Run, summary: string) => store.updateRun(r.id, { state: "reported", summary });
+  const closed = (r: Run) => over(r, "The pull request was closed in the meantime.");
   const later = (r: Run, lifts: string) =>
     store.updateRun(r.id, { state: "scheduled", notBefore: new Date(+new Date(lifts) + 60_000).toISOString() });
 
+  // A command can wait in the queue while Naydra is off. Clear it before it can hold up the next one.
+  const pending: Run[] = [];
+  for (const r of runs) {
+    if ((r.state === "scheduled" || r.state === "queued") && (!r.on || m.pull(r.on)?.state !== "open")) closed(r);
+    else pending.push(r);
+  }
+
   let busy = false;
-  for (const r of runs.filter((x) => x.state === "working" || x.state === "queued")) {
+  for (const r of pending.filter((x) => x.state === "working" || x.state === "queued")) {
     const b = r.on ? m.pull(r.on)?.rabbit : null;
     if (r.state === "queued") {
       busy = true;
@@ -108,19 +202,26 @@ export function rabbitTick(store: Store, at = Date.now()) {
       over(r, b.state === "running" ? "CodeRabbit is reviewing." : `CodeRabbit reviewed: ${b.open} open.`);
     else if (b?.state === "limited" && b.lifts && +new Date(b.lifts) > at) later(r, b.lifts);
     else if (at - +new Date(r.updated) > TRIGGER_TIMEOUT)
-      store.updateRun(r.id, { state: "failed", error: "CodeRabbit didn't answer the comment within 20 minutes." });
+      store.updateRun(r.id, {
+        state: "failed",
+        unsure: !r.posted,
+        error: r.posted
+          ? "CodeRabbit didn't answer the comment within 20 minutes."
+          : "CodeRabbit didn't react within 20 minutes, and Naydra couldn't tell if the comment went out. Check the pull request.",
+      });
     else busy = true;
   }
   if (busy) return;
 
   // One limit covers all of a person's pull requests, so the latest one known holds every trigger back.
-  const lifts = runs.map((r) => (r.on ? m.pull(r.on)?.rabbit?.lifts : null)).filter((x) => !!x && +new Date(x) > at) as string[];
+  const lifts = pending.map((r) => (r.on ? m.pull(r.on)?.rabbit?.lifts : null)).filter((x) => !!x && +new Date(x) > at) as string[];
   const hold = lifts.sort().at(-1);
-  const waiting = runs.filter((r) => store.getRun(r.id).state === "scheduled").sort((a, b) => (a.created < b.created ? -1 : 1));
+  // Active runs come newest first, also those from the same millisecond.
+  const waiting = pending.filter((r) => store.getRun(r.id).state === "scheduled").reverse();
   for (const r of waiting) {
     const p = r.on ? m.pull(r.on) : undefined;
     if (p?.state !== "open") {
-      over(r, "The pull request was closed in the meantime.");
+      closed(r);
       continue;
     }
     if (p.rabbit && ["running", "clean", "found"].includes(p.rabbit.state) && !p.rabbit.stale) {
@@ -133,7 +234,7 @@ export function rabbitTick(store: Store, at = Date.now()) {
       continue;
     }
     if (r.notBefore && +new Date(r.notBefore) > at) continue;
-    store.updateRun(r.id, { state: "queued", brief: rabbitCommand(p) });
+    store.updateRun(r.id, { state: "queued", brief: rabbitCommand(p), tried: null, tries: 0, posted: null, notBefore: null });
     return;
   }
 }

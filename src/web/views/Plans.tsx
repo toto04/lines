@@ -1,8 +1,9 @@
 import { motion } from "motion/react";
-import { age, plural, refText } from "../../shared/logic";
-import type { Action } from "../../shared/types";
+import { age, type Model, plural, refText } from "../../shared/logic";
+import type { Action, Plan } from "../../shared/types";
 import { calm, set, toPlan, useModel, useUI } from "../state";
-import { cx, Face, Flaps, Flow, flow, Go, Item, planStyle, Ring, Row, Section, Strip, Swap } from "../ui/bits";
+import { cx, Face, Flaps, Flow, flow, GitHubLink, Go, Item, planStyle, Ring, Row, Section, Strip, Swap } from "../ui/bits";
+import { Icon } from "../ui/icons";
 import { PlanMap } from "../ui/Map";
 
 const LEGEND: [string, React.ReactNode][] = [
@@ -22,53 +23,105 @@ function show(id: string) {
     setTimeout(() => document.querySelector(".plan")?.scrollIntoView({ block: "start", behavior: calm.matches ? "auto" : "smooth" }), 60);
 }
 
+/** Everything planned is done, but something else of the plan is still open. */
+function left(m: Model, id: string): string {
+  const { pulls, issues } = m.extra(id);
+  const tasks = m.w.tasks.filter((t) => t.plan === id && t.state !== "done").length;
+  return (
+    [pulls.length && plural(pulls.length, "open PR"), issues.length && plural(issues.length, "open issue"), tasks && plural(tasks, "to-do")]
+      .filter(Boolean)
+      .join(", ") || "Nothing open"
+  );
+}
+
+/** Finished plans, folded away. They leave by themselves when something new is opened for them. */
+function Past({ over, id }: { over: { plan: Plan; at: string }[]; id: string }) {
+  const m = useModel();
+  const open = useUI((s) => s.past);
+  return (
+    <motion.section key="past" {...flow} className="past">
+      <button type="button" className="fold" aria-expanded={open} onClick={() => set({ past: !open })}>
+        <Icon n="done" />
+        {plural(over.length, "finished plan")}
+        <i />
+        <Icon n="fwd" />
+      </button>
+      <Flow>
+        {open && (
+          <Item key="list" className="tickets">
+            <Flow>
+              {over.map(({ plan, at }) => (
+                <motion.button
+                  key={plan.id}
+                  {...flow}
+                  type="button"
+                  className="ticket over"
+                  style={planStyle(plan)}
+                  aria-pressed={plan.id === id}
+                  onClick={() => show(plan.id)}
+                >
+                  <Ring id={plan.id} size="m" />
+                  <span>
+                    <b>{plan.name}</b>
+                    <small>{age(at, m.now)}</small>
+                  </span>
+                </motion.button>
+              ))}
+            </Flow>
+          </Item>
+        )}
+      </Flow>
+    </motion.section>
+  );
+}
+
 export function Plans() {
   const m = useModel();
   const id = useUI((s) => s.plan) ?? "";
   if (!m.plans.has(id)) return <p className="empty">No plans yet.</p>;
+  const { going, over } = m.roads();
   return (
     <>
       <div className="tickets">
         <Flow>
-          {m.w.plans
-            .filter((p) => p.road)
-            .map((p) => {
-              const l = m.line(p.id);
-              const n = (s: string) => l.filter((x) => x.state === s).length;
-              return (
-                <motion.button
-                  key={p.id}
-                  {...flow}
-                  type="button"
-                  className="ticket"
-                  style={planStyle(p)}
-                  aria-pressed={p.id === id}
-                  onClick={() => show(p.id)}
-                >
-                  <span className="h">
-                    <Ring id={p.id} size="m" />
-                    {p.name}
-                  </span>
-                  <Strip id={p.id} max={10} />
-                  <span className="n">
-                    {n("done") === l.length ? (
-                      <span>All done</span>
-                    ) : (
-                      <>
-                        <span>
-                          <b>{n("ready") + n("pr")}</b> can move
-                        </span>
-                        <span>
-                          <b>{n("blocked")}</b> blocked
-                        </span>
-                      </>
-                    )}
-                  </span>
-                </motion.button>
-              );
-            })}
+          {going.map((p) => {
+            const l = m.line(p.id);
+            const n = (s: string) => l.filter((x) => x.state === s).length;
+            return (
+              <motion.button
+                key={p.id}
+                {...flow}
+                type="button"
+                className="ticket"
+                style={planStyle(p)}
+                aria-pressed={p.id === id}
+                onClick={() => show(p.id)}
+              >
+                <span className="h">
+                  <Ring id={p.id} size="m" />
+                  {p.name}
+                </span>
+                <Strip id={p.id} max={10} />
+                <span className="n">
+                  {n("done") === l.length ? (
+                    <span>{left(m, p.id)}</span>
+                  ) : (
+                    <>
+                      <span>
+                        <b>{n("ready") + n("pr")}</b> can move
+                      </span>
+                      <span>
+                        <b>{n("blocked")}</b> blocked
+                      </span>
+                    </>
+                  )}
+                </span>
+              </motion.button>
+            );
+          })}
         </Flow>
       </div>
+      <Flow>{over.length > 0 && <Past over={over} id={id} />}</Flow>
       <motion.div layout="position" transition={flow.transition} className="streams">
         <Flow>
           {m.w.plans
@@ -98,15 +151,15 @@ function PlanPage({ id }: { id: string }) {
   if (!plan) return null;
   const line = m.line(id);
   const count = (s: string) => line.filter((x) => x.state === s).length;
+  const over = m.finished(id);
   const pulls = m.pulls.filter((p) => p.plan === id);
-  const open = pulls.filter((p) => p.state === "open");
-  const loose = m.issues.filter((i) => !i.tree && i.plan === id && i.open);
+  const { pulls: open, issues: loose } = m.extra(id);
   const merged = pulls.filter((p) => p.merged).sort((a, b) => ((a.merged ?? "") < (b.merged ?? "") ? 1 : -1));
   const waits = m.waitsOn(id);
   const pct = line.length ? Math.round((count("done") / line.length) * 100) : 0;
   return (
     <Flow>
-      <motion.header key="hero" {...flow} className="plan-hero" style={planStyle(plan)}>
+      <motion.header key="hero" {...flow} className={cx("plan-hero", over && "over")} style={planStyle(plan)}>
         <svg className="speed" viewBox="0 0 900 160" preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
           {[0, 1, 2, 3, 4, 5, 6].map((n) => (
             <path key={n} d={`M${430 + n * 58} 170l${120 - n * 14}-${120 - n * 14}H920`} style={{ animationDelay: `${-n * 0.7}s` }} />
@@ -116,9 +169,12 @@ function PlanPage({ id }: { id: string }) {
         <div>
           <h1>{plan.name}</h1>
           <p>
-            {plan.road ? (
+            {over ? (
+              `Finished ${age(over, m.now)}, with ${plural(line.length, "issue")}`
+            ) : plan.road ? (
               <>
                 {count("done")} of {line.length} done
+                {count("done") === line.length && `, ${left(m, id)}`}
                 {waits.length > 0 && (
                   <>
                     , waits on{" "}
@@ -152,13 +208,23 @@ function PlanPage({ id }: { id: string }) {
           </span>
         )}
       </motion.header>
+      {over && (
+        <Item key="over" className="put-away" style={planStyle(plan)}>
+          <Icon n="done" />
+          <p>
+            It comes back by itself when somebody opens an issue or a pull request for it.
+            {plan.rootOpen && plan.root && <> Its plan issue {refText(plan.root)} is still open, so you may want to close it.</>}
+          </p>
+          {plan.rootOpen && plan.root && <GitHubLink k={plan.root}>Plan issue</GitHubLink>}
+        </Item>
+      )}
       {/* Without the finished ones it's another map. */}
       {plan.road && (
         <Item key={`map ${showDone}`}>
           <PlanMap id={id} all={showDone} />
         </Item>
       )}
-      {plan.road && (
+      {plan.road && !over && (
         <Item key="legend" className="legend" style={planStyle(plan)}>
           {LEGEND.map(([l, s]) => (
             <span key={l}>
