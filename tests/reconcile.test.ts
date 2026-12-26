@@ -15,6 +15,7 @@ const DAY = 864e5;
 const before = (days: number) => new Date(T0 - days * DAY).toISOString();
 
 interface Repo {
+  id?: string;
   owner?: string;
   isPrivate?: boolean;
   records: Raw[];
@@ -22,7 +23,7 @@ interface Repo {
 type Kind = "list" | "look" | "issues" | "open" | "past" | "nodes" | "full" | "pulse" | "team";
 interface Answer {
   data?: unknown;
-  errors?: { message: string; type?: string }[];
+  errors?: { message: string; type?: string; path?: (string | number)[] }[];
 }
 
 /** Only as much of GitHub as Lines asks for. A record's repository is the one that holds it. */
@@ -51,24 +52,44 @@ class FakeGitHub {
     return { nodes: nodes.slice(from, to), pageInfo: { hasNextPage: nodes.length > to, endCursor: String(to) } };
   };
 
-  private answer(q: string, v: { r: string; c: string | null; ids: string[] }): [Kind, Answer] {
+  private answer(q: string, v: { r: string; c: string | null; ids: string[] } & Record<`n${number}`, string>): [Kind, Answer] {
+    if (q.includes(":node(id:$n")) {
+      const all = Object.keys(this.repos).flatMap(this.records);
+      const data = Object.fromEntries(Object.entries(v).map(([a, id]) => [a, all.find((r) => r.id === id) ?? null]));
+      const errors = Object.entries(data).flatMap(([a, r]) =>
+        r ? [] : [{ type: "NOT_FOUND", message: "Could not resolve to a node", path: [a] }],
+      );
+      return ["nodes", { data, errors }];
+    }
     if (q.includes("nodes(ids:$ids)")) {
       const all = Object.keys(this.repos).flatMap(this.records);
       const nodes = v.ids.map((id) => all.find((r) => r.id === id) ?? null);
       const lost = v.ids.filter((_, i) => !nodes[i]);
       const errors = lost.map((id) => ({ type: "NOT_FOUND", message: `Could not resolve to a node with the global id of '${id}'.` }));
-      return [q.includes("...I") ? "full" : q.includes("owner{") ? "nodes" : "pulse", { data: { nodes }, ...(lost[0] && { errors }) }];
+      return [q.includes("...I") ? "full" : "pulse", { data: { nodes }, ...(lost[0] && { errors }) }];
     }
     if (q.includes("repository(owner:")) {
       const size = Number(/first:(\d+),after/.exec(q)?.[1]);
       const list = this.records(v.r);
-      const of = (f: (r: Raw) => boolean, name: string) => ({ data: { repository: { [name]: this.page(list.filter(f), size, v.c) } } });
-      if (q.includes("{issues(")) return ["issues", of((r) => r.__typename === "Issue", "issues")];
+      const repo = this.repos[v.r];
+      const of = (f: (r: Raw) => boolean, name: string) => ({
+        data: {
+          repository: {
+            id: repo?.id ?? v.r,
+            name: v.r,
+            isPrivate: !!repo?.isPrivate,
+            owner: { login: repo?.owner ?? env.org },
+            [name]: this.page(list.filter(f), size, v.c),
+          },
+        },
+      });
+      if (q.includes("issues(first:")) return ["issues", of((r) => r.__typename === "Issue", "issues")];
       const open = q.includes("[OPEN]");
       return [open ? "open" : "past", of((r) => r.__typename === "PullRequest" && (r.state === "OPEN") === open, "pullRequests")];
     }
     const look = q.includes("issues(");
     const nodes = this.mine().map(([name, r]) => ({
+      id: r.id ?? name,
       name,
       isPrivate: !!r.isPrivate,
       issues: this.page(
@@ -164,8 +185,8 @@ async function lines() {
 }
 const base = () => {
   gh.repos = {
-    web: { records: [issue("web#1"), issue("web#2"), pull("web#3"), pull("web#4", { state: "MERGED" })] },
-    api: { records: [issue("api#1"), pull("api#2")] },
+    web: { id: "web repo", records: [issue("web#1"), issue("web#2"), pull("web#3"), pull("web#4", { state: "MERGED" })] },
+    api: { id: "api repo", records: [issue("api#1"), pull("api#2")] },
   };
 };
 const without = (repo: string, id: string) => {
@@ -209,6 +230,18 @@ describe("what has left the scope goes", () => {
     expect(x.keys()).toEqual(WEB);
   });
 
+  test("a replacement repository does not inherit the old repository's closed history or stamps", async () => {
+    base();
+    gh.repos.api?.records.push(pull("api#3", { state: "MERGED", updated: before(59) }));
+    const x = await lines();
+    gh.repos.api = { id: "replacement", records: [{ ...issue("api#1"), id: "new issue" }] };
+    await x.nextDay();
+    expect(x.s.sync.error).toBeNull();
+    expect(x.keys()).toEqual(["api#1", ...WEB]);
+    expect(x.s.stamp("api#1")).toBeUndefined();
+    expect(x.s.stamp("new issue")).toBeDefined();
+  });
+
   test("everything, when the settings leave every repository out", async () => {
     base();
     const x = await lines();
@@ -240,7 +273,7 @@ describe("what has left the scope goes", () => {
     const moved = gh.repos.server.records[0] as Raw;
     moved.updatedAt = new Date(time + 1).toISOString();
     await x.after(MIN);
-    expect(x.keys()).toEqual(["api#1", "api#2", "api#3", "server#1", "server#2", ...WEB]);
+    expect(x.keys()).toEqual(["api#3", "server#1", "server#2", ...WEB]);
     await x.nextDay();
     expect(x.s.sync.error).toBeNull();
     expect(x.keys()).toEqual(["server#1", "server#2", "server#3", ...WEB]);
@@ -285,6 +318,58 @@ describe("what is only out of sight stays", () => {
     expect(x.s.world().items.find((i) => i.key === "web#1")?.title).toBe("Changed meanwhile");
   });
 
+  test("an issue appears at both addresses when it moves between repository reads", async () => {
+    base();
+    const x = await lines();
+    gh.spoil = (kind, a) => {
+      if (kind === "issues" && gh.repos.api?.records.some((r) => r.id === "api#1")) {
+        const moved = gh.repos.api.records[0] as Raw;
+        without("api", moved.id);
+        gh.repos.web?.records.push({ ...moved, number: 9 });
+      }
+      return a;
+    };
+    await x.nextDay();
+    expect(x.s.sync.error).toBeNull();
+    expect(x.keys()).toEqual(["api#2", ...WEB, "web#9"]);
+  });
+
+  test("a repository transfers out between confirming an address and reading its details", async () => {
+    base();
+    const x = await lines();
+    gh.spoil = (kind, a) => {
+      if (kind === "issues") {
+        const { nodes } = (a.data as { repository: { issues: { nodes: Raw[] } } }).repository.issues;
+        nodes.splice(0, nodes.length, ...nodes.filter((node) => node.id !== "api#1"));
+      }
+      if (kind === "nodes" && gh.repos.api) gh.repos.api.owner = "elsewhere";
+      return a;
+    };
+    await x.nextDay();
+    expect(x.s.sync.error).toContain("moved or became unavailable");
+    expect(x.keys()).toEqual(ALL);
+    gh.spoil = (_, a) => a;
+    await x.after(2 * MIN);
+    expect(x.s.sync.error).toBeNull();
+    expect(x.keys()).toEqual(WEB);
+  });
+
+  test("a full page resolves to a repository transferred since listing", async () => {
+    base();
+    const x = await lines();
+    gh.spoil = (kind, a) => {
+      if (kind === "list" && gh.repos.api) gh.repos.api.owner = "elsewhere";
+      return a;
+    };
+    await x.nextDay();
+    expect(x.s.sync.error).toContain("didn't return the records for api");
+    expect(x.keys()).toEqual(ALL);
+    gh.spoil = (_, a) => a;
+    await x.after(2 * MIN);
+    expect(x.s.sync.error).toBeNull();
+    expect(x.keys()).toEqual(WEB);
+  });
+
   test("a repository missing from a list that looks complete", async () => {
     base();
     const x = await lines();
@@ -311,7 +396,7 @@ describe("a full read that isn't complete changes nothing", () => {
     ["errors beside a page of open pull requests", "open", empty],
     ["errors beside a page of closed ones", "past", empty],
     ["errors beside data that looks complete", "issues", partial],
-    ["errors when it asks what is gone", "nodes", (a) => ({ ...partial(a), data: { nodes: [null] } })],
+    ["errors when it asks what is gone", "nodes", (a) => ({ ...partial(a), data: { n0: null } })],
     ["a page that doesn't arrive", "issues", () => new Response("", { status: 502 })],
     ["a repository that can't be read", "issues", () => ({ data: { repository: null }, errors: [{ message: "Gone", type: "NOT_FOUND" }] })],
     [
@@ -361,6 +446,39 @@ describe("a full read that isn't complete changes nothing", () => {
     expect(x.keys()).toEqual(ALL);
   });
 
+  test("an earlier repository listing is remembered even if it had no issues or PRs", async () => {
+    gh.repos = { web: { records: [] } };
+    const x = await lines();
+    const full = x.s.get("fullAt");
+    gh.repos = {};
+    await x.nextDay();
+    expect(x.s.sync.error).toContain("no repositories");
+    expect(x.s.get("fullAt")).toBe(full);
+  });
+
+  for (const key of ["team", "shape", "fullAt", "syncAt"])
+    test(`SQLite refuses to write ${key}`, async () => {
+      base();
+      const x = await lines();
+      const snapshot = () => [x.keys(), x.s.world().items, x.s.team, x.s.db.query("SELECT * FROM kv").all()];
+      const was = snapshot();
+      const stamp = x.s.stamp("api#1");
+      x.s.db.run(`CREATE TRIGGER no BEFORE INSERT ON kv WHEN NEW.k='${key}' BEGIN SELECT RAISE(ABORT, 'refused'); END`);
+      delete gh.repos.api;
+      (gh.repos.web?.records[0] as Raw).title = "Changed";
+      gh.spoil = (kind, a) => (kind === "team" ? { data: [{ login: "bruno", type: "User" }] } : a);
+      await x.nextDay();
+      expect(x.s.sync.error).toBe("refused");
+      expect(snapshot()).toEqual(was);
+      expect(x.s.stamp("api#1")).toBe(stamp);
+      x.s.db.run("DROP TRIGGER no");
+      await x.after(2 * MIN);
+      expect(x.s.sync.error).toBeNull();
+      expect(x.keys()).toEqual(WEB);
+      expect(x.s.stamp("api#1")).toBeUndefined();
+      expect(x.s.team).toContain("bruno");
+    });
+
   test("SQLite refuses to remove a row", async () => {
     base();
     const x = await lines();
@@ -374,6 +492,94 @@ describe("a full read that isn't complete changes nothing", () => {
     x.s.db.run("DROP TRIGGER no");
     await x.after(2 * MIN);
     expect(x.keys()).toEqual(WEB);
+  });
+
+  const uncertain: [string, Kind, (a: Answer) => Answer][] = [
+    ["a null ID lookup without an error", "nodes", () => ({ data: { n0: null } })],
+    [
+      "a null ID lookup with an unrelated NOT_FOUND",
+      "nodes",
+      () => ({ data: { n0: null }, errors: [{ type: "NOT_FOUND", path: ["n0", "repository"], message: "Missing" }] }),
+    ],
+    ["a null detail lookup after a record was found", "full", () => ({ data: { nodes: [null] } })],
+    [
+      "an unfinished repository page without a cursor",
+      "list",
+      (a) => {
+        const page = (a.data as { organization: { repositories: { pageInfo: unknown } } }).organization.repositories;
+        page.pageInfo = { hasNextPage: true, endCursor: null };
+        return a;
+      },
+    ],
+  ];
+  for (const [what, at, how] of uncertain)
+    test(what, async () => {
+      base();
+      const x = await lines();
+      const full = x.s.get("fullAt");
+      const api = gh.repos.api as Repo;
+      const moved = api.records.shift() as Raw;
+      gh.repos.web?.records.push({ ...moved, number: 9 });
+      gh.spoil = (kind, a) => {
+        if (kind === "issues") {
+          const { nodes } = (a.data as { repository: { issues: { nodes: Raw[] } } }).repository.issues;
+          nodes.splice(0, nodes.length, ...nodes.filter((node) => node.id !== moved.id));
+        }
+        return kind === at ? how(a) : a;
+      };
+      await x.nextDay();
+      expect(x.s.sync.error).toBeTruthy();
+      expect(x.s.get("fullAt")).toBe(full);
+      expect(x.keys()).toEqual(ALL);
+    });
+
+  test("backoff starts when a slow failed full read ends", async () => {
+    const s = new Store(":memory:", "me");
+    const sync = new Syncer(s);
+    base();
+    gh.spoil = (kind, a) => {
+      if (kind !== "issues") return a;
+      setSystemTime(T0 + 5 * MIN);
+      return partial(a);
+    };
+    await sync.now();
+    expect(s.sync.error).toContain("Something went wrong");
+    expect(s.get("shape")).toBeNull();
+    expect(s.get("fullAt")).toBeNull();
+    expect(s.size).toBe(0);
+    gh.spoil = (_, a) => a;
+    gh.calls = [];
+    setSystemTime(T0 + 6 * MIN);
+    await sync.now();
+    expect(gh.calls).toEqual([]);
+    expect(s.sync.error).toContain("Something went wrong");
+    setSystemTime(T0 + 7 * MIN);
+    await sync.now();
+    expect(s.sync.error).toBeNull();
+    expect(s.size).toBe(ALL.length);
+    s.db.close();
+  });
+
+  test("an upgrade keeps the old full baseline while incremental reads catch up", async () => {
+    base();
+    const x = await lines();
+    x.s.set("shape", "3");
+    const full = x.s.get("fullAt");
+    const row = gh.repos.web?.records[0] as Raw;
+    Object.assign(row, { title: "Changed", updatedAt: new Date(T0 + MIN).toISOString() });
+    gh.spoil = (kind, a) => (kind === "issues" ? partial(a) : a);
+    await x.after(MIN);
+    expect(x.s.get("shape")).toBe("3");
+    expect(x.s.get("fullAt")).toBe(full);
+    expect(x.s.world().items.find((i) => i.key === "web#1")?.title).not.toBe("Changed");
+    await x.after(MIN);
+    expect(x.s.sync.error).toContain("Something went wrong");
+    expect(x.s.world().items.find((i) => i.key === "web#1")?.title).toBe("Changed");
+    gh.spoil = (_, a) => a;
+    await x.after(MIN);
+    expect(x.s.sync.error).toBeNull();
+    expect(x.s.get("shape")).not.toBe("3");
+    expect(x.s.get("fullAt")).not.toBe(full);
   });
 
   test("the minute's reads go on, the problem stays visible, and full ones come less and less often", async () => {

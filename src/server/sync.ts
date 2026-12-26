@@ -1,9 +1,10 @@
 /** Keeps the copy of GitHub fresh and moves CodeRabbit runs along. */
 import { rabbitCommand } from "../shared/logic";
-import type { Run } from "../shared/types";
+import type { Key, Run } from "../shared/types";
 import { env } from "./env";
 import { followTick } from "./follow";
 import { changedIds, fetchAll, fetchByIds, fetchTeam, lookUp, pulses, quota } from "./github";
+import { type Raw, rawKey } from "./raw";
 import type { Store } from "./store";
 
 const FULL_EVERY = 24 * 36e5;
@@ -11,15 +12,45 @@ const FULL_EVERY = 24 * 36e5;
 const FULL_RETRY = 2 * 60_000;
 const FULL_RETRY_MAX = 36e5;
 /** Raise it when the fragments in github.ts ask for something new, so that everything is read again once. */
-const SHAPE = "4";
+const SHAPE = "5";
 const TRIGGER_TIMEOUT = 20 * 60_000;
+
+/** Paged reads can see a moving record at both addresses. Settle disagreements by ID before writing either one. */
+async function reconcile(raws: Raw[], missing: Raw[]) {
+  const check = new Set(missing.map((r) => r.id));
+  const at = new Map<string, Key>();
+  const idAt = new Map<Key, string>();
+  for (const raw of raws) {
+    const key = rawKey(raw);
+    const otherKey = at.get(raw.id);
+    const otherId = idAt.get(key);
+    if (otherKey && otherKey !== key) check.add(raw.id);
+    if (otherId && otherId !== raw.id) {
+      check.add(otherId);
+      check.add(raw.id);
+    }
+    at.set(raw.id, key);
+    idAt.set(key, raw.id);
+  }
+  const found = await lookUp([...check]);
+  const gone = [...missing, ...raws.filter((r) => check.has(r.id))].map(rawKey);
+  const list = [...raws.filter((r) => !check.has(r.id)), ...found];
+  idAt.clear();
+  for (const raw of list) {
+    const key = rawKey(raw);
+    const other = idAt.get(key);
+    if (other && other !== raw.id) throw new Error("GitHub reported different records at the same address");
+    idAt.set(key, raw.id);
+  }
+  return { list, gone };
+}
 
 export class Syncer {
   private running: Promise<void> | null = null;
   private again = false;
   private pulse = new Map<string, string>();
   /** The last full read, if it failed. */
-  private failed: { times: number; until: number; error: string } | null = null;
+  private failed: { delay: number; until: number; error: string } | null = null;
   constructor(private store: Store) {}
 
   start() {
@@ -53,8 +84,10 @@ export class Syncer {
   private async read() {
     const { store } = this;
     const started = new Date();
+    const at = started.toISOString();
     const full = store.get("fullAt");
     const first = !store.size;
+    const teamBefore = store.team;
     if (first) {
       store.sync = { ...store.sync, busy: true };
       store.changed();
@@ -68,39 +101,47 @@ export class Syncer {
       if (quota.remaining < 300 && new Date(quota.resetAt) > started) throw new Error(`Waiting for GitHub's quota until ${quota.resetAt}`);
       all = due && +started >= (this.failed?.until ?? 0);
       if (all) {
-        const team = await fetchTeam(store.team);
-        if (team.length) store.setTeam(team);
-        const { raws, listed, missed } = await fetchAll(60);
+        const { raws, listed, scope, missed } = await fetchAll(60);
         // The organization has repos, so this says something about GitHub or the token.
-        if (!listed && store.size) throw new Error("GitHub listed no repositories, so Lines keeps what it had");
-        const { gone, raws: found } = await lookUp(store.missing(raws, missed));
-        diff += store.saveRaw([...raws, ...found], gone).length;
-        store.set("shape", SHAPE);
-        store.set("fullAt", started.toISOString());
+        const wasListed = store.get("fullListed");
+        if (!listed && (store.size || Number(wasListed) || (full && wasListed === null)))
+          throw new Error("GitHub listed no repositories, so Lines keeps what it had");
+        const previous = new Map(Object.entries(JSON.parse(store.get("fullRepos") ?? "{}") as Record<string, string>));
+        const missing = store.missing(raws, (r) => missed(r, previous.get(r.repository.name)));
+        const team = await fetchTeam(store.team, scope.keys());
+        const { list, gone } = await reconcile(raws, missing);
+        for (const {
+          repository: { name },
+        } of list) {
+          const known = previous.get(name);
+          if (known && !scope.has(name)) scope.set(name, known);
+        }
+        diff += store.saveRaw(list, gone, { at, full: { shape: SHAPE, listed, repos: Object.fromEntries(scope), team } }).length;
+        const open = new Set(store.openPullIds());
+        for (const id of this.pulse.keys()) if (!open.has(id)) this.pulse.delete(id);
         this.failed = null;
       } else if (!full) {
         // Nothing to go on from until the first full read works.
-        throw new Error(this.failed?.error);
+        error = this.failed?.error ?? null;
       } else {
         const [a, now] = await Promise.all([changedIds(store.stamp, full), pulses(store.openPullIds())]);
         const ids = new Set(a.ids);
         for (const [id, p] of now) if (this.pulse.get(id) !== p) ids.add(id);
-        diff += store.saveRaw([...a.raws, ...(await fetchByIds([...ids]))]).length;
+        diff += store.saveRaw([...a.raws, ...(await fetchByIds([...ids]))], [], { at }).length;
         for (const [id, p] of now) this.pulse.set(id, p);
       }
-      store.set("syncAt", started.toISOString());
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
       console.error("sync:", error);
       if (all) {
-        const times = (this.failed?.times ?? 0) + 1;
-        this.failed = { times, until: +started + Math.min(FULL_RETRY_MAX, FULL_RETRY * 2 ** (times - 1)), error };
+        const delay = this.failed ? Math.min(FULL_RETRY_MAX, this.failed.delay * 2) : FULL_RETRY;
+        this.failed = { delay, until: Date.now() + delay, error };
       }
     }
     const was = store.sync;
     // The changes of the last minute can still arrive when the full read doesn't work, but the user should know.
-    store.sync = { at: error ? was.at : started.toISOString(), error: error ?? this.failed?.error ?? null, busy: false };
-    if (diff || was.busy || was.error !== store.sync.error) store.changed();
+    store.sync = { at: error ? was.at : at, error: error ?? this.failed?.error ?? null, busy: false };
+    if (diff || teamBefore !== store.team || was.busy || was.error !== store.sync.error) store.changed();
     rabbitTick(store);
     followTick(store);
   }
