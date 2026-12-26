@@ -99,6 +99,7 @@ export interface AppOptions {
   dist: string;
   webhookSecret: string;
   pollMs?: number;
+  beatMs?: number;
 }
 
 export function createApp(o: AppOptions) {
@@ -168,8 +169,8 @@ export function createApp(o: AppOptions) {
   }
 
   async function poll(signal: AbortSignal, version: string) {
-    store.set("dispatcherAt", new Date().toISOString());
-    store.set("dispatcherV", version);
+    if (signal.aborted) return { jobs: [], watch: [] };
+    store.heard(version);
     const clientVersion = Number(version);
     let list = jobs(clientVersion);
     if (!list.length) {
@@ -177,6 +178,7 @@ export function createApp(o: AppOptions) {
         const end = () => {
           off();
           clearTimeout(t);
+          signal.removeEventListener("abort", end);
           done();
         };
         const off = store.onChange(end);
@@ -209,6 +211,10 @@ export function createApp(o: AppOptions) {
     let stop = () => {};
     const body = new ReadableStream<Uint8Array>({
       start(c) {
+        if (signal.aborted) {
+          c.close();
+          return;
+        }
         const say = (s: string) => {
           try {
             c.enqueue(enc.encode(s));
@@ -216,15 +222,24 @@ export function createApp(o: AppOptions) {
             stop();
           }
         };
-        const tell = () => say(`data: ${store.version}\n\n`);
-        const off = store.onChange(tell);
-        const beat = setInterval(() => say(": beat\n\n"), 20_000);
+        const tell = () => say(`data: ${store.tag}\n\n`);
+        const off = store.onNews(tell);
+        // Keeps the connection open, and says how long ago the dispatcher asked for work. Its polls change nothing else, so
+        // no page has to read the world again for them, and the traffic is the same however often it asks.
+        const beat = () => say(`event: beat\ndata: ${store.silence()}\n\n`);
+        const t = setInterval(beat, o.beatMs ?? 20_000);
         stop = () => {
           off();
-          clearInterval(beat);
+          clearInterval(t);
+          signal.removeEventListener("abort", abort);
         };
-        signal.addEventListener("abort", stop, { once: true });
+        const abort = () => {
+          stop();
+          c.close();
+        };
+        signal.addEventListener("abort", abort, { once: true });
         tell();
+        beat();
       },
       cancel: () => stop(),
     });
@@ -391,8 +406,9 @@ export function createApp(o: AppOptions) {
     only("user");
     if (req.method === "GET") {
       if (url.pathname === "/api/world") {
-        store.seen();
-        const tag = `"${store.version}"`;
+        // The page also reads in the background, when nobody looks at it.
+        if (req.headers.get("x-lines-visit") === "1") store.seen();
+        const tag = `"${store.tag}"`;
         // `now` moves on every call, so the tag follows the data instead of the bytes.
         if (req.headers.get("if-none-match") === tag) return new Response(null, { status: 304, headers: { etag: tag } });
         const gz = Bun.gzipSync(Buffer.from(JSON.stringify(store.world())));

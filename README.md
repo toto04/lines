@@ -74,6 +74,16 @@ An agent ends its turn when its work is posted. From then on Lines watches the p
 
 Any open issue with three or more sub-issues becomes a plan. `config/plans.ts` gives known ones a better name and colour. A pull request finds its plan through the issue it closes, then its title's scope, then the issues it mentions, then its repo.
 
+## How an open page keeps up
+
+The server announces every change on `/api/events`, and the page then reads `/api/world` again (`src/web/feed.ts`).
+
+- **Only the answer to the newest request counts**, whatever its version number. A server that restarts can count from a lower one. Announced changes stay pending through failed requests and are read when the page can reach the server again.
+- The displayed snapshot, its tag and the offline copy come from the same accepted response when browser storage is available.
+- **A visit is a page in front of you.** What it reads in the background keeps it up to date, but doesn't move "Since you left".
+- **The dispatcher's connection** comes with the event stream's beat every 20 seconds. A connection, return or version change also updates the world. The page uses the age of the last poll to show a disconnection once 90 seconds have passed.
+- After a minute without a beat, the page opens a new stream.
+
 ## Development
 
 ```sh

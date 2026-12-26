@@ -2,7 +2,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { ACTIVE, isActive, Model } from "../shared/logic";
+import { ACTIVE, connected, isActive, Model } from "../shared/logic";
 import type { Follow, Key, Note, Question, Run, RunKind, Task, World } from "../shared/types";
 import { derive, reviewers } from "./derive";
 import { type Raw, rawKey, tidy } from "./raw";
@@ -88,7 +88,10 @@ export class Store {
   private people: string[] = [];
   private derived: (ReturnType<typeof derive> & ReturnType<typeof reviewers>) | null = null;
   private listeners = new Set<() => void>();
+  private pages = new Set<() => void>();
   version = Date.now();
+  /** After a restart the clock can be behind, so the same version could come up again with other data. */
+  private boot = crypto.randomUUID();
   sync: World["sync"] = { at: null, error: null, busy: false };
 
   constructor(
@@ -155,8 +158,21 @@ export class Store {
     this.listeners.add(f);
     return () => this.listeners.delete(f);
   }
-  changed() {
+  /** Everything an open page should read, also what isn't worth waking the dispatcher for. */
+  onNews(f: () => void) {
+    this.pages.add(f);
+    return () => this.pages.delete(f);
+  }
+  /** Names what `world()` returns now. */
+  get tag() {
+    return `${this.boot}-${this.version}`;
+  }
+  private tell() {
     this.version++;
+    for (const f of this.pages) f();
+  }
+  changed() {
+    this.tell();
     for (const f of this.listeners) f();
   }
 
@@ -277,7 +293,7 @@ export class Store {
       version: this.version,
       sync: this.sync,
       dispatcher: {
-        at: this.get("dispatcherAt"),
+        at: this.dispatcherAt(),
         old: Number(this.get("dispatcherV") ?? 1) < DISPATCHER,
         behind: Number(this.get("dispatcherV") ?? 1) < DISPATCHER_TIDY,
       },
@@ -304,9 +320,29 @@ export class Store {
     const last = this.get("lastSeen");
     if (last && at - +new Date(last) > AWAY_AFTER) {
       this.set("awaySince", last);
-      this.version++;
+      this.tell();
     }
     this.set("lastSeen", new Date(at).toISOString());
+  }
+  /**
+   * The dispatcher asks for work. Pages read the world again when it's back or runs another version. Its own poll waits for
+   * `onChange`, which stays silent here: the poll would end itself, and the next one would do the same.
+   */
+  heard(version: string, at = Date.now()) {
+    const news = !connected(this.dispatcherAt(at), at) || this.get("dispatcherV") !== version;
+    this.set("dispatcherAt", new Date(at).toISOString());
+    this.set("dispatcherV", version);
+    if (news) this.tell();
+  }
+  private dispatcherAt(at = Date.now()) {
+    const last = this.get("dispatcherAt");
+    // A saved poll can be in the future after the server clock is set back.
+    return last && Date.parse(last) <= at ? last : null;
+  }
+  /** Milliseconds since then, or null if it never did. */
+  silence(at = Date.now()): number | null {
+    const last = this.dispatcherAt(at);
+    return last ? at - Date.parse(last) : null;
   }
   note(key: Key, text: string) {
     if (text.trim()) this.db.query("INSERT INTO mine VALUES(?,?) ON CONFLICT(key) DO UPDATE SET text=excluded.text").run(key, text);

@@ -27,6 +27,8 @@ const CLOSES = 10 * MIN;
 const RABBIT_READS = 60 * MIN;
 /** How long Lines believes "I'm on it" before it asks again, in hours. */
 const KEPT = 7 * 24;
+/** The dispatcher asks for work at least every 25 seconds, and waits up to a minute after an error. */
+const SILENT = 90_000;
 export const DEPENDABOT = "dependabot";
 /** Who has the ball when an agent does. */
 export const AGENT = "your agent";
@@ -65,6 +67,9 @@ export interface Stop {
   state: IssueState;
   depth: number;
 }
+
+/** Nothing tells that the dispatcher is gone. It just isn't heard of any more. */
+export const connected = (heard: string | null, now: number) => !!heard && now - +new Date(heard) < SILENT;
 
 export const ACTIVE: RunState[] = ["scheduled", "queued", "working", "question", "watching"];
 export const isActive = (r: Run) => ACTIVE.includes(r.state);

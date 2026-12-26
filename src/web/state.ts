@@ -3,6 +3,7 @@ import { useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { keyUrl, Model } from "../shared/logic";
 import type { Action, Key, RunKind, World } from "../shared/types";
+import { createFeed, parseWorld } from "./feed";
 
 export type View = "now" | "plans" | "time" | "people" | "agents";
 export const VIEWS: { id: View; name: string }[] = [
@@ -19,6 +20,8 @@ export interface Composer {
 export interface State {
   model: Model | null;
   link: "live" | "stale" | "signed-out";
+  /** When the dispatcher last asked for work. Newer than what the model says, which doesn't change for it. */
+  heard: string | null;
   view: View;
   sel: Key | null;
   /** The details sheet on small screens. */
@@ -37,9 +40,16 @@ export interface State {
 
 const PREFS = "lines-prefs";
 const CACHE = "lines-world-2";
+const forgetCache = () => {
+  try {
+    localStorage.removeItem(CACHE);
+  } catch {
+    // The browser may have disabled storage.
+  }
+};
 const stored = <T>(k: string): Partial<T> => {
   try {
-    return JSON.parse(localStorage.getItem(k) ?? "{}") as Partial<T>;
+    return (JSON.parse(localStorage.getItem(k) ?? "{}") as Partial<T> | null) ?? {};
   } catch {
     return {};
   }
@@ -47,6 +57,7 @@ const stored = <T>(k: string): Partial<T> => {
 let s: State = {
   model: null,
   link: "stale",
+  heard: null,
   view: "now",
   sel: null,
   sheet: false,
@@ -66,7 +77,12 @@ const subs = new Set<() => void>();
 export const get = () => s;
 export function set(p: Partial<State>) {
   s = { ...s, ...p };
-  if ("by" in p || "days" in p || "plan" in p) localStorage.setItem(PREFS, JSON.stringify({ by: s.by, days: s.days, plan: s.plan }));
+  if ("by" in p || "days" in p || "plan" in p)
+    try {
+      localStorage.setItem(PREFS, JSON.stringify({ by: s.by, days: s.days, plan: s.plan }));
+    } catch {
+      // Preferences can still apply to this page.
+    }
   for (const f of subs) f();
 }
 const subscribe = (f: () => void) => {
@@ -179,42 +195,31 @@ function arrive(last: boolean) {
 }
 
 /* server */
-let tag = "";
-function take(w: World) {
+/** Shows a world: the saved copy first, then what the server sends. */
+function take(w: World, saved = false) {
   const model = new Model({ ...w, now: new Date().toISOString() });
   set({
     model,
-    link: "live",
+    link: saved ? "stale" : "live",
     plan: s.plan && model.plans.has(s.plan) ? s.plan : (w.plans.find((p) => p.road)?.id ?? w.plans[0]?.id ?? null),
   });
-  arrive(!!tag);
+  arrive(!saved);
 }
-async function load() {
-  try {
-    const res = await fetch("/api/world", { headers: tag ? { "if-none-match": tag } : {}, redirect: "manual", cache: "no-store" });
-    // An expired Access session redirects to its sign-in page.
-    if (res.type === "opaqueredirect" || res.status === 401 || res.status === 403) return set({ link: "signed-out" });
-    if (res.status === 304) return set({ link: "live" });
-    if (!res.ok) return set({ link: "stale" });
-    tag = res.headers.get("etag") ?? "";
-    const text = await res.text();
-    take(JSON.parse(text) as World);
+const feed = createFeed({
+  // One that hangs, for example after the Mac slept, would hold up all the others.
+  fetch: (headers) => fetch("/api/world", { headers, redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(30_000) }),
+  visible: () => !document.hidden,
+  show: (w) => take(w),
+  save: (text) => {
     try {
       localStorage.setItem(CACHE, text);
     } catch {
-      localStorage.removeItem(CACHE);
+      forgetCache();
     }
-  } catch {
-    set({ link: "stale" });
-  }
-}
-let queued: Promise<void> | null = null;
-const refresh = () => {
-  queued ??= load().finally(() => {
-    queued = null;
-  });
-  return queued;
-};
+  },
+  link: (link) => set({ link }),
+  heard: (heard) => set({ heard }),
+});
 export async function send(path: string, body?: unknown, method = "POST"): Promise<boolean> {
   try {
     const res = await fetch(`/api/${path}`, {
@@ -232,7 +237,7 @@ export async function send(path: string, body?: unknown, method = "POST"): Promi
       toast(e?.error ?? "That didn’t work. Try again.");
       return false;
     }
-    await load();
+    await feed.load();
     return true;
   } catch {
     toast("No connection to Lines. Nothing was sent.");
@@ -242,38 +247,65 @@ export async function send(path: string, body?: unknown, method = "POST"): Promi
 
 export function start() {
   asked = location.hash;
-  const old = localStorage.getItem(CACHE);
   const first = VIEWS.find((v) => v.id === location.hash.slice(1).split("/")[0]);
   if (first) set({ view: first.id });
-  if (old)
-    try {
-      take(JSON.parse(old) as World);
-      set({ link: "stale" });
-    } catch {
-      localStorage.removeItem(CACHE);
-    }
-  void refresh();
+  try {
+    const old = localStorage.getItem(CACHE);
+    if (old) take(parseWorld(old), true);
+  } catch {
+    forgetCache();
+  }
+  void feed.refresh();
   let es: EventSource | null = null;
+  let alive = 0;
   const connect = () => {
     es?.close();
+    alive = Date.now();
     es = new EventSource("/api/events");
-    es.onmessage = (e) => {
-      if (`"${e.data}"` !== tag) void refresh();
-    };
+    es.onmessage = (e) => feed.signal(e.data);
+    es.addEventListener("beat", (e) => {
+      alive = Date.now();
+      feed.beat(e.data);
+    });
     es.onerror = () => set({ link: s.link === "signed-out" ? "signed-out" : "stale" });
-    es.onopen = () => set({ link: "live" });
+    es.onopen = () => {
+      if (s.link !== "live") void feed.refresh();
+    };
   };
   connect();
-  document.addEventListener("visibilitychange", () => {
+  /**
+   * The browser gives up when something else answers for a server that restarts, and it doesn't notice a connection that
+   * died in its sleep. Three beats without a sound are enough.
+   */
+  const listen = () => {
+    if (es?.readyState === EventSource.CLOSED || Date.now() - alive > 60_000) connect();
+  };
+  const returnToPage = () => {
     if (document.hidden) return;
-    void refresh();
-    if (es?.readyState === EventSource.CLOSED) connect();
-  });
+    // Not `refresh`: an answer that is on its way was asked for in the background and doesn't know about this visit.
+    void feed.load();
+    listen();
+  };
+  const reconnect = () => {
+    void feed.load();
+    listen();
+  };
+  document.addEventListener("visibilitychange", returnToPage);
+  addEventListener("online", reconnect);
   // Keeps "seen" fresh and moves every "3h ago" along.
-  setInterval(() => {
+  const timer = setInterval(() => {
+    listen();
+    if (s.link === "stale") void feed.refresh();
     if (document.hidden) return;
     void fetch("/api/seen", { method: "POST", headers: { "x-lines": "1" }, redirect: "manual" }).catch(() => {});
     if (s.model) set({ model: new Model({ ...s.model.w, now: new Date().toISOString() }) });
   }, 60_000);
   addEventListener("hashchange", readHash);
+  return () => {
+    es?.close();
+    clearInterval(timer);
+    document.removeEventListener("visibilitychange", returnToPage);
+    removeEventListener("online", reconnect);
+    removeEventListener("hashchange", readHash);
+  };
 }

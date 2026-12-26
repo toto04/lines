@@ -1079,7 +1079,13 @@ describe("the user's own work, and other people's", () => {
     const x = new Sim();
     const k = x.addPull({ author: "me", decision: "APPROVED" });
     x.read();
-    const { id } = await x.mcpData<{ id: string }>("lines_todo", { title: "Verify the import", who: "You", why: "A check", on: k, gates: [k] });
+    const { id } = await x.mcpData<{ id: string }>("lines_todo", {
+      title: "Verify the import",
+      who: "You",
+      why: "A check",
+      on: k,
+      gates: [k],
+    });
     const run = (await x.hand("work", k)).id;
     expect(x.where(k)).toEqual(["agents"]);
     expect(x.why(k).why).toBe("starts when Naydra takes it");
