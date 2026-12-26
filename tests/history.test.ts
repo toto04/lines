@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { createApp } from "../src/server/app";
 import { follow, followTick } from "../src/server/follow";
 import { Store } from "../src/server/store";
+import { rabbitTick } from "../src/server/sync";
 import type { Note, Question, Run, Task } from "../src/shared/types";
 import { issue, pull, store } from "./helpers";
 
@@ -193,6 +194,13 @@ describe("what is over", () => {
     write(s.db, "runs", run("done", 0));
     write(s.db, "notes", ...later((id, n) => note(id, n, { run: "done" })));
     expect(s.world().notes).toHaveLength(300);
+  });
+  test("CodeRabbit commands from the same moment go out in the order they were asked for", () => {
+    const s = store(pull("web#1", {}), pull("web#2", {}));
+    const waits = (id: string, on: string) => run(id, 1, { kind: "rabbit-trigger", on, state: "scheduled" });
+    write(s.db, "runs", waits("first", "web#1"), waits("second", "web#2"));
+    rabbitTick(s);
+    expect([s.getRun("first").state, s.getRun("second").state]).toEqual(["queued", "scheduled"]);
   });
   test("an open PR doesn't get a second request for the same review after a long history", () => {
     const s = store(
