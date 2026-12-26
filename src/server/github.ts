@@ -79,6 +79,16 @@ interface Page<T> {
 }
 /** For a read that decides what is gone: nothing may be missing from the answer. */
 const complete = (errors: Problem[]) => !errors.length;
+/**
+ * The same for issues and pull requests. The token may not see everything about them: GitHub refuses to name a team that
+ * was asked for a review. That never changes, and the record itself is there. Any other error can hide something.
+ */
+const readable = <T>(errors: Problem[], data: T) =>
+  errors.every(({ type, path = [] }) => {
+    const record = path.indexOf("nodes") + 2;
+    if (type !== "FORBIDDEN" || record < 2 || path.length <= record) return false;
+    return path.slice(0, record).reduce<unknown>((at, p) => (at as Record<string | number, unknown> | null)?.[p], data) != null;
+  });
 const wanted = (r: { name: string; isPrivate?: boolean }) => !env.skipRepos.includes(r.name) && (env.privateRepos || !r.isPrivate);
 const keep = (r: Raw | null): r is Raw => !!r?.repository && wanted(r.repository);
 interface RepoScope {
@@ -138,7 +148,7 @@ async function pages(
     const d: { repository: (RepoScope & { id: string; issues?: Page<Raw>; pullRequests?: Page<Raw> }) | null } = await gql(
       `query($o:String!,$r:String!,$c:String){rateLimit{remaining resetAt} repository(owner:$o,name:$r){${scope}${field}(first:${size},after:$c,${args}){nodes{...${name}} pageInfo{hasNextPage endCursor}}}} ${frag}`,
       { o: env.org, r: repo, c },
-      repoId ? complete : undefined,
+      repoId ? readable : undefined,
     );
     const r = d.repository;
     const p = r?.[field];
@@ -235,7 +245,7 @@ export async function lookUp(missing: string[]): Promise<Raw[]> {
     const d = await gql<{ nodes: ((Raw & { repository: Address["repository"] }) | null)[] }>(
       `query($ids:[ID!]!){rateLimit{remaining resetAt} nodes(ids:$ids){...I ...P ... on Issue{${owner}} ... on PullRequest{${owner}}}} ${ISSUE} ${PULL}`,
       { ids: some },
-      complete,
+      readable,
     );
     if (d.nodes.length !== some.length) throw new GitHubError("GitHub didn't answer for every record");
     for (const [j, id] of some.entries()) {
