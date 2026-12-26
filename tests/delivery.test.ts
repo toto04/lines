@@ -738,6 +738,14 @@ describe("the GitHub commands", () => {
     expect(then.calls[1]).toContain('.created_at >= "2026-01-01T10:00:00Z"');
     expect(await gh(() => "").gh.asked("web", 1, "anna", since)).toBe(false);
   });
+  test("read pull request evidence without asking GraphQL for team review requests", async () => {
+    const updatedAt = "2026-01-01T10:00:30.000Z";
+    const pullRequest = { headRefOid: "a".repeat(40), updatedAt, state: "OPEN", isDraft: false, mergeable: "MERGEABLE" };
+    const client = gh((c) => (c.includes("requested_reviewers") ? "Anna\n" : JSON.stringify({ data: { repository: { pullRequest } } })));
+    expect(await client.gh.readReviewPull("web", 1, "anna")).toMatchObject({ open: true, requested: true, head: pullRequest.headRefOid });
+    expect(client.calls[0]).not.toContain("requestedReviewer");
+    expect(client.calls[1]).toContain("requested_reviewers");
+  });
   test("find a comment only if the user's account wrote it", async () => {
     const by = (login: string) =>
       gh((c) => (c.includes("api user") ? "me\n" : `${JSON.stringify(["1", login, "@coderabbitai review"])}\n`)).gh.commented(

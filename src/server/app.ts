@@ -239,7 +239,12 @@ export function createApp(o: AppOptions) {
         }
         if (blind) {
           // The first job that fails takes the rest with it there. So one at a time, and before everything else.
-          if (r.state !== "queued" || out.some((x) => x.type === "comment" || x.type === "ask-review")) continue;
+          if (
+            r.state !== "queued" ||
+            (r.notBefore && r.notBefore > now) ||
+            out.some((x) => x.type === "comment" || x.type === "ask-review")
+          )
+            continue;
           if (store.attempt(r.id)) out.unshift(job);
         } else if (r.state === "queued" && !(r.notBefore && r.notBefore > now)) out.push(job);
         else if (r.state === "working" && !r.posted && !(r.notBefore && r.notBefore > now))

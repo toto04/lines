@@ -67,6 +67,7 @@ class Sim {
   crashes: () => boolean = () => false;
   /** What T3 Code answers to everything while it's down. */
   down: string | null = null;
+  githubReadError: string | null = null;
   /** Something that happens while a thread is being started. */
   meanwhile: ((run: string) => Promise<unknown>) | null = null;
   private clock = Date.now();
@@ -165,6 +166,7 @@ class Sim {
           this.assigned.push(`${repo}#${number}`);
         },
         async (repo, number, reviewer) => {
+          if (this.githubReadError) throw new Error(this.githubReadError);
           const p = this.pr(`${repo}#${number}`);
           return {
             head: p.head ?? "",
@@ -1708,6 +1710,18 @@ describe("proof for a reviewer when answers get lost", () => {
     await x.tick(2);
     await x.tick(2);
     expect(x.asked).toEqual([`${k} anna ${p.head}`]);
+  });
+  test("a temporary read failure before an automatic request leaves it queued for another check", async () => {
+    const { x, k, p, ask } = await ready();
+    x.githubReadError = "HTTP 502: Bad Gateway";
+    await x.d.batch((await x.lines.poll()).jobs);
+    expect(x.asked).toEqual([]);
+    expect(x.s.getRun(ask)).toMatchObject({ state: "queued", error: null });
+    expect((await x.lines.poll()).jobs).toEqual([]);
+    x.githubReadError = null;
+    await x.tick(1);
+    expect(x.asked).toEqual([`${k} anna ${p.head}`]);
+    expect(x.s.getRun(ask).state).toBe("reported");
   });
   test("a request isn't repeated once the pull request has changed, and it's the user's to ask", async () => {
     const changes: ((x: Sim, k: string) => void)[] = [

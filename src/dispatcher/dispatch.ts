@@ -247,6 +247,17 @@ export class Dispatcher {
     this.attempts.delete(j.id);
   }
 
+  private async prepare(j: Job, read: () => Promise<Ready>): Promise<Ready | false> {
+    try {
+      return await read();
+    } catch (e) {
+      if (e instanceof Refused) throw e;
+      console.error("look:", say(e));
+      await this.lines.unclear(j.id, "later");
+      return false;
+    }
+  }
+
   /** Tells Lines which thread the agent has. */
   private async register(run: string) {
     const s = this.started.get(run);
@@ -308,17 +319,11 @@ export class Dispatcher {
         "The comment wasn't posted.",
         RABBIT_COMMANDS.has(text) && !!repo && !!number,
         {
-          ready: async () => {
-            if (j.tried) return { asks: false };
-            try {
-              const priorComments = await this.lookup.priorComments(repo, number, text, new Date().toISOString());
-              return { asks: false, priorComments };
-            } catch (e) {
-              console.error("look:", say(e));
-              await this.lines.unclear(j.id, "later");
-              return false;
-            }
-          },
+          ready: () =>
+            this.prepare(j, async () => ({
+              asks: false,
+              priorComments: j.tried ? undefined : await this.lookup.priorComments(repo, number, text, new Date().toISOString()),
+            })),
           send: () => this.comment(repo, number, text),
           look: async (a) => ((await this.lookup.commented(repo, number, text, a.since, j.priorComments)) ? "yes" : "no"),
         },
@@ -331,12 +336,11 @@ export class Dispatcher {
         `${text} wasn't asked.`,
         LOGIN.test(text) && !!repo && !!number,
         {
-          ready: async () => {
-            await this.unchanged(j).catch((e: unknown) => {
-              throw new Refused(say(e));
-            });
-            return { asks: false };
-          },
+          ready: () =>
+            this.prepare(j, async () => {
+              await this.unchanged(j);
+              return { asks: false };
+            }),
           send: () => this.askReview(repo, number, text),
           look: async (a) => ((await this.lookup.asked(repo, number, text, a.since)) ? "yes" : "no"),
         },
@@ -441,7 +445,7 @@ export class Dispatcher {
       +new Date(current.updated) !== +new Date(want.updated) ||
       +new Date(current.reviewedAt ?? "") !== +new Date(want.at)
     )
-      throw new Error("The pull request changed since Lines prepared the request.");
+      throw new Refused("The pull request changed since Lines prepared the request.");
   }
 
   private async readRoundBase(j: Job): Promise<string | undefined> {
