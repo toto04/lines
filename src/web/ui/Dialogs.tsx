@@ -1,4 +1,4 @@
-import { animate, motion, useIsPresent, useMotionValue } from "motion/react";
+import { animate, motion, useIsPresent, useMotionValue, useMotionValueEvent } from "motion/react";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { refText } from "../../shared/logic";
 import type { Key, RunKind } from "../../shared/types";
@@ -19,16 +19,22 @@ function Dialog({ label, className, onClose, children }: { label: string; classN
     // Gives the focus back to where it was.
     return () => el?.close();
   }, []);
-  const dim = (v: number) => ref.current?.style.setProperty("--dim", String(v));
+  const dim = useMotionValue(1);
+  useMotionValueEvent(dim, "change", (v) => ref.current?.style.setProperty("--dim", String(v)));
+  const pulled = useRef(0);
   useSwipeAway(ref, "y", {
     move: (px, size) => {
       place.stop();
+      dim.stop();
+      pulled.current = px;
       place.set(`translateY(${px}px)`);
-      dim(1 - px / size);
+      dim.set(1 - Math.min(1, px / size));
     },
     back: () => {
-      animate(place, "translateY(0px)", { duration: 0.28, ease: SHEET });
-      dim(1);
+      const how = { duration: calm.matches ? 0 : 0.28, ease: SHEET };
+      pulled.current = 0;
+      animate(place, "translateY(0px)", how);
+      animate(dim, 1, how);
     },
     away: onClose,
   });
@@ -42,7 +48,7 @@ function Dialog({ label, className, onClose, children }: { label: string; classN
       style={{ transform: place }}
       initial={away("-18px")}
       animate={{ opacity: 1, transform: "translateY(0px)" }}
-      exit={{ ...away("40px"), transition: { duration: 0.18, ease: "easeInOut" } }}
+      exit={{ ...away(`${pulled.current + 40}px`), transition: { duration: 0.18, ease: "easeInOut" } }}
       transition={{ duration: 0.3, ease: SHEET, opacity: { duration: 0.2, ease: "easeInOut" } }}
       onCancel={(e) => {
         // The browser would take it away at once.

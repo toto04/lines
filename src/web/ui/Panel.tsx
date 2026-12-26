@@ -1,5 +1,5 @@
 /** Everything about one thing, and the way to everything next to it. */
-import { AnimatePresence, animate, type MotionValue, motion, useMotionValue } from "motion/react";
+import { AnimatePresence, animate, type MotionValue, motion, useIsPresent, useMotionValue } from "motion/react";
 import { type ReactNode, type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { age, asks, doing, isActive, type Model, plural, refText, uniq } from "../../shared/logic";
 import type { Action, Issue, Key, Pull, RunKind, Task } from "../../shared/types";
@@ -83,9 +83,14 @@ function Route({ steps }: { steps: Step[] }) {
   );
 }
 
+/** What was typed and isn't saved yet. The panel can close and open again before the server has it. */
+const drafts = new Map<Key, string>();
+async function keep(key: Key, text: string) {
+  if ((await send("mine", { key, text }, "PUT")) && drafts.get(key) === text) drafts.delete(key);
+}
 function MyNote({ k }: { k: Key }) {
   const saved = useModel().w.mine[k] ?? "";
-  const [v, setV] = useState(saved);
+  const [v, setV] = useState(() => drafts.get(k) ?? saved);
   const last = useRef(saved);
   const now = useRef(v);
   now.current = v;
@@ -93,14 +98,14 @@ function MyNote({ k }: { k: Key }) {
     if (v === last.current) return;
     const t = setTimeout(() => {
       last.current = v;
-      void send("mine", { key: k, text: v }, "PUT");
+      void keep(k, v);
     }, 700);
     return () => clearTimeout(t);
   }, [v, k]);
   // Closing the panel must not lose the last words.
   useEffect(
     () => () => {
-      if (now.current !== last.current) void send("mine", { key: k, text: now.current }, "PUT");
+      if (now.current !== last.current) void keep(k, now.current);
     },
     [k],
   );
@@ -108,7 +113,10 @@ function MyNote({ k }: { k: Key }) {
     <Block title="Your note">
       <textarea
         value={v}
-        onChange={(e) => setV(e.target.value)}
+        onChange={(e) => {
+          drafts.set(k, e.target.value);
+          setV(e.target.value);
+        }}
         placeholder="Agents that work on this can read it"
         aria-label="Your note"
       />
@@ -727,7 +735,8 @@ export function Panel() {
 }
 
 const AWAY = { side: "translateX(28px)", right: "translateX(103%)", below: "translateY(103%)" };
-const HERE = { side: "translateX(0px)", right: "translateX(0px)", below: "translateY(0px)" };
+// Always the unit of AWAY. Between two units Motion only counts the number on: 300px would become 300%.
+const HERE = { side: "translateX(0px)", right: "translateX(0%)", below: "translateY(0%)" };
 function Details({ k, from, dim, ref }: { k: Key; from: keyof typeof AWAY; dim: MotionValue<number>; ref?: Ref<HTMLElement> }) {
   const at = useUI((s) => s.at);
   const len = useUI((s) => s.trail.length);
@@ -740,16 +749,21 @@ function Details({ k, from, dim, ref }: { k: Key; from: keyof typeof AWAY; dim: 
     move: (px, size) => {
       place.stop();
       dim.stop();
-      place.set(`translate${from === "below" ? "Y" : "X"}(${px}px)`);
+      place.set(`translate${from === "below" ? "Y" : "X"}(${(px / size) * 100}%)`);
       dim.set(1 - px / size);
     },
     back: () => {
-      const how = { duration: 0.28, ease: SHEET };
+      const how = { duration: calm.matches ? 0 : 0.28, ease: SHEET };
       animate(place, HERE[from], how);
       animate(dim, 1, how);
     },
     away: close,
   });
+  // Without motion it fades where the finger left it. If it's opened again before that is over, it belongs in its place.
+  const here = useIsPresent();
+  useLayoutEffect(() => {
+    if (here && calm.matches) place.set(HERE[from]);
+  }, [here, from, place]);
   // A new item starts from the top. The old one fades where the eye left it.
   // biome-ignore lint/correctness/useExhaustiveDependencies: only for a new item
   useLayoutEffect(() => {

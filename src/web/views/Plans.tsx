@@ -69,7 +69,7 @@ export function Plans() {
             })}
         </Flow>
       </div>
-      <motion.div {...flow} className="streams">
+      <motion.div layout="position" transition={flow.transition} className="streams">
         <Flow>
           {m.w.plans
             .filter((p) => !p.road)

@@ -125,6 +125,8 @@ export function useSteadyTaps() {
   }, []);
 }
 
+/** How far a finger may shake while it only taps. */
+const SHAKE = 6;
 /** How sheets come and go: off at once, and a long way to a stop. */
 export const SHEET = [0.32, 0.72, 0, 1] as const;
 /** What is under the finger can still scroll towards its start, so the finger is not pulling the sheet yet. */
@@ -137,7 +139,8 @@ function scrolled(t: Element, box: Element, axis: "x" | "y") {
 }
 /**
  * A sheet follows the finger and closes when it's let go far enough down, or with a flick. It only starts where nothing is
- * left to scroll, or on `[data-grip]`. The listeners are the browser's own, because React's can't stop iOS from scrolling.
+ * left to scroll, or on `[data-grip]`. The listeners are the browser's own, because React's can't stop a scroll. iOS may
+ * have started one before the finger went far enough to tell, so what is inside also needs `overscroll-behavior: none`.
  */
 export function useSwipeAway(
   box: React.RefObject<HTMLElement | null>,
@@ -152,6 +155,8 @@ export function useSwipeAway(
     let from: { x: number; y: number } | null = null;
     let pulling = false;
     let px = 0;
+    /** Where the sheet was when the finger took it. It may still have been moving. */
+    let base = 0;
     let speed = 0;
     let last = 0;
     const start = (e: TouchEvent) => {
@@ -171,16 +176,19 @@ export function useSwipeAway(
       const dy = t.clientY - from.y;
       const [along, across] = axis === "y" ? [dy, dx] : [dx, dy];
       if (!pulling) {
-        if (!along && !across) return;
-        // The first move decides. Any other way it's a scroll, and stays one.
+        if (Math.hypot(along, across) < SHAKE) return;
+        // Now it's clear where it goes. Any other way it's a scroll, and stays one.
         if (along <= Math.abs(across)) {
           from = null;
           return;
         }
         pulling = true;
+        const at = new DOMMatrix(getComputedStyle(el).transform);
+        base = (axis === "y" ? at.m42 : at.m41) - along;
+        px = base + along;
       }
-      e.preventDefault();
-      const next = Math.max(0, along);
+      if (e.cancelable) e.preventDefault();
+      const next = Math.max(0, base + along);
       const dt = e.timeStamp - last;
       if (dt > 0) speed = 0.6 * speed + 0.4 * ((next - px) / dt);
       last = e.timeStamp;

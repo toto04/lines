@@ -88,11 +88,21 @@ function hash() {
 export function readHash() {
   const [v, k] = location.hash.slice(1).split("/");
   const view = VIEWS.find((x) => x.id === v)?.id ?? "now";
-  const key = k ? decodeURIComponent(k) : null;
-  if (view !== s.view) go(view);
+  let key: string | null = null;
+  try {
+    key = k ? decodeURIComponent(k) : null;
+  } catch {
+    // Half an address is no address.
+  }
+  if (view !== s.view) turn(view);
   if (key && key !== s.sel) select(key, { quiet: !wide() && !s.model });
 }
+/** The user picks a view. An address that is still waiting for its data must not bring them back. */
 export function go(view: View) {
+  asked = null;
+  turn(view);
+}
+function turn(view: View) {
   set({ view, sheet: false, find: false });
   hash();
 }
