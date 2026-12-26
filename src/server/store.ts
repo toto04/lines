@@ -244,6 +244,12 @@ export class Store {
   }
   /** What the reviewer knows about being asked again. */
   markAsked = (r: Run, asked: boolean) => r.follow && this.mark(r.id, { follow: { ...r.follow, asked } });
+  /** The user goes on with an issue that this run gave back. Lines asks again later if nothing comes of it. */
+  keep(i: string) {
+    if (isActive(this.getRun(i))) throw new Conflict("Its agent is still on it");
+    this.mark(i, { kept: now() });
+    return this.getRun(i);
+  }
   /** An agent has started on an issue, so the others on GitHub should see whose it is. */
   assign = (r: Run) => this.send({ ...r, thread: "" }, "assign", "");
   /** Puts a thread away in T3 Code, once. Several runs can share one. */
@@ -276,6 +282,7 @@ export class Store {
       links: p.links ?? r.links,
       pr: r.pr ?? p.pr ?? null,
       seen: false,
+      ended: now(),
     });
     // Agents write with the user's name. Without this, the one that fixes wouldn't notice what the one that reviews wrote.
     if (on && done.pr)
@@ -288,7 +295,12 @@ export class Store {
   wake(i: string, follow: Follow, text: string) {
     const r = this.getRun(i);
     if (r.thread) this.send(r, "wake", text, r.follow);
-    this.updateRun(i, r.thread ? { state: "working", notBefore: null, follow } : { state: "queued", notBefore: null, follow, brief: text });
+    this.updateRun(i, {
+      notBefore: null,
+      follow,
+      woken: now(),
+      ...(r.thread ? { state: "working" as const } : { state: "queued" as const, brief: text }),
+    });
   }
   /** The agent was busy with something else, or it didn't work and is worth another try. */
   notNow(o: string, at = Date.now(), error?: string) {

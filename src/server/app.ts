@@ -412,6 +412,7 @@ export function createApp(o: AppOptions) {
       const [, what, id, verb] = m as unknown as [string, string, string, string | undefined];
       if (what === "runs" && verb === "cancel") return json(store.cancelRun(id));
       if (what === "runs" && verb === "seen") return json(store.updateRun(id, { seen: true }));
+      if (what === "runs" && verb === "keep") return json(store.keep(id));
       if (what === "runs" && verb === "watch") return json(watch(id, (await read(req, Body.watch)).on));
       if (what === "tasks" && !verb) return json(store.updateTask(id, await read(req, Body.task)));
       if (what === "questions" && verb === "answer") return json(store.answer(id, (await read(req, Body.answer)).text));

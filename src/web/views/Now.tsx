@@ -15,7 +15,7 @@ const LABEL: Partial<Record<Action, string>> = {
   review: "Review",
   ask: "Ask for review",
   fix: "Fix",
-  decide: "Outside GitHub",
+  decide: "Decide or do",
 };
 const group = (a: Action): Action => (a === "hand" ? "decide" : a);
 
@@ -124,7 +124,7 @@ export function Now() {
             </div>
           </Section>
         )}
-        {!filter && (
+        {!filter && d.ready.length > 0 && (
           <Section key="ready" title="Ready to hand off" side={<span className="soft">nobody on it, nothing in the way</span>}>
             <div className="rows">
               <Flow>

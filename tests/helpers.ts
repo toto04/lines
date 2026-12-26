@@ -61,6 +61,7 @@ export function pull(
     fork: boolean;
     checks: string;
     updated: string;
+    committed: string;
     threads: { from: string; then?: string[]; last?: string; at?: string; published?: string; resolved?: boolean }[];
     reviews: RawReview[];
     opinions: RawReview[];
@@ -128,7 +129,7 @@ export function pull(
     commits: nodes([
       {
         commit: {
-          committedDate: day(1),
+          committedDate: o.committed ?? day(1),
           statusCheckRollup: {
             state: o.checks ?? "SUCCESS",
             contexts: nodes(

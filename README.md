@@ -15,7 +15,7 @@ GitHub ──read──▶ Lines (Nayru, behind Cloudflare Access) ◀── you
 - **Server** (`src/server`): Bun and SQLite. Reads GitHub every minute and never writes to it. It asks each repo for its latest changes and only reads those in full, about 400 of the 5,000 points an hour that GitHub allows.
 - **Rules** (`src/shared/logic.ts`): what needs whom, what blocks what. The page, the widgets and the MCP server all use this one file.
 - **Page** (`src/web`): React.
-- **Dispatcher** (`src/dispatcher`): runs on Naydra and only connects outward. It starts T3 Code threads, passes your answers on, posts CodeRabbit's `review` and `resume` commands, asks people for the reviews you pick, and assigns you the issues that you hand over. It does nothing else on GitHub by itself.
+- **Dispatcher** (`src/dispatcher`): runs on Naydra and only connects outward. It starts T3 Code threads, passes your answers on, posts CodeRabbit's `review` and `resume` commands, asks people for the reviews you pick, asks them to look again when an agent has made the changes they wanted, and assigns you the issues that you hand over. It does nothing else on GitHub by itself.
 
 ## Agents that stay with a pull request
 
@@ -37,15 +37,16 @@ An agent ends its turn when its work is posted. From then on Lines watches the p
 
 "Now" shows each thing in one place only, and `board()` in `src/shared/logic.ts` decides which:
 
-| Section           | What is there                                                                                            |
-| ----------------- | -------------------------------------------------------------------------------------------------------- |
-| Things need you   | an agent's question first, then what to merge, review, ask for, fix or decide                            |
-| With your agents  | what an agent works on, starts soon or will take care of. A pull request comes back when its turn ends   |
-| Assigned to you   | your open issues without a pull request or an agent, and why: blocked, given back, merged but not closed |
-| Ready to hand off | issues of a plan that nobody has and nothing blocks                                                      |
-| You're waiting on | other people                                                                                             |
+| Section           | What is there                                                                                                |
+| ----------------- | ------------------------------------------------------------------------------------------------------------ |
+| Things need you   | an agent's question first, then what to merge, review, ask for, fix or decide, and issues an agent gave back |
+| With your agents  | what an agent works on, starts soon or will take care of. A pull request comes back when its turn ends       |
+| Assigned to you   | your open issues without a pull request or an agent, and why                                                 |
+| Ready to hand off | issues of a plan that nobody has and nothing blocks                                                          |
+| You're waiting on | other people                                                                                                 |
 
-- **Handing over an issue** assigns it to you on GitHub once the agent has really started. Whoever was assigned before stays. If you cancel, or the agent fails, it stays yours and shows up under "Assigned to you".
+- **Handing over an issue** assigns it to you on GitHub once the agent has really started. Whoever was assigned before stays. If you cancel, or the agent fails, it stays yours, and "Things need you" asks if it still is: send another agent, unassign yourself on GitHub, or say "I'm on it". That moves it to "Assigned to you", and Lines asks again after a week without a pull request.
+- **When an agent has made the changes a reviewer asked for**, Lines asks that reviewer to look again, once for each of their reviews. It waits until checks and CodeRabbit are done. If you pushed the changes yourself, the agent left a thread without an answer, or the request failed, "Ask again" is on your list instead.
 - An issue takes one agent at a time. Before you send one, Lines says if somebody else is assigned or has a pull request open.
 - **Threads in T3 Code are settled** when their pull request is merged or closed, or, without one, when their issue is closed. A thread that is busy is left alone until it's free, and a new message brings it back. This needs T3 Code 0.1.18 on Naydra. Until then the threads wait in line.
 - What waited while Naydra was off and has become pointless isn't sent any more.

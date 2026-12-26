@@ -11,6 +11,7 @@ import {
   countdown,
   cx,
   Face,
+  GaveBack,
   GitHubLink,
   Go,
   HandOff,
@@ -535,11 +536,14 @@ function IssueBody({ i }: { i: Issue }) {
     blocked: ["stop", "Blocked", `waits on ${plural(waits, "other thing")}`],
   };
   const agent = m.agentsOn(i.key)[0];
+  const left = m.duties(m.w.me).todo.find((d) => d.key === i.key);
   // With an open pull request, that is the news. Without one, the agent is all there is.
   const [act, title, why]: [Action, string, string] =
     agent && st !== "pr" && st !== "done"
       ? [asks(agent) ? "agent" : "wait", doing(agent).text, `handed over ${age(agent.created, m.now)}`]
-      : B[st];
+      : left
+        ? [left.act, left.verb, left.why]
+        : B[st];
   const steps: Step[] = [
     ...blockers.map((b) => ({ k: b, rel: "waits on", dash: true })),
     ...i.blockedBy
@@ -578,10 +582,14 @@ function IssueBody({ i }: { i: Issue }) {
         </Block>
       )}
       {i.excerpt && <p>{i.excerpt}</p>}
-      {m.commands(i.key).length > 0 && (
-        <div className="btns">
-          <HandOff k={i.key} />
-        </div>
+      {left ? (
+        <GaveBack k={i.key} />
+      ) : (
+        m.commands(i.key).length > 0 && (
+          <div className="btns">
+            <HandOff k={i.key} />
+          </div>
+        )
       )}
       <Block title="How it connects" side={m.behind(i.key) > 1 && `${m.behind(i.key)} wait on it`}>
         <Route steps={steps} />

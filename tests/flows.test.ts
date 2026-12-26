@@ -13,7 +13,7 @@ import { isActive } from "../src/shared/logic";
 import type { Run } from "../src/shared/types";
 import { issue, pull, store } from "./helpers";
 
-type P = NonNullable<Parameters<typeof pull>[1]> & {
+type P = Omit<NonNullable<Parameters<typeof pull>[1]>, "reviews" | "threads"> & {
   reviews: ReturnType<typeof review>[];
   threads: { from: string; last?: string; at?: string }[];
 };
@@ -42,6 +42,8 @@ class Sim {
   pulls = new Map<string, P>();
   threads = new Map<string, Thread>();
   assigned: string[] = [];
+  /** Every request for a review that went out, with the commit it was for. */
+  asked: string[] = [];
   s: Store;
   /** What the version of T3 Code and of the dispatcher on Naydra can do. */
   canSettle = true;
@@ -107,7 +109,12 @@ class Sim {
       t3,
       async () => {},
       async () => "main",
-      async () => {},
+      async (repo, number, login) => {
+        const p = this.pr(`${repo}#${number}`);
+        p.requested = [...new Set([...(p.requested ?? []), login])];
+        p.updated = now();
+        this.asked.push(`${repo}#${number} ${login} ${p.head}`);
+      },
       async (repo, number) => {
         const i = this.issues.get(`${repo}#${number}`);
         if (!i) throw new Error("Not an issue");
@@ -278,8 +285,32 @@ describe("handing over an issue", () => {
     await x.tick();
     await x.press(`runs/${again}/cancel`);
     await x.tick();
+    expect(x.where("web#1")).toEqual(["todo"]);
+    expect(x.why("web#1").why).toBe("you cancelled its agent. Go on with it, or unassign yourself");
+  });
+  test("given back asks if it's still the user's, until they say so, let go or send somebody", async () => {
+    const { x, run } = await handed();
+    await x.tick();
+    expect((await x.call("POST", `/api/runs/${run}/keep`)).status).toBe(409);
+    await x.press(`runs/${run}/cancel`);
+    await x.tick();
+    expect(x.why("web#1").verb).toBe("Still yours?");
+    await x.press(`runs/${run}/keep`);
     expect(x.where("web#1")).toEqual(["mine"]);
-    expect(x.why("web#1").why).toBe("you cancelled its agent");
+    expect(x.why("web#1").why).toBe("you said you’re on it just now");
+    await x.tick(6 * 24 * 60);
+    expect(x.where("web#1")).toEqual(["mine"]);
+    // Nothing came of it.
+    await x.tick(2 * 24 * 60);
+    expect(x.where("web#1")).toEqual(["todo"]);
+    x.addIssue("web#1", { blockedBy: ["web#2"] });
+    x.addIssue("web#2");
+    x.addIssue("web#1", { assignees: ["me"], blockedBy: ["web#2"] });
+    await x.tick();
+    expect(x.why("web#1")).toMatchObject({ verb: "Blocked" });
+    x.addIssue("web#1", { assignees: [] });
+    await x.tick();
+    expect(x.where("web#1")).toEqual(["ready"]);
   });
   test("that is closed while Naydra is off sends nobody out", async () => {
     const { x, run } = await handed();
@@ -298,13 +329,13 @@ describe("handing over an issue", () => {
     x.report(run);
     expect(x.why("web#1").why).toContain("looks for its pull request");
     await x.tick();
-    expect(x.where("web#1")).toEqual(["mine"]);
+    expect(x.where("web#1")).toEqual(["todo"]);
     expect(x.why("web#1").why).toContain("the agent is done");
     const again = (await x.hand("work", "web#1")).id;
     await x.tick();
     x.report(again, { failed: true });
     await x.tick();
-    expect(x.why("web#1").why).toBe("the agent couldn’t do it");
+    expect(x.why("web#1").why).toStartWith("the agent couldn’t do it.");
   });
   test("a merged pull request that doesn't close it says so", async () => {
     const { x, run } = await handed();
@@ -316,7 +347,9 @@ describe("handing over an issue", () => {
     expect(x.where("web#1")).toEqual([]);
     x.end(k, "MERGED");
     await x.tick();
-    expect(x.why("web#1").why).toBe(`${k.replace("#", " #")} is merged, but the issue is still open`);
+    expect(x.why("web#1").why).toBe(
+      `${k.replace("#", " #")} is merged, but the issue is still open. Close it, go on with it, or unassign yourself`,
+    );
   });
   test("a question is the first thing the user sees, and nothing else asks for the same", async () => {
     const { x, run } = await handed();
@@ -435,6 +468,114 @@ describe("threads in T3 Code", () => {
     await x.tick();
     expect(x.thread(run).heard).toHaveLength(heard);
     expect(x.thread(run).settled).toBe(true);
+  });
+});
+
+describe("changes that a reviewer asked for", () => {
+  /** An agent looks after a pull request, and anna wants changes. */
+  async function wanted(o: Partial<P> = {}) {
+    const x = new Sim();
+    const k = x.addPull({ author: "me", requested: ["anna"], ...o });
+    x.read();
+    const run = (await x.hand("look-after", k)).id;
+    await x.tick();
+    const wants = (by = "anna") => {
+      const p = x.pr(k);
+      p.requested = (p.requested ?? []).filter((u) => u !== by);
+      p.reviews = [...p.reviews.filter((v) => v.author?.login !== by), review(by, "CHANGES_REQUESTED", p.head as string)];
+      p.updated = now();
+    };
+    wants();
+    return { x, k, run, wants };
+  }
+  test("are made by the agent, and she is asked again, once for each of her reviews", async () => {
+    const { x, k, run, wants } = await wanted();
+    await x.tick();
+    expect(x.why(k)).toMatchObject({ on: "your agent", why: "is on it" });
+    x.push(k);
+    await x.tick();
+    expect(x.why(k)).toMatchObject({ on: "your agent", why: "is still working on it" });
+    expect(x.asked).toEqual([]);
+    x.report(run);
+    x.read();
+    expect(x.why(k)).toMatchObject({ on: "anna", why: "will be asked to look again" });
+    await x.tick();
+    await x.tick();
+    expect(x.asked).toEqual([`${k} anna ${x.pr(k).head}`]);
+    expect(x.why(k)).toMatchObject({ on: "anna", why: "has to review it" });
+    // The user takes the request back. Lines doesn't argue, and it's theirs now.
+    x.pr(k).requested = [];
+    await x.tick(10);
+    await x.tick(10);
+    expect(x.asked).toHaveLength(1);
+    expect(x.why(k)).toMatchObject({ verb: "Ask again" });
+    wants();
+    await x.tick();
+    x.push(k);
+    x.report(run);
+    for (let i = 0; i < 3; i++) await x.tick();
+    expect(x.asked).toHaveLength(2);
+  });
+  test("aren't announced while checks run or fail", async () => {
+    const { x, k, run } = await wanted();
+    await x.tick();
+    x.push(k);
+    x.pr(k).checks = "PENDING";
+    x.report(run);
+    await x.tick(5);
+    expect(x.asked).toEqual([]);
+    x.pr(k).checks = "FAILURE";
+    await x.tick(5);
+    expect(x.s.getRun(run).state).toBe("working");
+    // It gives up. Nobody should read that yet.
+    x.report(run);
+    await x.tick(30);
+    expect(x.asked).toEqual([]);
+    expect(x.why(k).verb).toBe("Fix checks");
+  });
+  test("are the user's to announce if the agent didn't make them or left a thread open", async () => {
+    const { x, k, run } = await wanted();
+    x.pr(k).threads = [{ from: "anna", at: now() }];
+    await x.tick();
+    x.push(k);
+    x.report(run);
+    await x.tick(10);
+    expect(x.where(k)).toEqual(["todo"]);
+    expect(x.why(k)).toMatchObject({ verb: "Ask again", why: "new commits since anna asked for changes" });
+    x.pr(k).threads = [];
+    // The agent is done with this one, and the user pushes by hand.
+    const own = await wanted();
+    await own.x.tick();
+    own.x.report(own.run);
+    await own.x.tick(10);
+    own.x.push(own.k);
+    await own.x.tick(10);
+    await own.x.tick(10);
+    expect(own.x.asked).toEqual([]);
+    expect(own.x.why(own.k).verb).toBe("Ask again");
+  });
+  test("by a stranger ask nobody", async () => {
+    const { x, k, run, wants } = await wanted();
+    x.pr(k).reviews = [];
+    wants("mallory");
+    await x.tick();
+    x.pr(k).checks = "FAILURE";
+    await x.tick(5);
+    x.push(k);
+    x.report(run);
+    await x.tick(10);
+    await x.tick(10);
+    expect(x.asked).toEqual([]);
+  });
+  test("are asked about by the user if the request fails", async () => {
+    const { x, k, run } = await wanted();
+    await x.tick();
+    x.push(k);
+    x.report(run);
+    x.s.addRun({ kind: "ask-review", on: k, title: "", brief: "anna", state: "failed", error: "No." });
+    await x.tick(10);
+    expect(x.asked).toEqual([]);
+    expect(x.why(k).verb).toBe("Ask again");
   });
 });
 
@@ -558,6 +699,8 @@ function check(x: Sim) {
   }
   for (const r of active)
     if (r.follow && r.pr) expect(active.filter((o) => o.pr === r.pr && o.follow?.as === r.follow?.as)).toHaveLength(1);
+  // Nobody is asked twice about the same commit.
+  expect(x.asked.filter((a, i) => x.asked.indexOf(a) !== i)).toEqual([]);
   // Every run that stands still because of the user is in front of the user.
   for (const r of active) if (r.state === "question" || r.waiting) expect(b.todo.map((d) => d.key)).toContain(`run:${r.id}`);
 }
@@ -625,6 +768,10 @@ async function live(seed: number, steps: number) {
       const t = r.of([...x.threads.values()].filter((o) => o.waiting));
       if (t) Object.assign(t, { waiting: false, running: true });
     },
+    keep: async () => {
+      const d = r.of(x.board().todo.filter((q) => q.verb === "Still yours?"));
+      if (d) await x.press(`runs/${x.s.model().gaveBack(d.key)?.id}/keep`);
+    },
     cancel: async () => {
       const q = r.of(x.s.activeRuns());
       if (q) await x.press(`runs/${q.id}/cancel`);
@@ -652,7 +799,10 @@ async function live(seed: number, steps: number) {
       const p = x.pr(k);
       p.updated = now();
       if (r.chance(0.4)) p.threads.push({ from: "anna", at: now() });
-      else p.reviews = [review("anna", r.of(["APPROVED", "CHANGES_REQUESTED"]) as string, p.head as string)];
+      else {
+        p.reviews = [review("anna", r.of(["APPROVED", "CHANGES_REQUESTED"]) as string, p.head as string)];
+        p.requested = (p.requested ?? []).filter((u) => u !== "anna");
+      }
     },
     breaks: () => {
       const k = r.of(open());

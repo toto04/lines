@@ -463,6 +463,7 @@ export function Row({
         </div>
         {!min && <Chain k={d.key} weight={d.weight} />}
         {!min && d.act === "ask" && p && <AskReview p={p} max={3} />}
+        {!min && d.act === "decide" && m.issue(d.key) && <GaveBack k={d.key} />}
         {!min && run && asks(run) && d.act === "agent" && (
           <>
             <Answers r={run} />
@@ -488,6 +489,28 @@ export function Row({
         <GitHubLink k={d.key} />
       </div>
     </motion.article>
+  );
+}
+/** An issue whose agent is gone is still assigned to the user. They go on with it, or let go of it on GitHub. */
+export function GaveBack({ k }: { k: Key }) {
+  const r = useModel().gaveBack(k);
+  if (!r) return null;
+  return (
+    <div className="btns">
+      <HandOff k={k} label="Send another agent" />
+      <button
+        type="button"
+        className="btn"
+        onClick={async (e) => {
+          e.stopPropagation();
+          if (await send(`runs/${r.id}/keep`)) toast("It’s under “Assigned to you”. Lines asks again in a week.");
+        }}
+      >
+        <Icon n="start" />
+        I’m on it
+      </button>
+      <GitHubLink k={k}>Unassign on GitHub</GitHubLink>
+    </div>
   );
 }
 /** One line: a mark, a name, a way there. */
