@@ -92,7 +92,7 @@ const Body = {
       .max(500)
       .optional(),
   }),
-  attempt: z.object({ id: z.string(), asks: z.boolean().optional() }),
+  attempt: z.object({ id: z.string(), asks: z.boolean().optional(), previous: z.iso.datetime().optional() }),
   sent: z.object({
     id: z.string(),
     busy: z.boolean().optional(),
@@ -450,8 +450,8 @@ export function createApp(o: AppOptions) {
       only("agent");
       if (at === "GET /api/dispatch/poll") return json(await poll(req.signal, url.searchParams.get("v") ?? "1"));
       if (at === "POST /api/dispatch/attempt") {
-        const { id, asks } = await read(req, Body.attempt);
-        return json({ go: store.attempt(id, asks ?? false) });
+        const { id, asks, previous } = await read(req, Body.attempt);
+        return json({ go: store.attempt(id, asks ?? false, previous) });
       }
       if (at === "POST /api/dispatch/sent") {
         const s = await read(req, Body.sent);

@@ -9,7 +9,7 @@ export interface Lines {
    * Puts an attempt on record right before it's made. False: it isn't wanted any more. `asks`: the thread shows a question,
    * so the message will answer it.
    */
-  attempt(id: string, asks?: boolean): Promise<boolean>;
+  attempt(id: string, asks?: boolean, previous?: string): Promise<boolean>;
   /** An attempt may have worked. `later`: worth another look. `never`: nobody can tell any more. */
   unclear(id: string, how: "later" | "never"): Promise<void>;
   update(u: {
@@ -198,7 +198,7 @@ export class Dispatcher {
     };
     this.attempts.set(j.id, a);
     // If the answer gets lost, Lines has an attempt on record that was never made. `none` remembers that.
-    if (!(await this.lines.attempt(j.id, ready.asks))) {
+    if (!(await this.lines.attempt(j.id, ready.asks, j.tried))) {
       this.attempts.delete(j.id);
       return false;
     }

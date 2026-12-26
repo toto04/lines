@@ -435,20 +435,25 @@ export class Store {
    * Naydra begins a message or a command for GitHub now. From here on it counts as possibly done, until somebody knows
    * better. False: nobody wants it any more.
    */
-  attempt(i: string, asks?: boolean): boolean {
+  attempt(i: string, asks?: boolean, previous?: string): boolean {
+    // Another poll may have handed out the same job. Only the dispatcher that advances its attempt can send it.
+    const tried = new Date(Math.max(Date.now(), previous ? Date.parse(previous) + 1 : 0)).toISOString();
     const x = this.outbox().find((o) => o.id === i);
     if (x) {
+      if (x.tried !== previous) return false;
       const { notBefore: _, ...rest } = x;
-      this.put("outbox", { ...rest, tried: now(), tries: (x.tries ?? 0) + 1, asks } as Outgoing);
+      this.put("outbox", { ...rest, tried, tries: (x.tries ?? 0) + 1, asks } as Outgoing);
       return true;
     }
     const r = this.runs().find((x) => x.id === i);
     if (!r || !isCommand(r) || (r.state !== "queued" && r.state !== "working")) return false;
+    const last = r.state === "working" ? (r.tried ?? r.updated) : undefined;
+    if (r.posted || last !== previous) return false;
     if (r.on && this.model().pull(r.on)?.state !== "open") {
       this.updateRun(i, { state: "reported", summary: "The pull request was closed in the meantime." });
       return false;
     }
-    this.updateRun(i, { state: "working", tried: now(), tries: (r.tries ?? 0) + 1, notBefore: null });
+    this.updateRun(i, { state: "working", tried, tries: (r.tries ?? 0) + 1, notBefore: null });
     return true;
   }
   /** Naydra can't tell yet if it worked. It gets the job again in a moment, to look. */

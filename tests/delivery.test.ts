@@ -46,7 +46,7 @@ class Rig {
       poll: () => this.call("GET", `poll?v=${this.version}`) as never,
       update: async (u) => void (await this.call("POST", "update", u)),
       sent: async (id, busy, error) => void (await this.call("POST", "sent", { id, busy, error })),
-      attempt: async (id, asks) => ((await this.call("POST", "attempt", { id, asks })) as { go: boolean }).go,
+      attempt: async (id, asks, previous) => ((await this.call("POST", "attempt", { id, asks, previous })) as { go: boolean }).go,
       unclear: async (id, how) => void (await this.call("POST", "sent", { id, unclear: how })),
     };
     this.d = this.restart();
@@ -173,6 +173,22 @@ describe("a command for GitHub", () => {
     for (const id of ids) expect(x.run(id)).toMatchObject({ state: "queued" });
     await x.turn(3600);
     expect([x.asked.length, x.comments.length]).toEqual([1, 1]);
+  });
+  test("two polls can't authorize the same delivery twice", async () => {
+    const x = new Rig();
+    await x.answer();
+    await order(x, COMMANDS[0]);
+    await order(x, COMMANDS[1], "web#2");
+    const first = await x.lines.poll();
+    const second = await x.lines.poll();
+    const { sent, update } = x.lines;
+    x.lines.sent = x.lines.update = async () => {
+      throw new Error("Lines answered 502");
+    };
+    await expect(x.d.batch(first.jobs)).rejects.toThrow("502");
+    Object.assign(x.lines, { sent, update });
+    await x.restart().batch(second.jobs);
+    expect([x.heard.length, x.asked.length, x.comments.length]).toEqual([1, 1, 1]);
   });
   describe.each(COMMANDS)("$type", (c) => {
     test("is only acknowledged again when that is what failed", async () => {
