@@ -786,6 +786,14 @@ function Details({ k, from, dim, ref }: { k: Key; from: keyof typeof AWAY; dim: 
   useLayoutEffect(() => {
     if (here && calm.matches) place.set(HERE[from]);
   }, [here, from, place]);
+  // Focus must not disappear with the panel. It goes back to what is open on the page, or to the page if that has gone.
+  useLayoutEffect(() => {
+    if (here || !box.current?.contains(document.activeElement)) return;
+    const on = `[data-key="${CSS.escape(k)}"]`;
+    const rows = document.querySelectorAll<HTMLElement>(`main ${on}:is(button, [tabindex]), main ${on} [data-run-opener]`);
+    const to = [...rows].find((x) => !x.closest("[inert]")) ?? document.querySelector<HTMLElement>("main");
+    to?.focus({ preventScroll: true });
+  }, [here, k]);
   // A new item starts from the top. The old one fades where the eye left it.
   // biome-ignore lint/correctness/useExhaustiveDependencies: only for a new item
   useLayoutEffect(() => {

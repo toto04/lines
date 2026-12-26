@@ -72,7 +72,6 @@ export function Answers({ r }: { r: Run }) {
     }
   };
   return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: only keeps clicks on the answer from opening the card
     <div className="answers" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
       {q.options.map((o, i) => (
         <button key={o} type="button" className={cx("btn", !i && "p a-agent")} onClick={(e) => void answer(o, e.currentTarget)}>

@@ -1,5 +1,6 @@
 import { motion } from "motion/react";
 import type { MouseEvent, Ref } from "react";
+import { flushSync } from "react-dom";
 import { age, isActive, type Model, pullIn, refText } from "../../shared/logic";
 import type { Action, Run } from "../../shared/types";
 import { select, send, set, useModel } from "../state";
@@ -63,21 +64,44 @@ export function RunCard({ r, plain, ref }: { r: Run; plain?: boolean; ref?: Ref<
     e.stopPropagation();
     void send(`runs/${r.id}/${path}`, body);
   };
+  const key = `run:${r.id}`;
   const lately = m.w.notes.find((n) => n.run === r.id);
   return (
     <motion.article
       {...(plain ? {} : flow)}
       ref={ref}
       className={cx("run card", `a-${act}`, r.waiting ? "question" : r.state)}
-      data-key={plain ? undefined : `run:${r.id}`}
-      onClick={plain ? undefined : (e) => select(`run:${r.id}`, { from: e.currentTarget })}
+      data-key={plain ? undefined : key}
+      onClick={plain ? undefined : (e) => select(key, { from: e.currentTarget })}
     >
       <Sign act={act} verb={label} />
       <div className="b">
         <small className="soft">
           {KIND[r.kind]}, {age(r.updated, m.now)}
         </small>
-        <h3>{r.title}</h3>
+        {plain ? (
+          <h3 data-run-title={r.id} tabIndex={-1}>
+            {r.title}
+          </h3>
+        ) : (
+          <h3>
+            <button
+              type="button"
+              data-run-opener={r.id}
+              aria-label={`Open details for ${r.title}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (e.detail) return select(key, { from: e.currentTarget });
+                // Without a pointer, focus goes along: an unread card can leave the list as soon as its report opens. The
+                // panel may show this report already, so nothing in there would notice.
+                flushSync(() => select(key));
+                document.querySelector<HTMLElement>(`#panel [data-run-title="${r.id}"]`)?.focus({ preventScroll: true });
+              }}
+            >
+              {r.title}
+            </button>
+          </h3>
+        )}
         {r.on && r.on !== r.pr && <Chain k={r.on} />}
         {r.pr && <PullLine m={m} k={r.pr} />}
         {r.state === "watching" && (
