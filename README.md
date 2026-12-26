@@ -22,6 +22,7 @@ GitHub ──read──▶ Lines (Nayru, behind Cloudflare Access) ◀── you
 Once a day Lines reads every issue, every open pull request and those closed in the last 60 days. Only this read removes records from the copy: what was deleted, moved or renamed, and repos that are gone or left out by the settings.
 
 - **All or nothing.** If a page fails, or GitHub sends errors along with the data, or it suddenly lists no repos at all, nothing is saved or removed. The page shows the problem. Lines tries again after two minutes, then less and less often, up to once an hour, and the reads every minute go on in between.
+- **One kind of error is fine:** GitHub refuses a single field of a record that is there. A token without access to the organization's teams isn't told which team was asked for a review. Lines shows the pull request without it.
 - **Missing from a list isn't enough.** Lines asks GitHub about each missing record by its id before it removes it. What still exists is read again, under its new address if it has one.
 - Older merged and closed pull requests aren't read again. They stay as long as their repo is in scope.
 - Your notes, runs, to-dos and questions stay, even when what they are about is gone.
