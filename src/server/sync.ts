@@ -192,7 +192,8 @@ export function rabbitTick(store: Store, at = Date.now()) {
   // One limit covers all of a person's pull requests, so the latest one known holds every trigger back.
   const lifts = pending.map((r) => (r.on ? m.pull(r.on)?.rabbit?.lifts : null)).filter((x) => !!x && +new Date(x) > at) as string[];
   const hold = lifts.sort().at(-1);
-  const waiting = pending.filter((r) => store.getRun(r.id).state === "scheduled").sort((a, b) => (a.created < b.created ? -1 : 1));
+  // Active runs come newest first, also those from the same millisecond.
+  const waiting = pending.filter((r) => store.getRun(r.id).state === "scheduled").reverse();
   for (const r of waiting) {
     const p = r.on ? m.pull(r.on) : undefined;
     if (p?.state !== "open") {
