@@ -250,6 +250,29 @@ describe("dispatcher", () => {
       ),
     };
   };
+  test("a repo that can't be read holds up nobody, and is said after a few tries", async () => {
+    const log: unknown[] = [];
+    const lines = {
+      attempt: async () => true,
+      unclear: async (id: string, how: string) => void log.push({ [how]: id }),
+      update: async (u: object) => void log.push(u),
+    } as unknown as Lines;
+    const t3 = { find: async () => null, launch: async () => "th9" } as unknown as Threads;
+    const d = new Dispatcher(
+      lines,
+      t3,
+      async () => {},
+      async () => {
+        throw new Error("Could not resolve to a Repository");
+      },
+    );
+    for (let i = 0; i < 5; i++)
+      await d.batch([{ type: "launch", id: "r1", run: "r1", title: "T", text: "Do it", repo: "gone", number: 1 }]);
+    expect(log).toEqual([
+      ...Array(4).fill({ later: "r1" }),
+      { run: "r1", state: "failed", error: "Naydra couldn't start the agent. Could not resolve to a Repository" },
+    ]);
+  });
   test("starts threads in the right project, from the repo's default branch", async () => {
     const { d, log } = make();
     await d.run({ type: "launch", id: "r1", run: "r1", title: "T", text: "Do it", repo: "web", number: 1 });

@@ -63,15 +63,17 @@ export const exec: Exec = (cmd, stdin) =>
   });
 
 /**
- * What `t3 thread send` says when it certainly didn't send anything. Not in here: "Could not reach the T3 Code server",
+ * What `t3 thread send` and `start` say when they certainly didn't do anything. Not in here: "Could not reach the T3 Code server",
  * which it also says when the connection breaks after the message is through.
  */
 const NOT_SENT =
   /\bENOENT\b|No running T3 Code server|This T3 Code server has no|The server refused|was not found|is no longer available|is waiting on|is not a thread id|The message is empty/i;
+const refuse = (e: unknown): never => {
+  throw NOT_SENT.test(String(e)) ? new Refused(e instanceof Error ? e.message : String(e)) : e;
+};
 const GONE = /\bthread(?: \S+)? (?:was not found|is no longer available)/i;
 /** The line of the first message that names the run. Agents can quote a run's id elsewhere. */
 export const signature = (run: string) => `The user sent this from Lines, their overview app. Run id: ${run}\n`;
-const branch = (run: string) => `lines/${run}`;
 /** The server's clock and this one can differ by this much. */
 const SLACK = 10 * 60_000;
 /** How many messages back a lost one is looked for. An agent can write a lot in one turn. */
@@ -85,7 +87,6 @@ interface Listed {
   threadId: string;
   title: string;
   createdAt: string;
-  branch?: string | null;
   parentThreadId?: string | null;
 }
 const busy = ({ thread: t }: Shown) =>
@@ -137,9 +138,9 @@ export class T3 implements Threads {
         throw new Refused(String(e));
       });
       // The branch carries the run's id, so the same run can never start twice.
-      args.push("--worktree", `origin/${base}`, "--branch", branch(l.run));
+      args.push("--worktree", `origin/${base}`, "--branch", `lines/${l.run}`);
     }
-    const out = JSON.parse(await this.exec(["t3", "thread", "start", ...args, where, "-"], l.message)) as {
+    const out = JSON.parse(await this.exec(["t3", "thread", "start", ...args, where, "-"], l.message).catch(refuse)) as {
       threadId?: string;
       thread?: { threadId?: string };
     };
@@ -152,9 +153,9 @@ export class T3 implements Threads {
     const list = JSON.parse(await this.exec(["t3", "thread", "list", "--project", where, "--json"])) as Listed[];
     const since = l.created ? +new Date(l.created) - SLACK : 0;
     const candidates = list.filter((t) => !t.parentThreadId && Date.parse(t.createdAt) >= since);
-    const likely = (t: Listed) => t.title.trim() === l.title.trim() || t.branch === branch(l.run);
-    // The branch survives a rename. Scratch threads instead need a look at the other recent starts in that project.
-    const ordered = candidates.filter(likely).concat(l.repo ? [] : candidates.filter((t) => !likely(t)));
+    const likely = (t: Listed) => t.title.trim() === l.title.trim();
+    // The user can have renamed it, so the other recent ones get a look too.
+    const ordered = [...candidates.filter(likely), ...candidates.filter((t) => !likely(t))];
     let incomplete = false;
     for (const t of ordered) {
       const shown = await this.show(t.threadId, LOOK_BACK).catch((e: unknown) => {
@@ -173,11 +174,7 @@ export class T3 implements Threads {
     return null;
   }
   async say(thread: string, text: string) {
-    try {
-      await this.exec(["t3", "thread", "send", thread, "-"], text);
-    } catch (e) {
-      throw NOT_SENT.test(String(e)) ? new Refused(e instanceof Error ? e.message : String(e)) : e;
-    }
+    await this.exec(["t3", "thread", "send", thread, "-"], text).catch(refuse);
   }
   private show = async (thread: string, messages: number) =>
     JSON.parse(await this.exec(["t3", "thread", "show", thread, "--messages", String(messages), "--json"])) as Shown;

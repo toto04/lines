@@ -298,7 +298,18 @@ export class Dispatcher {
         else {
           if (j.tried && Date.now() - Date.parse(j.tried) < SHOWN_AFTER) return this.lines.unclear(j.id, "later");
           if ((j.tries ?? 0) >= TRIES) return this.launchFailed(j, `No thread appeared after ${j.tries} attempts.`);
-          const base = j.repo ? await this.defaultBranch(j.repo) : undefined;
+          let base: string | undefined;
+          try {
+            base = j.repo && (await this.defaultBranch(j.repo));
+          } catch (e) {
+            // GitHub can be down for a moment. A repo that can't be read at all has to be said.
+            const n = (this.failed.get(j.id) ?? 0) + 1;
+            this.failed.set(j.id, n);
+            if (n < TRIES) return this.lines.unclear(j.id, "later");
+            this.failed.delete(j.id);
+            return this.launchFailed(j, say(e));
+          }
+          this.failed.delete(j.id);
           const reviewBase = await this.readRoundBase(j);
           if (!(await this.lines.attempt(j.id, undefined, j.tried))) return;
           try {

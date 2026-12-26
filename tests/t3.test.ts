@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { message } from "../src/dispatcher/dispatch";
+import { Refused } from "../src/dispatcher/outcome";
 import { exec, T3 } from "../src/dispatcher/t3";
 
 const root = mkdtempSync(join(tmpdir(), "lines-"));
@@ -96,7 +97,7 @@ test("finds the thread of a run by its first message, not by its title alone", a
   expect(await threads(list.filter((x) => x.threadId !== "mine")).find(run)).toBeNull();
   expect(new Set(looked)).toEqual(new Set(["other", "quotes", "pasted", "mine", "renamed"]));
   says.renamed = [{ role: "user", text: brief("r1") }];
-  const renamed = [{ ...t, threadId: "renamed", title: "Something else", branch: "lines/r1" }];
+  const renamed = [{ ...t, threadId: "renamed", title: "Something else" }];
   expect(await threads(renamed).find(run)).toBe("renamed");
   expect(await threads(renamed).find({ ...run, repo: "web" })).toBe("renamed");
 });
@@ -116,6 +117,17 @@ test("an error is the end of what a command prints, because T3 Code puts its hel
   expect(exec(["sh", "-c", `head -c 3000 /dev/zero | tr '\\0' x >&2; echo 'Unknown subcommand' >&2; exit 1`])).rejects.toThrow(
     "Unknown subcommand",
   );
+});
+test("knows a refused start from one that may have happened", async () => {
+  const start = (text: string) =>
+    new T3({
+      scratch: "/scratch",
+      exec: async () => {
+        throw new Error(text);
+      },
+    }).launch({ title: "T", message: "M", run: "r1" });
+  expect(start("The server refused this: no such model")).rejects.toBeInstanceOf(Refused);
+  expect(start("Could not reach the T3 Code server")).rejects.not.toBeInstanceOf(Refused);
 });
 test("reads the last thing the agent said", async () => {
   expect(await t3.status("th1")).toEqual({
