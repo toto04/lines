@@ -65,8 +65,7 @@ export class Store {
     this.db.run("CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT NOT NULL)");
     for (const r of this.db.query("SELECT json FROM gh").all() as { json: string }[]) {
       const raw = tidy(JSON.parse(r.json) as Raw);
-      this.raws.set(rawKey(raw), raw);
-      this.stamps.set(raw.id, raw.updatedAt);
+      this.keepRaw(raw);
     }
     this.people = JSON.parse(this.get("team") ?? "[]");
     this.sync.at = this.get("syncAt");
@@ -104,26 +103,31 @@ export class Store {
   }
 
   /* GitHub's copy */
+  private keepRaw(r: Raw) {
+    this.raws.set(rawKey(r), r);
+    this.stamps.set(r.id, r.updatedAt);
+  }
   /** Saves what changed. Returns the keys that are different from before. */
   saveRaw(list: Raw[]): Key[] {
-    const diff: Key[] = [];
+    // Memory changes only after SQLite has it all. If SQLite takes it back, the next read has to see these as new again.
+    const fresh = new Map<Key, Raw>();
     const q = this.db.query("INSERT INTO gh VALUES(?,?) ON CONFLICT(key) DO UPDATE SET json=excluded.json");
     this.db.transaction(() => {
-      for (const r of list) {
-        const k = rawKey(r);
-        const old = this.raws.get(k);
+      for (const x of list) {
+        const k = rawKey(x);
+        const old = fresh.get(k) ?? this.raws.get(k);
         // GitHub answers UNKNOWN while it works out conflicts. The previous answer is better than none.
-        if (r.__typename === "PullRequest" && r.mergeable === "UNKNOWN" && old?.__typename === "PullRequest") r.mergeable = old.mergeable;
+        const wait = x.__typename === "PullRequest" && x.mergeable === "UNKNOWN" && old?.__typename === "PullRequest";
+        const r = wait ? { ...x, mergeable: old.mergeable } : x;
         const j = JSON.stringify(r);
         if (old && JSON.stringify(old) === j) continue;
-        this.raws.set(k, r);
-        this.stamps.set(r.id, r.updatedAt);
         q.run(k, j);
-        diff.push(k);
+        fresh.set(k, r);
       }
     })();
-    if (diff.length) this.derived = null;
-    return diff;
+    for (const r of fresh.values()) this.keepRaw(r);
+    if (fresh.size) this.derived = null;
+    return [...fresh.keys()];
   }
   /** When the stored copy of an issue or PR was last updated on GitHub. */
   stamp = (id: string) => this.stamps.get(id);
