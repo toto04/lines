@@ -3,6 +3,7 @@ import { useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { keyUrl, Model } from "../shared/logic";
 import type { Action, Key, RunKind, World } from "../shared/types";
+import { createFeed } from "./feed";
 
 export type View = "now" | "plans" | "time" | "people" | "agents";
 export const VIEWS: { id: View; name: string }[] = [
@@ -177,42 +178,29 @@ function arrive(last: boolean) {
 }
 
 /* server */
-let tag = "";
-function take(w: World) {
+/** Shows a world: the saved copy first, then what the server sends. */
+function take(w: World, saved = false) {
   const model = new Model({ ...w, now: new Date().toISOString() });
   set({
     model,
     link: "live",
     plan: s.plan && model.plans.has(s.plan) ? s.plan : (w.plans.find((p) => p.road)?.id ?? w.plans[0]?.id ?? null),
   });
-  arrive(!!tag);
+  arrive(!saved);
 }
-async function load() {
-  try {
-    const res = await fetch("/api/world", { headers: tag ? { "if-none-match": tag } : {}, redirect: "manual", cache: "no-store" });
-    // An expired Access session redirects to its sign-in page.
-    if (res.type === "opaqueredirect" || res.status === 401 || res.status === 403) return set({ link: "signed-out" });
-    if (res.status === 304) return set({ link: "live" });
-    if (!res.ok) return set({ link: "stale" });
-    tag = res.headers.get("etag") ?? "";
-    const text = await res.text();
-    take(JSON.parse(text) as World);
+const feed = createFeed({
+  // One that hangs, for example after the Mac slept, would hold up all the others.
+  fetch: (headers) => fetch("/api/world", { headers, redirect: "manual", cache: "no-store", signal: AbortSignal.timeout(30_000) }),
+  show: (w) => take(w),
+  save: (text) => {
     try {
       localStorage.setItem(CACHE, text);
     } catch {
       localStorage.removeItem(CACHE);
     }
-  } catch {
-    set({ link: "stale" });
-  }
-}
-let queued: Promise<void> | null = null;
-const refresh = () => {
-  queued ??= load().finally(() => {
-    queued = null;
-  });
-  return queued;
-};
+  },
+  link: (link) => set({ link }),
+});
 export async function send(path: string, body?: unknown, method = "POST"): Promise<boolean> {
   try {
     const res = await fetch(`/api/${path}`, {
@@ -230,7 +218,7 @@ export async function send(path: string, body?: unknown, method = "POST"): Promi
       toast(e?.error ?? "That didn’t work. Try again.");
       return false;
     }
-    await load();
+    await feed.load();
     return true;
   } catch {
     toast("No connection to Lines. Nothing was sent.");
@@ -245,30 +233,31 @@ export function start() {
   if (first) set({ view: first.id });
   if (old)
     try {
-      take(JSON.parse(old) as World);
+      take(JSON.parse(old) as World, true);
       set({ link: "stale" });
     } catch {
       localStorage.removeItem(CACHE);
     }
-  void refresh();
+  void feed.refresh();
   let es: EventSource | null = null;
   const connect = () => {
     es?.close();
     es = new EventSource("/api/events");
-    es.onmessage = (e) => {
-      if (`"${e.data}"` !== tag) void refresh();
-    };
+    es.onmessage = (e) => feed.signal(e.data);
     es.onerror = () => set({ link: s.link === "signed-out" ? "signed-out" : "stale" });
     es.onopen = () => set({ link: "live" });
   };
   connect();
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) return;
-    void refresh();
+    void feed.refresh();
     if (es?.readyState === EventSource.CLOSED) connect();
   });
   // Keeps "seen" fresh and moves every "3h ago" along.
   setInterval(() => {
+    // The browser gives up on the events when something else answers for a server that restarts.
+    if (es?.readyState === EventSource.CLOSED) connect();
+    if (s.link === "stale") void feed.refresh();
     if (document.hidden) return;
     void fetch("/api/seen", { method: "POST", headers: { "x-lines": "1" }, redirect: "manual" }).catch(() => {});
     if (s.model) set({ model: new Model({ ...s.model.w, now: new Date().toISOString() }) });

@@ -48,6 +48,8 @@ export class Store {
   private derived: (ReturnType<typeof derive> & ReturnType<typeof reviewers>) | null = null;
   private listeners = new Set<() => void>();
   version = Date.now();
+  /** After a restart the clock can be behind, so the same version could come up again with other data. */
+  private boot = crypto.randomUUID().slice(0, 8);
   sync: World["sync"] = { at: null, error: null, busy: false };
 
   constructor(
@@ -97,6 +99,10 @@ export class Store {
   onChange(f: () => void) {
     this.listeners.add(f);
     return () => this.listeners.delete(f);
+  }
+  /** Names what `world()` returns now. */
+  get tag() {
+    return `${this.boot}-${this.version}`;
   }
   changed() {
     this.version++;

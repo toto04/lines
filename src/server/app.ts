@@ -195,7 +195,7 @@ export function createApp(o: AppOptions) {
             stop();
           }
         };
-        const tell = () => say(`data: ${store.version}\n\n`);
+        const tell = () => say(`data: ${store.tag}\n\n`);
         const off = store.onChange(tell);
         const beat = setInterval(() => say(": beat\n\n"), 20_000);
         stop = () => {
@@ -369,7 +369,7 @@ export function createApp(o: AppOptions) {
     if (req.method === "GET") {
       if (url.pathname === "/api/world") {
         store.seen();
-        const tag = `"${store.version}"`;
+        const tag = `"${store.tag}"`;
         // `now` moves on every call, so the tag follows the data instead of the bytes.
         if (req.headers.get("if-none-match") === tag) return new Response(null, { status: 304, headers: { etag: tag } });
         const gz = Bun.gzipSync(Buffer.from(JSON.stringify(store.world())));

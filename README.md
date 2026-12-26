@@ -57,6 +57,13 @@ An agent ends its turn when its work is posted. From then on Lines watches the p
 
 Any open issue with three or more sub-issues becomes a plan. `config/plans.ts` gives known ones a better name and colour. A pull request finds its plan through the issue it closes, then its title's scope, then the issues it mentions, then its repo.
 
+## How an open page keeps up
+
+The server announces every change on `/api/events`, and the page then reads `/api/world` again (`src/web/feed.ts`).
+
+- **Only the answer to the newest request counts**, whatever its version number. A server that restarts can count from a lower one. What is announced during a request is read after it.
+- What is shown, its tag and the offline copy change together, or not at all.
+
 ## Development
 
 ```sh
