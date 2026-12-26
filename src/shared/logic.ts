@@ -59,6 +59,16 @@ const hasAgent = (r: Run) => r.kind !== "ask-review" && r.kind !== "rabbit-trigg
 /** Agents that push to a pull request. */
 const writes = (r: Run) => ["work", "look-after", "rabbit-fix", "custom"].includes(r.kind);
 
+/**
+ * What a run keeps about its commits when a turn ends. Everybody pushes with the user's account, so only the agent can tell
+ * which ones are its own. A turn that pushed nothing leaves the last commit it pushed before. What was there when Lines woke
+ * it isn't its work, and neither counts what it does outside a turn, or when it was sent for something else.
+ */
+export function pushedBy(r: Run, sha?: string): Run["pushed"] {
+  const from = r.woken ?? (r.kind === "look-after" ? r.created : undefined);
+  return !sha || !from || !isBusy(r) || r.follow?.sha?.startsWith(sha) ? r.pushed : { sha, from };
+}
+
 /** What an agent on something does right now, in a few words. */
 export function doing(r: Run): { tone: "asks" | "works" | "waits" | "watches"; text: string } {
   if (asks(r)) return { tone: "asks", text: "Agent needs your answer" };
@@ -319,8 +329,9 @@ export class Model {
 
   /**
    * The agent that has made the changes a reviewer asked for, so that Lines can ask them to look again. Only one that looks
-   * after the pull request and has had a turn since: any other was sent for something else. Only for its own commits, only
-   * when it has left them no thread without an answer, and only once for each of their reviews.
+   * after the pull request and has had a turn since: any other was sent for something else. Only when the newest commit is
+   * the one it says it pushed in that turn, only when it has left them no thread without an answer, and only once for each
+   * of their reviews. When in doubt it's nobody, and the user decides: the request goes to a real person.
    */
   changedBy(p: Pull, v: Review): Run | undefined {
     const last = p.lastCommit ?? "";
@@ -332,9 +343,10 @@ export class Model {
         r.pr === p.key &&
         writes(r) &&
         (r.state === "watching" || r.state === "reported") &&
-        ((r.woken ?? "") > v.at || (r.kind === "look-after" && r.created > v.at)) &&
-        !!r.ended &&
-        +new Date(last) <= +new Date(r.ended) + MIN,
+        !!r.pushed &&
+        r.pushed.from > v.at &&
+        !!p.head?.startsWith(r.pushed.sha) &&
+        +new Date(last) >= +new Date(r.pushed.from),
     );
   }
   /** The request for another look that has gone out since this review. */

@@ -45,6 +45,8 @@ class Sim {
   assigned: string[] = [];
   /** Every request for a review that went out, with the commit it was for. */
   asked: string[] = [];
+  /** The commits that agents said they pushed. */
+  claimed = new Set<string>();
   s: Store;
   /** What the version of T3 Code and of the dispatcher on Naydra can do. */
   canSettle = true;
@@ -59,10 +61,10 @@ class Sim {
   down: string | null = null;
   /** Something that happens while a thread is being started. */
   meanwhile: ((run: string) => Promise<unknown>) | null = null;
-  private time = Date.now();
+  private clock = Date.now();
 
   constructor() {
-    setSystemTime(this.time);
+    setSystemTime(this.clock);
     this.s = store();
     this.s.setTeam(["me", "anna", "bruno"]);
     this.s.set("dispatcherV", "3");
@@ -164,8 +166,7 @@ class Sim {
   }
   /** Minutes go by, GitHub is read, and Naydra asks for work. */
   async tick(min = 3) {
-    this.time += min * 60_000;
-    setSystemTime(this.time);
+    this.time(min);
     this.read();
     if (this.online)
       for (let i = 0; i < 2; i++)
@@ -177,6 +178,11 @@ class Sim {
           // Like the loop of the dispatcher: what is left comes again with the next poll.
         }
     this.read();
+  }
+  /** Minutes go by, and nobody looks. */
+  time(min: number) {
+    this.clock += min * 60_000;
+    setSystemTime(this.clock);
   }
   read() {
     this.s.saveRaw([
@@ -190,10 +196,16 @@ class Sim {
   }
   thread = (run: string) => this.threads.get(this.s.getRun(run).thread ?? "") as Thread;
   /** The agent ends its turn with a report. */
-  report(run: string, o = {}) {
+  report(run: string, o: Partial<Parameters<Store["report"]>[1]> = {}) {
     const t = this.thread(run);
     t.running = false;
+    if (o.pushed) this.claimed.add(o.pushed);
     return this.s.report(run, { summary: "This round is done.", ...o });
+  }
+  /** It pushes, says so, and ends its turn. */
+  fixes(run: string, k: string, o = {}) {
+    this.push(k);
+    return this.report(run, { pushed: this.pr(k).head, ...o });
   }
   board = () => this.s.model().board();
   where(k: string) {
@@ -600,7 +612,7 @@ describe("changes that a reviewer asked for", () => {
     await x.tick();
     expect(x.why(k)).toMatchObject({ on: "your agent", why: "is still working on it" });
     expect(x.asked).toEqual([]);
-    x.report(run);
+    x.report(run, { pushed: x.pr(k).head });
     x.read();
     expect(x.why(k)).toMatchObject({ on: "anna", why: "will be asked to look again" });
     await x.tick();
@@ -615,8 +627,7 @@ describe("changes that a reviewer asked for", () => {
     expect(x.why(k)).toMatchObject({ verb: "Ask again" });
     wants();
     await x.tick();
-    x.push(k);
-    x.report(run);
+    x.fixes(run, k);
     for (let i = 0; i < 3; i++) await x.tick();
     expect(x.asked).toHaveLength(2);
   });
@@ -625,7 +636,7 @@ describe("changes that a reviewer asked for", () => {
     await x.tick();
     x.push(k);
     x.pr(k).checks = "PENDING";
-    x.report(run);
+    x.report(run, { pushed: x.pr(k).head });
     await x.tick(5);
     expect(x.asked).toEqual([]);
     x.pr(k).checks = "FAILURE";
@@ -641,8 +652,7 @@ describe("changes that a reviewer asked for", () => {
     const { x, k, run } = await wanted();
     x.pr(k).threads = [{ from: "anna", at: now() }];
     await x.tick();
-    x.push(k);
-    x.report(run);
+    x.fixes(run, k);
     await x.tick(10);
     expect(x.where(k)).toEqual(["todo"]);
     expect(x.why(k)).toMatchObject({ verb: "Ask again", why: "new commits since anna asked for changes" });
@@ -664,8 +674,7 @@ describe("changes that a reviewer asked for", () => {
     await x.tick();
     const run = (await x.hand("work", k, { brief: "Only fix the typo." })).id;
     await x.tick();
-    x.push(k);
-    x.report(run);
+    x.fixes(run, k);
     for (let i = 0; i < 4; i++) await x.tick(10);
     expect(x.asked).toEqual([]);
     expect(x.why(k).verb).toBe("Ask again");
@@ -673,8 +682,7 @@ describe("changes that a reviewer asked for", () => {
   test("are announced again after a second review that only comments", async () => {
     const { x, k, run } = await wanted();
     await x.tick();
-    x.push(k);
-    x.report(run);
+    x.fixes(run, k);
     for (let i = 0; i < 3; i++) await x.tick();
     expect(x.asked).toHaveLength(1);
     const p = x.pr(k);
@@ -684,16 +692,14 @@ describe("changes that a reviewer asked for", () => {
     await x.tick(5);
     expect(x.s.getRun(run).state).toBe("working");
     p.threads = [{ from: "anna", last: "me", at: now() }];
-    x.push(k);
-    x.report(run);
+    x.fixes(run, k);
     for (let i = 0; i < 3; i++) await x.tick();
     expect(x.asked).toHaveLength(2);
   });
   test("stay made when she only comments after the fix, and later fixes are announced once", async () => {
     const { x, k, run } = await wanted();
     await x.tick();
-    x.push(k);
-    x.report(run);
+    x.fixes(run, k);
     for (let i = 0; i < 3; i++) await x.tick();
     expect(x.asked).toHaveLength(1);
     const p = x.pr(k);
@@ -715,12 +721,112 @@ describe("changes that a reviewer asked for", () => {
     expect(x.why(k)).toMatchObject({ on: "your agent", why: "will take care of it" });
     await x.tick(5);
     p.threads = [{ from: "anna", last: "me", at: now() }];
-    x.push(k);
-    x.report(run);
+    x.fixes(run, k);
     // Her comment is a review of its own, so she may be asked once more.
     for (let i = 0; i < 4; i++) await x.tick();
     expect(x.asked).toHaveLength(2);
     expect(x.asked.at(-1)).toBe(`${k} anna ${p.head}`);
+  });
+  describe("need proof that the agent made them:", () => {
+    /** Whatever happened, nobody was asked, and it's the user's to decide. */
+    async function yours(x: Sim, k: string) {
+      for (let i = 0; i < 4; i++) await x.tick(10);
+      expect(x.asked).toEqual([]);
+      expect(x.where(k)).toEqual(["todo"]);
+      expect(x.why(k)).toMatchObject({ verb: "Ask again", why: "new commits since anna asked for changes" });
+    }
+    test("not when somebody pushed before its turn, whatever it says", async () => {
+      for (const says of [false, true]) {
+        const { x, k, run } = await wanted();
+        // It comes right after her review, so the agent wakes with this commit.
+        x.time(1);
+        x.push(k);
+        await x.tick();
+        expect(x.s.getRun(run)).toMatchObject({ state: "working", follow: { sha: x.pr(k).head } });
+        x.report(run, says ? { pushed: x.pr(k).head } : {});
+        await yours(x, k);
+      }
+    });
+    test("not when somebody pushed before its turn and Lines hadn't seen it yet", async () => {
+      const { x, k, run } = await wanted();
+      x.time(1);
+      const before = now();
+      await x.tick();
+      x.push(k);
+      x.pr(k).committed = before;
+      x.report(run, { pushed: x.pr(k).head });
+      await yours(x, k);
+    });
+    test("not when somebody pushed during its turn and it changed nothing", async () => {
+      const { x, k, run } = await wanted();
+      await x.tick();
+      x.push(k);
+      await x.tick();
+      x.report(run);
+      await yours(x, k);
+    });
+    test("not when somebody pushed on top of its commit", async () => {
+      const { x, k, run } = await wanted();
+      await x.tick();
+      x.push(k);
+      const pushed = x.pr(k).head;
+      x.push(k);
+      x.report(run, { pushed });
+      await yours(x, k);
+    });
+    test("not when it ends without a report of its own", async () => {
+      const { x, k, run } = await wanted();
+      await x.tick();
+      x.push(k);
+      x.thread(run).running = false;
+      await x.tick();
+      expect(x.s.getRun(run)).toMatchObject({ state: "watching", summary: "Bye." });
+      await yours(x, k);
+    });
+    test("the user can still ask", async () => {
+      const { x, k, run } = await wanted();
+      await x.tick();
+      x.push(k);
+      x.report(run);
+      await yours(x, k);
+      await x.hand("ask-review", k, { brief: "anna" });
+      await x.tick();
+      await x.tick();
+      expect(x.asked).toEqual([`${k} anna ${x.pr(k).head}`]);
+      expect(x.why(k)).toMatchObject({ on: "anna", why: "has to review it" });
+    });
+    test("its commit still counts after a round in which it only answers", async () => {
+      const { x, k, run } = await wanted();
+      await x.tick();
+      const p = x.pr(k);
+      x.push(k);
+      p.threads = [{ from: "coderabbitai", at: now() }];
+      x.report(run, { pushed: p.head });
+      p.threads = [{ from: "coderabbitai", at: new Date(Date.now() + 60_000).toISOString() }];
+      await x.tick(5);
+      expect(x.s.getRun(run)).toMatchObject({ state: "working", follow: { sha: p.head } });
+      expect(x.asked).toEqual([]);
+      p.threads = [{ from: "coderabbitai", last: "me", at: now() }];
+      x.report(run);
+      for (let i = 0; i < 4; i++) await x.tick();
+      expect(x.asked).toEqual([`${k} anna ${p.head}`]);
+    });
+    test("its commit doesn't count for a review that came after it", async () => {
+      const { x, k, run, wants } = await wanted();
+      await x.tick();
+      x.fixes(run, k);
+      for (let i = 0; i < 3; i++) await x.tick();
+      expect(x.asked).toHaveLength(1);
+      wants();
+      await x.tick(5);
+      expect(x.s.getRun(run).state).toBe("working");
+      // The user makes these changes.
+      x.push(k);
+      x.report(run);
+      for (let i = 0; i < 4; i++) await x.tick(10);
+      expect(x.asked).toHaveLength(1);
+      expect(x.why(k).verb).toBe("Ask again");
+    });
   });
   test("by a stranger ask nobody", async () => {
     const { x, k, run, wants } = await wanted();
@@ -729,8 +835,7 @@ describe("changes that a reviewer asked for", () => {
     await x.tick();
     x.pr(k).checks = "FAILURE";
     await x.tick(5);
-    x.push(k);
-    x.report(run);
+    x.fixes(run, k);
     await x.tick(10);
     await x.tick(10);
     expect(x.asked).toEqual([]);
@@ -738,8 +843,7 @@ describe("changes that a reviewer asked for", () => {
   test("are asked about by the user if the request fails", async () => {
     const { x, k, run } = await wanted();
     await x.tick();
-    x.push(k);
-    x.report(run);
+    x.fixes(run, k);
     x.s.addRun({ kind: "ask-review", on: k, title: "", brief: "anna", state: "failed", error: "No." });
     await x.tick(10);
     expect(x.asked).toEqual([]);
@@ -952,6 +1056,8 @@ function check(x: Sim) {
     if (r.follow && r.pr) expect(active.filter((o) => o.pr === r.pr && o.follow?.as === r.follow?.as)).toHaveLength(1);
   // Nobody is asked twice about the same commit.
   expect(x.asked.filter((a, i) => x.asked.indexOf(a) !== i)).toEqual([]);
+  // Nobody asks by hand in these lives, so every request is for a commit that an agent said is its own.
+  expect(x.asked.filter((a) => !x.claimed.has(a.split(" ")[2] as string))).toEqual([]);
   // Every run that stands still because of the user is in front of the user.
   for (const r of active) if (r.state === "question" || r.waiting) expect(b.todo.map((d) => d.key)).toContain(`run:${r.id}`);
 }
@@ -989,8 +1095,10 @@ async function live(seed: number, steps: number) {
     agentReports: () => {
       const q = r.of(turns());
       if (!q) return;
+      let pushed: string | undefined;
       if (q.pr && q.kind !== "review" && r.chance(0.7)) {
         x.push(q.pr);
+        if (r.chance(0.8)) pushed = x.pr(q.pr).head;
         x.pr(q.pr).threads = x.pr(q.pr).threads.map((t) => ({ ...t, last: "me", at: now() }));
       }
       if (q.pr && q.kind === "review" && x.pr(q.pr).author !== "me") {
@@ -998,7 +1106,7 @@ async function live(seed: number, steps: number) {
         p.reviews = [review("me", r.of(["APPROVED", "CHANGES_REQUESTED", "COMMENTED"]) as string, p.head as string)];
         p.requested = (p.requested ?? []).filter((u) => u !== "me");
       }
-      x.report(q.id, { failed: r.chance(0.08), finished: r.chance(0.1) });
+      x.report(q.id, { failed: r.chance(0.08), finished: r.chance(0.1), pushed });
     },
     agentAsks: () => {
       const q = r.of(turns());
@@ -1038,6 +1146,28 @@ async function live(seed: number, steps: number) {
     theyOpen: () => x.addPull({ author: r.of(["anna", "bruno"]), requested: r.chance(0.7) ? ["me"] : [] }),
     theyPush: () => {
       const k = r.of([...open("anna"), ...open("bruno")]);
+      if (k) x.push(k);
+    },
+    /** A whole round, which rarely comes together by chance: anna wants changes, and somebody makes them. */
+    theyWantChanges: async () => {
+      const k = x.addPull({ author: "me" });
+      x.read();
+      const { id } = await x.hand("look-after", k);
+      Object.assign(x.pr(k), { reviews: [review("anna", "CHANGES_REQUESTED", x.pr(k).head as string)], updated: now() });
+      if (r.chance(0.3)) {
+        x.time(1);
+        x.push(k);
+      }
+      await x.tick(5);
+      if (!turns().some((q) => q.id === id)) return;
+      if (r.chance(0.3)) x.push(k);
+      if (r.chance(0.6)) x.fixes(id, k);
+      else x.report(id);
+      if (r.chance(0.2)) x.push(k);
+      await x.tick(3);
+    },
+    userPushes: () => {
+      const k = r.of(open("me"));
       if (k) x.push(k);
     },
     theyAskAgain: () => {

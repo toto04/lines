@@ -2,7 +2,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { isActive, Model } from "../shared/logic";
+import { isActive, Model, pushedBy } from "../shared/logic";
 import type { Follow, Key, Note, Question, Run, RunKind, Task, World } from "../shared/types";
 import { derive, reviewers } from "./derive";
 import { type Raw, rawKey, tidy } from "./raw";
@@ -281,7 +281,10 @@ export class Store {
   activeRuns = () => this.runs().filter(isActive);
 
   /** An agent has finished, for good or for now: with a pull request to follow, Lines keeps watching. */
-  report(i: string, p: { summary: string; links?: Run["links"]; failed?: boolean; finished?: boolean; pr?: Key | null }): Run {
+  report(
+    i: string,
+    p: { summary: string; links?: Run["links"]; failed?: boolean; finished?: boolean; pr?: Key | null; pushed?: string },
+  ): Run {
     const r = this.getRun(i);
     const on = !!r.follow && !p.failed && !p.finished;
     const done = this.updateRun(i, {
@@ -292,6 +295,7 @@ export class Store {
       pr: r.pr ?? p.pr ?? null,
       seen: false,
       ended: now(),
+      pushed: p.failed ? r.pushed : pushedBy(r, p.pushed),
     });
     // Agents write with the user's name. Without this, the one that fixes wouldn't notice what the one that reviews wrote.
     if (on && done.pr)

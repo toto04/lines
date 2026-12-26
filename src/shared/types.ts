@@ -192,9 +192,11 @@ export interface Run {
   seen: boolean;
   /** When Lines told Naydra to settle its thread in T3 Code. Empty again when the thread gets a new message. */
   settled?: string | null;
-  /** When its last turn started, if Lines woke it, and when it ended. Commits in between are the agent's. */
+  /** When its last turn started, if Lines woke it, and when it ended. Commits in between can be anybody's: see `pushed`. */
   woken?: string;
   ended?: string;
+  /** The newest commit that the agent says it pushed, and when that turn started. Only a claim: see `changedBy()`. */
+  pushed?: { sha: string; from: string };
   /** When the user said that they go on with the issue it gave back. */
   kept?: string;
   created: string;
