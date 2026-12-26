@@ -3,12 +3,13 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join, normalize } from "node:path";
 import { z } from "zod";
+import { refused } from "../dispatcher/outcome.ts";
 import { isActive } from "../shared/logic";
 import type { Run } from "../shared/types";
 import { Denied, type Role } from "./auth";
 import { follow, followTick, fullBrief, roleOf } from "./follow";
 import { handleMcp } from "./mcp";
-import { Conflict, DISPATCHER, DISPATCHER_TIDY, NotFound, type Store } from "./store";
+import { Conflict, DISPATCHER, DISPATCHER_ATTEMPTS, DISPATCHER_TIDY, isCommand, NotFound, type Store } from "./store";
 import { rabbitTick } from "./sync";
 
 export interface Job {
@@ -20,6 +21,10 @@ export interface Job {
   number?: number;
   text?: string;
   thread?: string;
+  /** When Naydra last began it, if it did: it may be done already. How often, and if the thread showed a question then. */
+  tried?: string;
+  tries?: number;
+  asks?: boolean;
 }
 
 export interface Watched {
@@ -70,7 +75,13 @@ const Body = {
       .max(500)
       .optional(),
   }),
-  sent: z.object({ id: z.string(), busy: z.boolean().optional(), error: z.string().max(1000).optional() }),
+  attempt: z.object({ id: z.string(), asks: z.boolean().optional() }),
+  sent: z.object({
+    id: z.string(),
+    busy: z.boolean().optional(),
+    error: z.string().max(1000).optional(),
+    unclear: z.enum(["later", "never"]).optional(),
+  }),
 };
 
 const json = (v: unknown, status = 200) => Response.json(v, { status, headers: { "cache-control": "no-store" } });
@@ -105,7 +116,10 @@ export function createApp(o: AppOptions) {
   const { store } = o;
   const read = async <T>(req: Request, s: z.ZodType<T>): Promise<T> => s.parse(await req.json());
 
-  /** What the dispatcher should do now. Claims comments, because posting one twice would be visible to everybody. */
+  /**
+   * What the dispatcher should do now. What other people would see twice on GitHub is only given out again with the time of
+   * the last attempt, so that the dispatcher looks first. Older ones can't look: they get such a command once.
+   */
   function jobs(version: number): Job[] {
     rabbitTick(store);
     followTick(store);
@@ -115,6 +129,7 @@ export function createApp(o: AppOptions) {
     };
     const old = version < DISPATCHER;
     const behind = version < DISPATCHER_TIDY;
+    const blind = version < DISPATCHER_ATTEMPTS;
     const now = new Date().toISOString();
     const out: Job[] = [];
     const last: Job[] = [];
@@ -138,16 +153,18 @@ export function createApp(o: AppOptions) {
       }
     }
     for (const r of store.activeRuns()) {
-      if (r.state !== "queued") continue;
       const at = place(r.on);
-      if (r.kind === "rabbit-trigger") {
-        store.updateRun(r.id, { state: "working" });
-        out.push({ type: "comment", id: r.id, run: r.id, text: r.brief, ...at });
-      } else if (r.kind === "ask-review") {
-        if (old) continue;
-        store.updateRun(r.id, { state: "working" });
-        out.push({ type: "ask-review", id: r.id, run: r.id, text: r.brief, ...at });
-      } else {
+      if (isCommand(r)) {
+        if (r.kind === "ask-review" && old) continue;
+        const job: Job = { type: r.kind === "ask-review" ? "ask-review" : "comment", id: r.id, run: r.id, text: r.brief, ...at };
+        if (blind) {
+          // The first job that fails takes the rest with it there. So one at a time, and before everything else.
+          if (r.state !== "queued" || out.some((x) => x.type === "comment" || x.type === "ask-review")) continue;
+          if (store.attempt(r.id)) out.unshift(job);
+        } else if (r.state === "queued") out.push(job);
+        else if (r.state === "working" && !r.posted && !(r.notBefore && r.notBefore > now))
+          out.push({ ...job, tried: r.tried ?? r.updated, tries: r.tries });
+      } else if (r.state === "queued") {
         const from = r.on?.startsWith("task:") ? store.model().task(r.on)?.from : null;
         out.push({
           type: "launch",
@@ -349,12 +366,18 @@ export function createApp(o: AppOptions) {
     if (url.pathname.startsWith("/api/dispatch/")) {
       only("agent");
       if (at === "GET /api/dispatch/poll") return json(await poll(req.signal, url.searchParams.get("v") ?? "1"));
+      if (at === "POST /api/dispatch/attempt") {
+        const { id } = await read(req, Body.attempt);
+        return json({ go: store.attempt(id) });
+      }
       if (at === "POST /api/dispatch/sent") {
         const s = await read(req, Body.sent);
-        if (s.busy || s.error) store.notNow(s.id, Date.now(), s.error);
+        if (s.unclear) store.lookLater(s.id);
+        else if (s.busy || s.error) store.notNow(s.id, Date.now(), s.error);
         else {
           const assigned = store.outbox().some((x) => x.id === s.id && x.type === "assign");
           store.sent(s.id);
+          store.posted(s.id);
           // Until GitHub is read again, a cancelled run would leave the issue looking free.
           if (assigned) o.poke();
         }
@@ -371,15 +394,20 @@ export function createApp(o: AppOptions) {
         // The user cancelled it, or Lines took it back because its issue or pull request was closed. Only a report sets `ended`.
         const unwanted = r.state === "cancelled" || (!isActive(r) && !r.ended);
         if (unwanted && !r.thread && p.thread) return json(store.tooLate(run, p.thread, p.link ?? null));
+        // An older dispatcher says "it wasn't posted" also when it couldn't tell Lines that it was. Then nobody knows yet.
+        const blind = Number(store.get("dispatcherV") ?? 1) < DISPATCHER_ATTEMPTS;
+        if (isCommand(r) && p.state === "failed" && blind && !refused(p.error ?? "")) return json(r);
+        // It was given up because nobody knew, and now somebody does.
+        const late = !!r.unsure && r.state === "failed" && !!p.state;
         // The agent can ask or report before Naydra has registered its thread.
-        if (!isActive(r) || r.state === "watching" || (r.state === "question" && p.state === "working"))
+        if ((!isActive(r) && !late) || r.state === "watching" || (r.state === "question" && p.state === "working"))
           return json(store.updateRun(run, { thread: p.thread ?? r.thread, link: p.link ?? r.link }));
-        if (p.state !== "reported") return json(store.updateRun(run, { ...p, ...(p.state ? { seen: false } : {}) }));
+        if (p.state !== "reported") return json(store.updateRun(run, { ...p, ...(p.state ? { seen: false, unsure: false } : {}) }));
         const done = r.kind === "ask-review";
         const now = store.report(run, { summary: p.summary ?? "Finished without a report." });
         o.poke();
         // The page shows the new reviewer. There is nothing else to read.
-        return json(done ? store.updateRun(run, { seen: true }) : now);
+        return json(done ? store.updateRun(run, { seen: true, unsure: false }) : now);
       }
       return json({ error: "Not found" }, 404);
     }

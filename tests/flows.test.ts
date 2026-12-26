@@ -45,10 +45,12 @@ class Sim {
   assigned: string[] = [];
   /** Every request for a review that went out, with the commit it was for. */
   asked: string[] = [];
+  /** The CodeRabbit commands that went out. */
+  commands: string[] = [];
   s: Store;
   /** What the version of T3 Code and of the dispatcher on Naydra can do. */
   canSettle = true;
-  version = 3;
+  version = 4;
   online = true;
   private n = 10;
   private commits = 0;
@@ -65,7 +67,7 @@ class Sim {
     setSystemTime(this.time);
     this.s = store();
     this.s.setTeam(["me", "anna", "bruno"]);
-    this.s.set("dispatcherV", "3");
+    this.s.set("dispatcherV", "4");
     this.app = createApp({
       store: this.s,
       auth: async (r) => (/dispatch|mcp/.test(r.url) ? "agent" : "user"),
@@ -79,6 +81,8 @@ class Sim {
       // Like the real one, which throws at anything but a 200.
       update: async (u) => void (await this.press("dispatch/update", u)),
       sent: async (id, busy, error) => void (await this.press("dispatch/sent", { id, busy, error })),
+      attempt: async (id, asks) => ((await this.press("dispatch/attempt", { id, asks })) as unknown as { go: boolean }).go,
+      unclear: async (id, how) => void (await this.press("dispatch/sent", { id, unclear: how })),
     };
     const at = (id: string) => {
       if (this.down) throw new Error(this.down);
@@ -115,7 +119,7 @@ class Sim {
     this.d = new Dispatcher(
       this.lines,
       t3,
-      async () => {},
+      async (repo, number, body) => void this.commands.push(`${repo}#${number} ${body}`),
       async () => "main",
       async (repo, number, login) => {
         const p = this.pr(`${repo}#${number}`);
@@ -129,6 +133,10 @@ class Sim {
         if (!i) throw new Error("Not an issue");
         i.assignees = [...new Set([...(i.assignees ?? []), "me"])];
         this.assigned.push(`${repo}#${number}`);
+      },
+      {
+        commented: async (repo, number, body) => this.commands.includes(`${repo}#${number} ${body}`),
+        asked: async (repo, number, login) => !!this.pr(`${repo}#${number}`).requested?.includes(login),
       },
     );
   }
@@ -181,7 +189,7 @@ class Sim {
       for (let i = 0; i < 2; i++)
         try {
           const { jobs, watch } = await this.lines.poll();
-          for (const j of jobs) await this.d.run(j);
+          await this.d.batch(jobs);
           await this.d.watch(watch);
         } catch {
           // Like the loop of the dispatcher: what is left comes again with the next poll.
@@ -584,7 +592,9 @@ describe("asking CodeRabbit for a review", () => {
     x.read();
     const sent = await x.hand("rabbit-trigger", open);
     const scheduled = await x.hand("rabbit-trigger", closing);
-    expect((await x.lines.poll()).jobs).toMatchObject([{ type: "comment", run: sent.id }]);
+    const { jobs } = await x.lines.poll();
+    expect(jobs).toMatchObject([{ type: "comment", run: sent.id }]);
+    await x.d.batch(jobs);
     expect(x.s.getRun(sent.id).state).toBe("working");
     expect(scheduled.state).toBe("scheduled");
 
@@ -597,6 +607,30 @@ describe("asking CodeRabbit for a review", () => {
 });
 
 describe("when Naydra and Lines cross", () => {
+  test("commands behind an answer that T3 Code doesn't take go out at once, and the answer follows", async () => {
+    const x = new Sim();
+    const k = x.addPull({ author: "me" });
+    const other = x.addPull({ author: "me" });
+    x.read();
+    const run = (await x.press("runs", { kind: "custom", on: null, brief: "Do a small task" })).id;
+    await x.tick();
+    const q = x.s.ask(x.s.getRun(run), "Which colour?", []);
+    x.thread(run).running = false;
+    await x.press(`questions/${q.id}/answer`, { text: "Blue" });
+    const ask = (await x.hand("ask-review", k, { brief: "anna" })).id;
+    const rabbit = (await x.hand("rabbit-trigger", other)).id;
+    x.down = "No running T3 Code server uses this folder";
+    await x.tick(1);
+    expect(x.asked).toHaveLength(1);
+    expect(x.commands).toEqual([`${other} @coderabbitai review`]);
+    expect([x.s.getRun(ask).state, x.s.getRun(rabbit).state]).toEqual(["reported", "working"]);
+    expect(x.why(k)).toMatchObject({ on: "anna", why: "has to review it" });
+    x.down = null;
+    await x.tick(1);
+    await x.tick(1);
+    expect(x.thread(run).heard.filter((h) => h.includes("Answer: Blue"))).toHaveLength(1);
+    expect([x.asked.length, x.commands.length]).toEqual([1, 1]);
+  });
   test("a question asked while the agent starts stays on the list and gets its answer", async () => {
     const x = new Sim();
     x.addIssue("web#1");

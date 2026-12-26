@@ -158,10 +158,21 @@ export function followTick(store: Store, at = Date.now()) {
       store.updateRun(r.id, { state: "reported", follow: null, summary: `It was ${how} before Naydra could start, so no agent went out.` });
   }
 
+  for (const r of store.runs()) {
+    if (r.kind !== "ask-review" || !(r.state === "working" || (r.state === "failed" && r.unsure))) continue;
+    // GitHub's own list settles it, whatever Naydra could or couldn't say.
+    if (r.on && m.pull(r.on)?.requested.includes(r.brief))
+      store.updateRun(r.id, { state: "reported", summary: `Asked ${r.brief} for a review.`, error: null, unsure: false, seen: true });
+    else if (r.state === "working" && at - +new Date(r.updated) > ASK_TIMEOUT)
+      store.updateRun(r.id, {
+        state: "failed",
+        unsure: true,
+        error: "Naydra couldn't tell if the request went out. Check the pull request before you ask again.",
+        seen: false,
+      });
+  }
+
   const active = store.activeRuns();
-  for (const r of active)
-    if (r.kind === "ask-review" && r.state === "working" && at - +new Date(r.updated) > ASK_TIMEOUT)
-      store.updateRun(r.id, { state: "failed", error: "Naydra didn't say if the request went out. Check the pull request.", seen: false });
 
   let awake = active.filter((r) => r.follow?.rounds && ["queued", "working"].includes(r.state)).length;
   // Oldest first, so that everybody gets a turn.

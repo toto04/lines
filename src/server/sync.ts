@@ -116,7 +116,13 @@ export function rabbitTick(store: Store, at = Date.now()) {
       over(r, b.state === "running" ? "CodeRabbit is reviewing." : `CodeRabbit reviewed: ${b.open} open.`);
     else if (b?.state === "limited" && b.lifts && +new Date(b.lifts) > at) later(r, b.lifts);
     else if (at - +new Date(r.updated) > TRIGGER_TIMEOUT)
-      store.updateRun(r.id, { state: "failed", error: "CodeRabbit didn't answer the comment within 20 minutes." });
+      store.updateRun(r.id, {
+        state: "failed",
+        unsure: !r.posted,
+        error: r.posted
+          ? "CodeRabbit didn't answer the comment within 20 minutes."
+          : "CodeRabbit didn't react within 20 minutes, and Naydra couldn't tell if the comment went out. Check the pull request.",
+      });
     else busy = true;
   }
   if (busy) return;
@@ -141,7 +147,7 @@ export function rabbitTick(store: Store, at = Date.now()) {
       continue;
     }
     if (r.notBefore && +new Date(r.notBefore) > at) continue;
-    store.updateRun(r.id, { state: "queued", brief: rabbitCommand(p) });
+    store.updateRun(r.id, { state: "queued", brief: rabbitCommand(p), tried: null, tries: 0, posted: null });
     return;
   }
 }

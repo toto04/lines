@@ -194,6 +194,12 @@ export interface Run {
   /** When its last turn started, if Lines woke it, and when it ended. Commits in between are the agent's. */
   woken?: string;
   ended?: string;
+  /** A command for GitHub: when Naydra last began it, how often it did, and when it said that it was done. */
+  tried?: string | null;
+  tries?: number;
+  posted?: string | null;
+  /** It ended as `failed`, but it may have worked: nobody could tell Lines. */
+  unsure?: boolean;
   /** When the user said that they go on with the issue it gave back. */
   kept?: string;
   created: string;

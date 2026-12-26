@@ -223,6 +223,8 @@ describe("dispatcher", () => {
     const log: unknown[] = [];
     const lines: Lines = {
       poll: async () => ({ jobs: [], watch: [] }),
+      attempt: async () => true,
+      unclear: async (id, how) => void log.push({ [how]: id }),
       update: async (u) => void log.push(u),
       sent: async (id, busy, error) => void log.push(error ? { error: id } : busy ? { busy: id } : { sent: id }),
     };

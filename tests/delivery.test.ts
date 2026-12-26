@@ -1,0 +1,386 @@
+/** What happens to a delivery when something breaks between Lines, the dispatcher, T3 Code and GitHub. */
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import { Dispatcher, type Lines } from "../src/dispatcher/dispatch";
+import { GitHub } from "../src/dispatcher/github";
+import { Refused } from "../src/dispatcher/outcome";
+import type { Threads } from "../src/dispatcher/t3";
+import { createApp, type Job } from "../src/server/app";
+import { followTick } from "../src/server/follow";
+import type { Run } from "../src/shared/types";
+import { pull, store } from "./helpers";
+
+const now = () => new Date().toISOString();
+
+/** The real server and dispatcher, with a GitHub and a T3 Code that can fail before or after they do something. */
+class Rig {
+  s = store(pull("web#1", { author: "me" }), pull("web#2", { author: "me" }));
+  version = 4;
+  asked: { what: string; at: string }[] = [];
+  comments: { what: string; at: string }[] = [];
+  heard: string[] = [];
+  /** Throws before or after the thing itself happens. */
+  before: Record<string, Error | undefined> = {};
+  after: Record<string, Error | undefined> = {};
+  /** The next requests to these routes: Lines does what they say, and the answer gets lost. */
+  lost: string[] = [];
+  /** The same, but they never reach Lines. */
+  missed: string[] = [];
+  d: Dispatcher;
+  lines: Lines;
+  time = Date.now();
+  private app = createApp({
+    store: this.s,
+    auth: async (r) => (r.url.includes("dispatch") ? "agent" : "user"),
+    poke: () => {},
+    dist: "/no",
+    webhookSecret: "",
+    pollMs: 0,
+  });
+  constructor() {
+    setSystemTime(this.time);
+    this.s.setTeam(["me", "anna", "bruno"]);
+    this.s.set("dispatcherV", "4");
+    this.lines = {
+      poll: () => this.call("GET", `poll?v=${this.version}`) as never,
+      update: async (u) => void (await this.call("POST", "update", u)),
+      sent: async (id, busy, error) => void (await this.call("POST", "sent", { id, busy, error })),
+      attempt: async (id, asks) => ((await this.call("POST", "attempt", { id, asks })) as { go: boolean }).go,
+      unclear: async (id, how) => void (await this.call("POST", "sent", { id, unclear: how })),
+    };
+    this.d = this.restart();
+  }
+  async call(method: string, path: string, body?: unknown) {
+    const name = path.split("?")[0] as string;
+    if (this.missed[0] === name) {
+      this.missed.shift();
+      throw new Error("Lines answered 502");
+    }
+    const res = await this.app(new Request(`http://x/api/dispatch/${path}`, { method, body: body ? JSON.stringify(body) : undefined }));
+    if (this.lost[0] === name) {
+      this.lost.shift();
+      throw new Error("Lines answered 502");
+    }
+    if (!res.ok) throw new Error(`Lines answered ${res.status}`);
+    return res.json();
+  }
+  async order(kind: string, on: string | null, o = {}) {
+    const res = await this.app(
+      new Request("http://x/api/runs", { method: "POST", headers: { "x-lines": "1" }, body: JSON.stringify({ kind, on, ...o }) }),
+    );
+    expect(res.status).toBe(201);
+    return ((await res.json()) as Run).id;
+  }
+  private async act(name: string, f: () => void) {
+    if (this.before[name]) throw this.before[name];
+    f();
+    if (this.after[name]) throw this.after[name];
+  }
+  /** The dispatcher starts again and has forgotten everything. */
+  restart() {
+    const t3 = {
+      launch: async () => "th",
+      say: (_: string, text: string) => this.act("say", () => void this.heard.push(text)),
+      status: async () => ({ running: false, waiting: false, link: null, failed: false, last: "Bye." }),
+      settle: async () => true,
+    } as unknown as Threads;
+    this.d = new Dispatcher(
+      this.lines,
+      t3,
+      (repo, n, body) => this.act("comment", () => void this.comments.push({ what: `${repo}#${n} ${body}`, at: now() })),
+      async () => "main",
+      (repo, n, login) => this.act("ask", () => void this.asked.push({ what: `${repo}#${n} ${login}`, at: now() })),
+      undefined,
+      {
+        commented: async (repo, n, body, since) => {
+          await this.act("look", () => {});
+          return this.comments.some((c) => c.what === `${repo}#${n} ${body}` && c.at >= since);
+        },
+        asked: async (repo, n, login, since) => {
+          await this.act("look", () => {});
+          return this.asked.some((c) => c.what === `${repo}#${n} ${login}` && c.at >= since);
+        },
+      },
+    );
+    return this.d;
+  }
+  /** One turn of the dispatcher's loop, some seconds after the last one. */
+  async turn(seconds = 40) {
+    this.time += seconds * 1000;
+    setSystemTime(this.time);
+    try {
+      const { jobs } = await this.lines.poll();
+      await this.d.batch(jobs);
+    } catch {
+      // The loop waits and asks again.
+    }
+  }
+  run = (id: string) => this.s.getRun(id);
+  /** An agent that has started, and an answer on its way to it. */
+  async answer() {
+    const id = await this.order("custom", null, { brief: "Do a small task" });
+    await this.turn();
+    const q = this.s.ask(this.run(id), "Which colour?", []);
+    this.s.answer(q.id, "Blue");
+    return id;
+  }
+}
+afterEach(() => void setSystemTime());
+
+/** The two commands other people see on GitHub, with everything the tests need to know about them. */
+const COMMANDS = [
+  { type: "ask-review", say: "anna", route: "ask", done: "update", out: (x: Rig) => x.asked, end: { state: "reported", error: null } },
+  { type: "rabbit-trigger", route: "comment", done: "sent", out: (x: Rig) => x.comments, end: { state: "working", error: null } },
+] as const;
+const order = (x: Rig, c: (typeof COMMANDS)[number], on = "web#1") => x.order(c.type, on, "say" in c ? { brief: c.say } : {});
+
+describe("a command for GitHub", () => {
+  test("behind a job that fails still goes out in the same turn", async () => {
+    const x = new Rig();
+    await x.answer();
+    const ask = await x.order("ask-review", "web#1", { brief: "anna" });
+    const rabbit = await x.order("rabbit-trigger", "web#2");
+    x.before.say = new Refused("No running T3 Code server uses this folder.");
+    await x.turn();
+    expect(x.asked).toMatchObject([{ what: "web#1 anna" }]);
+    expect(x.comments).toMatchObject([{ what: "web#2 @coderabbitai review" }]);
+    expect(x.run(ask).state).toBe("reported");
+    expect(x.run(rabbit)).toMatchObject({ state: "working", posted: expect.any(String) });
+    x.before = {};
+    for (let i = 0; i < 4; i++) await x.turn();
+    expect([x.heard.length, x.asked.length, x.comments.length]).toEqual([1, 1, 1]);
+  });
+  test("that Naydra got but never began stays in the queue", async () => {
+    const x = new Rig();
+    const ids = [await order(x, COMMANDS[0]), await order(x, COMMANDS[1], "web#2")];
+    await x.lines.poll();
+    // It stops right there. Much later, another one takes over.
+    x.restart();
+    for (const id of ids) expect(x.run(id)).toMatchObject({ state: "queued" });
+    await x.turn(3600);
+    expect([x.asked.length, x.comments.length]).toEqual([1, 1]);
+  });
+  describe.each(COMMANDS)("$type", (c) => {
+    test("is only acknowledged again when that is what failed", async () => {
+      const x = new Rig();
+      const id = await order(x, c);
+      x.missed = [c.done];
+      await x.turn();
+      expect(x.run(id)).toMatchObject({ state: "working", error: null });
+      await x.turn(5);
+      expect(x.run(id)).toMatchObject(c.end);
+      for (let i = 0; i < 4; i++) await x.turn();
+      expect(c.out(x)).toHaveLength(1);
+    });
+    test("is looked up on GitHub when Naydra restarts before the acknowledgement", async () => {
+      const x = new Rig();
+      const id = await order(x, c);
+      x.missed = [c.done];
+      await x.turn();
+      x.restart();
+      await x.turn(5);
+      expect(x.run(id)).toMatchObject(c.end);
+      expect(c.out(x)).toHaveLength(1);
+    });
+    test("is looked up when GitHub's answer got lost", async () => {
+      const x = new Rig();
+      const id = await order(x, c);
+      x.after[c.route] = new Error("HTTP 502: Bad Gateway");
+      await x.turn();
+      expect(x.run(id)).toMatchObject({ state: "working", error: null });
+      x.after = {};
+      await x.turn();
+      expect(x.run(id)).toMatchObject(c.end);
+      expect(c.out(x)).toHaveLength(1);
+    });
+    test("goes out again only after GitHub had time to show it, and didn't", async () => {
+      const x = new Rig();
+      const id = await order(x, c);
+      x.before[c.route] = new Error("HTTP 502: Bad Gateway");
+      await x.turn();
+      x.before = {};
+      await x.turn(35);
+      expect(c.out(x)).toHaveLength(0);
+      expect(x.run(id)).toMatchObject({ state: "working", error: null });
+      await x.turn(35);
+      expect(c.out(x)).toHaveLength(1);
+      expect(x.run(id)).toMatchObject(c.end);
+    });
+    test("that GitHub refuses has failed, and says so", async () => {
+      const x = new Rig();
+      const id = await order(x, c);
+      x.before[c.route] = new Refused("gh: Validation Failed (HTTP 422)");
+      await x.turn();
+      expect(x.run(id)).toMatchObject({ state: "failed", error: expect.stringContaining("HTTP 422") });
+      expect(x.run(id).unsure).toBeFalsy();
+    });
+    test("isn't lost when Lines' answer to the attempt is", async () => {
+      const x = new Rig();
+      const id = await order(x, c);
+      x.lost = ["attempt"];
+      await x.turn();
+      expect(c.out(x)).toHaveLength(0);
+      expect(x.run(id).tried).toBeString();
+      // The dispatcher knows that it did nothing, so it doesn't have to look.
+      x.before.look = new Error("Don't look");
+      await x.turn(5);
+      expect(c.out(x)).toHaveLength(1);
+      expect(x.run(id)).toMatchObject(c.end);
+    });
+    test("ends as unknown, not as failed, when nobody can find out", async () => {
+      const x = new Rig();
+      const id = await order(x, c);
+      x.after[c.route] = x.after.look = new Error("error connecting to api.github.com");
+      for (let i = 0; i < 24; i++) await x.turn(60);
+      expect(x.run(id)).toMatchObject({ state: "failed", unsure: true, error: expect.stringContaining("couldn't tell") });
+      x.after = {};
+      for (let i = 0; i < 5; i++) await x.turn();
+      expect(c.out(x)).toHaveLength(1);
+    });
+    test("isn't repeated once the user has cancelled it", async () => {
+      const x = new Rig();
+      const id = await order(x, c);
+      x.before[c.route] = new Error("HTTP 502: Bad Gateway");
+      await x.turn();
+      x.s.cancelRun(id);
+      x.before = {};
+      for (let i = 0; i < 4; i++) await x.turn();
+      expect(c.out(x)).toHaveLength(0);
+    });
+    test("isn't repeated when the pull request was closed in the meantime", async () => {
+      const x = new Rig();
+      const id = await order(x, c);
+      x.before[c.route] = new Error("HTTP 502: Bad Gateway");
+      await x.turn();
+      x.before = {};
+      x.s.saveRaw([pull("web#1", { author: "me", state: "MERGED" })]);
+      await x.turn(70);
+      expect(c.out(x)).toHaveLength(0);
+      expect(x.run(id)).toMatchObject({ state: "reported", summary: "The pull request was closed in the meantime." });
+    });
+    test("isn't tried forever", async () => {
+      const x = new Rig();
+      const id = await order(x, c);
+      let tried = 0;
+      x.before[c.route] = new Error("HTTP 502: Bad Gateway");
+      const attempt = x.lines.attempt;
+      x.lines.attempt = (...a) => (tried++, attempt(...a));
+      for (let i = 0; i < 12; i++) await x.turn(70);
+      expect(tried).toBe(5);
+      expect(x.run(id)).toMatchObject({ state: "failed", error: expect.stringContaining("5 attempts") });
+      expect(x.run(id).unsure).toBeFalsy();
+    });
+  });
+  test("whose outcome was unknown is settled by what GitHub shows, also when Naydra stays away", async () => {
+    const x = new Rig();
+    const id = await x.order("ask-review", "web#1", { brief: "anna" });
+    x.missed = ["update"];
+    await x.turn();
+    x.time += 6 * 60_000;
+    setSystemTime(x.time);
+    followTick(x.s);
+    expect(x.run(id)).toMatchObject({ state: "failed", unsure: true });
+    x.s.saveRaw([pull("web#1", { author: "me", requested: ["anna"] })]);
+    followTick(x.s);
+    expect(x.run(id)).toMatchObject({ state: "reported", error: null, unsure: false });
+  });
+});
+
+describe("a dispatcher from before attempts", () => {
+  /** What versions 1 to 3 do with a batch: one after the other, and nothing after the first error. */
+  async function old(x: Rig, work: (j: Job) => Promise<void>) {
+    try {
+      for (const j of (await x.lines.poll()).jobs) await work(j);
+    } catch {}
+  }
+  test("gets commands before everything else, one at a time, and each of them once", async () => {
+    const x = new Rig();
+    await x.answer();
+    x.version = 3;
+    for (const brief of ["anna", "bruno"]) await x.order("ask-review", "web#1", { brief });
+    await x.order("rabbit-trigger", "web#2");
+    const got: string[][] = [];
+    for (let i = 0; i < 4; i++) got.push((await x.lines.poll()).jobs.map((j) => j.type));
+    expect(got.map((g) => g[0]).sort()).toEqual(["ask-review", "ask-review", "comment", "say"]);
+    expect(got.map((g) => g.length)).toEqual([2, 2, 2, 1]);
+  });
+  test("that couldn't tell Lines about a success doesn't make it a failure", async () => {
+    const x = new Rig();
+    x.version = 3;
+    const id = await x.order("ask-review", "web#1", { brief: "anna" });
+    x.missed = ["update"];
+    await old(x, async (j) => {
+      try {
+        await x.lines.update({ run: j.run, state: "reported", summary: "Asked anna for a review." });
+      } catch (e) {
+        await x.lines.update({ run: j.run, state: "failed", error: `anna wasn't asked. ${(e as Error).message}` });
+      }
+    });
+    expect(x.run(id)).toMatchObject({ state: "working", error: null });
+    x.s.saveRaw([pull("web#1", { author: "me", requested: ["anna"] })]);
+    followTick(x.s);
+    expect(x.run(id)).toMatchObject({ state: "reported", error: null });
+  });
+  test("still reports what GitHub refused", async () => {
+    const x = new Rig();
+    x.version = 3;
+    const id = await x.order("ask-review", "web#1", { brief: "anna" });
+    await old(x, (j) => x.lines.update({ run: j.run, state: "failed", error: "anna wasn't asked. gh: Validation Failed (HTTP 422)" }));
+    expect(x.run(id).state).toBe("failed");
+  });
+  test("leaves what it had for its successor to look up", async () => {
+    const x = new Rig();
+    x.version = 3;
+    const id = await x.order("ask-review", "web#1", { brief: "anna" });
+    expect((await x.lines.poll()).jobs).toHaveLength(1);
+    x.asked.push({ what: "web#1 anna", at: now() });
+    x.version = 4;
+    await x.turn();
+    expect(x.run(id).state).toBe("reported");
+    expect(x.asked).toHaveLength(1);
+  });
+});
+
+describe("the GitHub commands", () => {
+  const gh = (answer: (cmd: string) => string) => {
+    const calls: string[] = [];
+    const run = async (cmd: string[]) => {
+      calls.push(cmd.join(" "));
+      return answer(cmd.join(" "));
+    };
+    return { calls, gh: new GitHub("Org", run) };
+  };
+  const fails = (text: string) =>
+    gh(() => {
+      throw new Error(text);
+    }).gh.askReview("web", 1, "anna");
+  test("know what certainly didn't happen", async () => {
+    for (const text of ["gh: Not Found (HTTP 404)", "spawn gh ENOENT", "GraphQL: Could not resolve to a PullRequest"])
+      expect(await fails(text).catch((e) => e)).toBeInstanceOf(Refused);
+    for (const text of [
+      "gh: Bad Gateway (HTTP 502)",
+      "gh stopped with null",
+      "HTTP 408: Timeout",
+      "GraphQL: Something went wrong while executing",
+    ])
+      expect(await fails(text).catch((e) => e)).not.toBeInstanceOf(Refused);
+  });
+  test("find a request in the list, or among the events since then", async () => {
+    const since = "2026-01-01T10:00:30.000Z";
+    const now = gh((c) => (c.includes("requested_reviewers") ? "bruno\nAnna\n" : ""));
+    expect(await now.gh.asked("web", 1, "anna", since)).toBe(true);
+    const then = gh((c) => (c.includes("/events") ? "anna\n" : ""));
+    expect(await then.gh.asked("web", 1, "anna", since)).toBe(true);
+    expect(then.calls[1]).toContain('.created_at >= "2026-01-01T10:00:00Z"');
+    expect(await gh(() => "").gh.asked("web", 1, "anna", since)).toBe(false);
+  });
+  test("find a comment only if the user's account wrote it", async () => {
+    const by = (login: string) =>
+      gh((c) => (c.includes("api user") ? "me\n" : `${JSON.stringify([login, "@coderabbitai review"])}\n`)).gh.commented(
+        "web",
+        1,
+        "@coderabbitai review",
+        now(),
+      );
+    expect([await by("me"), await by("mallory")]).toEqual([true, false]);
+  });
+});

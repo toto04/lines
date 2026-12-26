@@ -1,9 +1,17 @@
 /** Takes jobs from Lines and gives them to T3 Code. It connects outward only, so Naydra needs no open port. */
 import type { Job, Watched } from "../server/app";
+import { Refused, type Seen } from "./outcome.ts";
 import type { Threads } from "./t3.ts";
 
 export interface Lines {
   poll(): Promise<{ jobs: Job[]; watch: Watched[] }>;
+  /**
+   * Puts an attempt on record right before it's made. False: it isn't wanted any more. `asks`: the thread shows a question,
+   * so the message will answer it.
+   */
+  attempt(id: string, asks?: boolean): Promise<boolean>;
+  /** An attempt may have worked. `later`: worth another look. `never`: nobody can tell any more. */
+  unclear(id: string, how: "later" | "never"): Promise<void>;
   update(u: {
     run: string;
     state?: "working" | "reported" | "failed";
@@ -16,10 +24,27 @@ export interface Lines {
   /** `busy`: not sent, because the agent is doing something else. Lines tries again later. */
   sent(id: string, busy?: boolean, error?: string): Promise<void>;
 }
+/** Lines doesn't answer at all, so there is no use in going on with the next job. */
+export class Unreachable extends Error {}
 export type Comment = (repo: string, number: number, body: string) => Promise<void>;
 export type AskReview = (repo: string, number: number, login: string) => Promise<void>;
 /** Gives an issue to the account that `gh` is signed in with, which has to be `me`. Nobody else can be assigned this way. */
 export type AssignMe = (repo: string, number: number, me: string) => Promise<void>;
+
+/** Finds out if something that may have happened did. */
+export interface Lookup {
+  commented(repo: string, number: number, body: string, since: string): Promise<boolean>;
+  asked(repo: string, number: number, login: string, since: string): Promise<boolean>;
+}
+/** What the dispatcher remembers about an attempt that Lines has on record. After a restart it's `unknown`. */
+interface Attempt {
+  run: string;
+  state: "none" | "done" | "unknown";
+  since: string;
+  asks: boolean;
+  /** When it last mattered. An attempt that Lines has dropped isn't offered again, so it gets old. */
+  seen: number;
+}
 
 /** The only comments the dispatcher posts by itself. Anything else goes through an agent. */
 const RABBIT_COMMANDS = new Set(["@coderabbitai review", "@coderabbitai resume"]);
@@ -27,6 +52,10 @@ const RABBIT_COMMANDS = new Set(["@coderabbitai review", "@coderabbitai resume"]
 const LOGIN = /^[a-z\d](?:[a-z\d-]{0,38})$/i;
 /** A thread that was deleted would hold up everything behind it forever. A T3 Code that restarts is back sooner than this. */
 const TRIES = 5;
+/** GitHub and T3 Code can take a moment to show what they accepted. Before that, "it isn't there" proves nothing. */
+const SHOWN_AFTER = 60_000;
+/** After this long, nobody waits for the outcome any more. */
+const GIVE_UP = 6 * 36e5;
 /** What T3 Code says about a deleted thread: `show` the second, `settle` the first. */
 const GONE = /\bthread(?: \S+)? (?:was not found|is no longer available)/i;
 
@@ -43,12 +72,14 @@ export class Dispatcher {
   /** Threads already started, in case Lines couldn't be told at once and hands out the job again. */
   private started = new Map<string, string>();
   private failed = new Map<string, number>();
+  private attempts = new Map<string, Attempt>();
   private lines: Lines;
   private t3: Threads;
   private comment: Comment;
   private defaultBranch: (repo: string) => Promise<string>;
   private askReview: AskReview;
   private assignMe: AssignMe;
+  private lookup: Lookup;
   constructor(
     lines: Lines,
     t3: Threads,
@@ -56,6 +87,7 @@ export class Dispatcher {
     defaultBranch: (repo: string) => Promise<string> = async () => "main",
     askReview: AskReview = async () => {},
     assignMe: AssignMe = async () => {},
+    lookup: Lookup = { commented: async () => false, asked: async () => false },
   ) {
     this.lines = lines;
     this.t3 = t3;
@@ -63,6 +95,107 @@ export class Dispatcher {
     this.defaultBranch = defaultBranch;
     this.askReview = askReview;
     this.assignMe = assignMe;
+    this.lookup = lookup;
+  }
+
+  /** Does every job, also when one before it fails. Only later jobs for the same agent wait, to stay in order. */
+  async batch(jobs: Job[]): Promise<void> {
+    let first: unknown;
+    const held = new Set<string>();
+    for (const j of jobs) {
+      if (held.has(j.run) || (j.thread && held.has(j.thread))) continue;
+      try {
+        await this.run(j);
+      } catch (e) {
+        if (e instanceof Unreachable) throw e;
+        first ??= e;
+        held.add(j.run);
+        if (j.thread) held.add(j.thread);
+      }
+    }
+    if (first) throw first;
+  }
+
+  /**
+   * Does something that can't be taken back, at most once. True: it's done, and Lines has to be told. False: there is
+   * nothing to do now, and Lines knows. Throws `Refused` if it certainly didn't happen.
+   */
+  private async deliver(
+    j: Job,
+    o: {
+      send(): Promise<void>;
+      look(a: Attempt): Promise<Seen>;
+      /** The last check before the attempt. False: not now, and Lines knows. */
+      ready?(): Promise<false | { asks: boolean }>;
+    },
+  ): Promise<boolean> {
+    // Without an attempt on record at Lines, whatever is remembered here is about an earlier one.
+    const known = j.tried ? this.attempts.get(j.id) : undefined;
+    if (known?.state === "done") return true;
+    if (j.tried && known?.state !== "none") {
+      const a: Attempt = known ?? { run: j.run, state: "unknown", since: j.tried, asks: !!j.asks, seen: 0 };
+      a.seen = Date.now();
+      this.attempts.set(j.id, a);
+      const seen = await o.look(a).catch((e: unknown): Seen => {
+        if (e instanceof Refused) throw e;
+        console.error("look:", say(e));
+        return "later";
+      });
+      if (seen === "yes") {
+        a.state = "done";
+        return true;
+      }
+      const age = Date.now() - +new Date(a.since);
+      if (seen === "never" || (seen === "later" && age > GIVE_UP)) {
+        await this.lines.unclear(j.id, "never");
+        this.attempts.delete(j.id);
+        return false;
+      }
+      if (seen === "later" || age < SHOWN_AFTER) {
+        await this.lines.unclear(j.id, "later");
+        return false;
+      }
+      // It didn't happen, so it can be done again. Not forever, though.
+      if ((j.tries ?? 0) >= TRIES) throw new Refused(`It didn't arrive in ${j.tries} attempts.`);
+    }
+    const ready = o.ready ? await o.ready() : { asks: false };
+    if (!ready) return false;
+    const a: Attempt = { run: j.run, state: "none", since: new Date().toISOString(), asks: ready.asks, seen: Date.now() };
+    this.attempts.set(j.id, a);
+    // If the answer gets lost, Lines has an attempt on record that was never made. `none` remembers that.
+    if (!(await this.lines.attempt(j.id, ready.asks))) {
+      this.attempts.delete(j.id);
+      return false;
+    }
+    a.state = "unknown";
+    try {
+      await o.send();
+    } catch (e) {
+      if (e instanceof Refused) {
+        a.state = "none";
+        throw e;
+      }
+      console.error(`${j.type}:`, say(e));
+      await this.lines.unclear(j.id, "later");
+      return false;
+    }
+    a.state = "done";
+    return true;
+  }
+
+  /** One of the two things that other people see on GitHub. */
+  private async command(j: Job, failed: string, valid: boolean, o: Parameters<Dispatcher["deliver"]>[1], done: () => Promise<void>) {
+    try {
+      if (!valid) throw new Refused(j.type === "comment" ? "This isn't a CodeRabbit command" : "This isn't a GitHub login");
+      if (!(await this.deliver(j, o))) return;
+    } catch (e) {
+      if (!(e instanceof Refused)) throw e;
+      await this.lines.update({ run: j.run, state: "failed", error: `${failed} ${say(e)}` });
+      this.attempts.delete(j.id);
+      return;
+    }
+    await done();
+    this.attempts.delete(j.id);
   }
 
   async run(j: Job): Promise<void> {
@@ -86,20 +219,29 @@ export class Dispatcher {
       }
       await this.lines.update({ run: j.run, state: "working", thread });
     } else if (j.type === "comment") {
-      try {
-        if (!RABBIT_COMMANDS.has(text) || !j.repo || !j.number) throw new Error("This isn't a CodeRabbit command");
-        await this.comment(j.repo, j.number, text);
-      } catch (e) {
-        await this.lines.update({ run: j.run, state: "failed", error: `The comment wasn't posted. ${say(e)}` });
-      }
+      const [repo, number] = [j.repo ?? "", j.number ?? 0];
+      await this.command(
+        j,
+        "The comment wasn't posted.",
+        RABBIT_COMMANDS.has(text) && !!repo && !!number,
+        {
+          send: () => this.comment(repo, number, text),
+          look: async (a) => ((await this.lookup.commented(repo, number, text, a.since)) ? "yes" : "no"),
+        },
+        () => this.lines.sent(j.id),
+      );
     } else if (j.type === "ask-review") {
-      try {
-        if (!LOGIN.test(text) || !j.repo || !j.number) throw new Error("This isn't a GitHub login");
-        await this.askReview(j.repo, j.number, text);
-        await this.lines.update({ run: j.run, state: "reported", summary: `Asked ${text} for a review.` });
-      } catch (e) {
-        await this.lines.update({ run: j.run, state: "failed", error: `${text} wasn't asked. ${say(e)}` });
-      }
+      const [repo, number] = [j.repo ?? "", j.number ?? 0];
+      await this.command(
+        j,
+        `${text} wasn't asked.`,
+        LOGIN.test(text) && !!repo && !!number,
+        {
+          send: () => this.askReview(repo, number, text),
+          look: async (a) => ((await this.lookup.asked(repo, number, text, a.since)) ? "yes" : "no"),
+        },
+        () => this.lines.update({ run: j.run, state: "reported", summary: `Asked ${text} for a review.` }),
+      );
     } else if (j.type === "assign" || j.type === "settle") {
       // Neither may hold up the agents behind it, so Lines decides when to try again.
       let busy = false;
