@@ -2,7 +2,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
-import { keyUrl, type Model, pullIn } from "../shared/logic";
+import { COMMIT_SHA, keyUrl, type Model, pullIn } from "../shared/logic";
 import type { Key, Run } from "../shared/types";
 import { Conflict, NotFound, type Store } from "./store";
 
@@ -263,7 +263,7 @@ function build(store: Store, poke: () => unknown): McpServer {
         pr: key.optional().describe("The pull request you opened"),
         pushed: z
           .string()
-          .regex(/^[0-9a-f]{7,40}$/i, "Use the commit's SHA, as git rev-parse prints it")
+          .regex(COMMIT_SHA, "Use the full commit SHA, as git rev-parse prints it")
           .optional()
           .describe(
             "The full SHA of the newest commit that you made and pushed to the pull request in this round. Leave it out if you pushed nothing, and never give somebody else's commit: Lines asks reviewers to look again because of it.",
@@ -303,7 +303,7 @@ function build(store: Store, poke: () => unknown): McpServer {
           failed: a.failed,
           finished: a.finished,
           pr: wrote ?? null,
-          pushed: a.pushed?.toLowerCase(),
+          pushed: a.pushed,
         });
         poke();
         return done.state === "watching"

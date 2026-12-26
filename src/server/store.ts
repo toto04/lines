@@ -11,6 +11,8 @@ import { type Raw, rawKey, tidy } from "./raw";
 export const DISPATCHER = 2;
 /** The first one that can assign issues and settle threads says 3. Both wait for it, everything else goes on. */
 export const DISPATCHER_TIDY = 3;
+/** Reads the PR head at the start of an author round and before sending an automatic review request. */
+export const DISPATCHER_REVIEW_EVIDENCE = 4;
 const BUSY_WAIT = 5 * 60_000;
 const LONGEST_WAIT = 6 * 36e5;
 /** An assignment is worth a day of trying: GitHub can be down, or out of points for this hour. */
@@ -156,6 +158,7 @@ export class Store {
         at: this.get("dispatcherAt"),
         old: Number(this.get("dispatcherV") ?? 1) < DISPATCHER,
         behind: Number(this.get("dispatcherV") ?? 1) < DISPATCHER_TIDY,
+        reviewEvidence: Number(this.get("dispatcherV") ?? 1) >= DISPATCHER_REVIEW_EVIDENCE,
       },
       awaySince: this.get("awaySince") ?? new Date(Date.now() - 864e5).toISOString(),
       plans,
@@ -287,6 +290,7 @@ export class Store {
   ): Run {
     const r = this.getRun(i);
     const on = !!r.follow && !p.failed && !p.finished;
+    const ended = now();
     const done = this.updateRun(i, {
       state: p.failed ? "failed" : on ? "watching" : "reported",
       summary: p.summary,
@@ -294,8 +298,9 @@ export class Store {
       links: p.links ?? r.links,
       pr: r.pr ?? p.pr ?? null,
       seen: false,
-      ended: now(),
-      pushed: p.failed ? r.pushed : pushedBy(r, p.pushed),
+      ended,
+      reviewRound: undefined,
+      pushed: p.failed ? r.pushed : pushedBy(r, ended, p.pushed),
     });
     // Agents write with the user's name. Without this, the one that fixes wouldn't notice what the one that reviews wrote.
     if (on && done.pr)
@@ -312,6 +317,7 @@ export class Store {
       notBefore: null,
       follow,
       woken: now(),
+      reviewRound: undefined,
       ...(r.thread ? { state: "working" as const } : { state: "queued" as const, brief: text }),
     });
   }

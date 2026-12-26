@@ -6,7 +6,7 @@
  * comment on a public repo, and an agent on Naydra can push.
  */
 import { isActive, keyUrl, type Model } from "../shared/logic";
-import type { Follow, Pull, Run } from "../shared/types";
+import type { Follow, Pull, Review, Run } from "../shared/types";
 import type { Store } from "./store";
 
 const MIN = 60_000;
@@ -231,19 +231,34 @@ export function followTick(store: Store, at = Date.now()) {
 /** An agent has made the changes a reviewer asked for. GitHub doesn't tell them, so Lines asks them to look again. */
 function againTick(store: Store, at: number) {
   const m = store.model();
+  for (const job of m.w.runs) {
+    const request = job.reviewRequest;
+    if (job.kind !== "ask-review" || job.state !== "queued" || request === "manual") continue;
+    // Older queued jobs can't distinguish a click from a guess based on commit dates.
+    const p = job.on ? m.pull(job.on) : undefined;
+    const v = request && request !== "discarded" ? p?.reviews.find((v) => v.by === job.brief && v.at === request.at) : undefined;
+    if (!request || request === "discarded" || !p || p.head !== request.head || !v || !canAskAgain(m, p, v, at, job))
+      store.updateRun(job.id, { state: "cancelled", seen: true, reviewRequest: "discarded" });
+  }
   for (const p of m.pulls) {
-    if (p.state !== "open" || p.conflicts || p.checks === "FAILURE") continue;
+    if (!p.head) continue;
     for (const v of p.reviews) {
-      const r = m.changedBy(p, v);
-      // What the agent did last has to be in the copy of GitHub, and nothing may be left that wakes it again.
-      if (!r || !store.sync.at || store.sync.at < r.updated || (r.follow && news(m, p, r.follow).length)) continue;
-      if (m.agentsOn(p.key).some((x) => x.pr === p.key && ["queued", "working", "question"].includes(x.state))) continue;
-      // Checks and CodeRabbit may still find something, and then the agent has another round.
-      const quiet = at - Math.max(+new Date(p.updated), +new Date(p.lastCommit ?? 0));
-      if (quiet < SETTLE || ((p.checks === "PENDING" || p.rabbit?.state === "running") && quiet < RABBIT_WAIT)) continue;
-      store.addRun({ kind: "ask-review", on: p.key, title: p.title, brief: v.by });
+      if (canAskAgain(m, p, v, at))
+        store.addRun({ kind: "ask-review", on: p.key, title: p.title, brief: v.by, reviewRequest: { head: p.head, at: v.at } });
     }
   }
+}
+
+function canAskAgain(m: Model, p: Pull, v: Review, at: number, job?: Run): boolean {
+  if (p.conflicts || p.checks === "FAILURE") return false;
+  const r = m.changedBy(p, v, job);
+  // What the agent did last has to be in the copy of GitHub, and nothing may be left that wakes it again.
+  if (!r || !m.w.sync.at || m.w.sync.at < r.updated || (r.follow && news(m, p, r.follow).length)) return false;
+  if (m.agentsOn(p.key).some((x) => x.pr === p.key && ["queued", "working", "question"].includes(x.state))) return false;
+  // Checks and CodeRabbit may still find something, and then the agent has another round.
+  const quiet = at - Math.max(+new Date(p.updated), +new Date(p.lastCommit ?? 0));
+  const pending = p.checks === "PENDING" || p.rabbit?.state === "running";
+  return quiet >= (pending ? RABBIT_WAIT : SETTLE);
 }
 
 /**

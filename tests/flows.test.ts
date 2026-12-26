@@ -50,7 +50,7 @@ class Sim {
   s: Store;
   /** What the version of T3 Code and of the dispatcher on Naydra can do. */
   canSettle = true;
-  version = 3;
+  version = 4;
   online = true;
   private n = 10;
   private commits = 0;
@@ -67,7 +67,7 @@ class Sim {
     setSystemTime(this.clock);
     this.s = store();
     this.s.setTeam(["me", "anna", "bruno"]);
-    this.s.set("dispatcherV", "3");
+    this.s.set("dispatcherV", "4");
     this.app = createApp({
       store: this.s,
       auth: async (r) => (/dispatch|mcp/.test(r.url) ? "agent" : "user"),
@@ -80,7 +80,7 @@ class Sim {
       poll: async () => (await this.call("GET", `/api/dispatch/poll?v=${this.version}`)).body as never,
       // Like the real one, which throws at anything but a 200.
       update: async (u) => void (await this.press("dispatch/update", u)),
-      sent: async (id, busy, error) => void (await this.press("dispatch/sent", { id, busy, error })),
+      sent: async (id, busy, error, reviewBase) => void (await this.press("dispatch/sent", { id, busy, error, reviewBase })),
     };
     const at = (id: string) => {
       if (this.down) throw new Error(this.down);
@@ -132,6 +132,18 @@ class Sim {
         i.assignees = [...new Set([...(i.assignees ?? []), "me"])];
         this.assigned.push(`${repo}#${number}`);
       },
+      async (repo, number, reviewer) => {
+        const p = this.pr(`${repo}#${number}`);
+        return {
+          head: p.head ?? "",
+          open: p.state !== "MERGED" && p.state !== "CLOSED",
+          draft: !!p.draft,
+          blocked: p.conflicts || p.checks === "FAILURE" || p.checks === "ERROR",
+          updated: p.updated ?? "",
+          reviewedAt: p.reviews.find((r) => r.author?.login === reviewer)?.submittedAt ?? undefined,
+          requested: reviewer ? p.requested?.includes(reviewer) : undefined,
+        };
+      },
     );
   }
   async call(method: string, path: string, body?: unknown) {
@@ -155,7 +167,7 @@ class Sim {
     this.pulls.set(k, { head: this.commit(), branch: k, updated: now(), reviews: [], threads: [], ...o });
     return k;
   }
-  private commit = () => `c${String(this.commits++).padStart(9, "0")}`;
+  private commit = () => `c${String(this.commits++).padStart(39, "0")}`;
   pr = (k: string) => this.pulls.get(k) as P;
   push(k: string) {
     Object.assign(this.pr(k), { head: this.commit(), checks: "SUCCESS", conflicts: false, updated: now(), committed: now() });
@@ -679,6 +691,44 @@ describe("changes that a reviewer asked for", () => {
     expect(x.asked).toEqual([]);
     expect(x.why(k).verb).toBe("Ask again");
   });
+  test("can be attributed once an issue's agent wakes to fix its pull request", async () => {
+    const x = new Sim();
+    x.addIssue("web#1");
+    x.read();
+    const { id } = await x.hand("work", "web#1");
+    await x.tick();
+    const k = x.addPull({ author: "me", branch: `lines/${id}`, closes: ["web#1"] });
+    const p = x.pr(k);
+    p.reviews = [review("anna", "CHANGES_REQUESTED", p.head as string)];
+    await x.tick();
+    x.fixes(id, k);
+    await x.tick();
+    expect(x.asked).toEqual([]);
+    expect(x.s.getRun(id).pushed).toBeUndefined();
+    expect(x.s.getRun(id).state).toBe("working");
+    x.fixes(id, k);
+    await x.tick();
+    await x.tick();
+    expect(x.asked).toEqual([`${k} anna ${p.head}`]);
+  });
+  test("can be attributed after a busy wake is retried", async () => {
+    const { x, k, run, wants } = await wanted();
+    await x.tick();
+    x.report(run);
+    await x.tick();
+    x.thread(run).running = true;
+    wants();
+    await x.tick();
+    expect(x.s.getRun(run).state).toBe("watching");
+    x.push(k);
+    x.thread(run).running = false;
+    await x.tick(6);
+    expect(x.s.getRun(run).reviewRound?.head).toBe(x.pr(k).head as string);
+    x.fixes(run, k);
+    await x.tick();
+    await x.tick();
+    expect(x.asked).toEqual([`${k} anna ${x.pr(k).head}`]);
+  });
   test("are announced again after a second review that only comments", async () => {
     const { x, k, run } = await wanted();
     await x.tick();
@@ -757,6 +807,20 @@ describe("changes that a reviewer asked for", () => {
       x.report(run, { pushed: x.pr(k).head });
       await yours(x, k);
     });
+    test("not when a delayed launch starts with a head Lines hasn't read yet", async () => {
+      const { x, k, run } = await wanted();
+      x.online = false;
+      await x.tick();
+      const { jobs } = await x.lines.poll();
+      const launch = jobs.find((j) => j.type === "launch");
+      if (!launch) throw new Error("Missing author launch");
+      x.time(1);
+      x.push(k);
+      await x.d.run(launch);
+      x.report(run, { pushed: x.pr(k).head });
+      x.online = true;
+      await yours(x, k);
+    });
     test("not when somebody pushed during its turn and it changed nothing", async () => {
       const { x, k, run } = await wanted();
       await x.tick();
@@ -774,6 +838,121 @@ describe("changes that a reviewer asked for", () => {
       x.report(run, { pushed });
       await yours(x, k);
     });
+    test("not when the claimed commit is dated after the report", async () => {
+      const { x, k, run } = await wanted();
+      await x.tick();
+      x.fixes(run, k);
+      x.time(1);
+      x.pr(k).committed = now();
+      await yours(x, k);
+    });
+    test("not when the head changed while the request was queued", async () => {
+      const { x, k, run } = await wanted();
+      await x.tick();
+      x.fixes(run, k);
+      x.online = false;
+      await x.tick();
+      expect(x.s.activeRuns().some((r) => r.kind === "ask-review")).toBe(true);
+      x.push(k);
+      x.online = true;
+      await yours(x, k);
+    });
+    test("a discarded request leaves room for a later fix to the same review", async () => {
+      const { x, k, run } = await wanted();
+      await x.tick();
+      x.fixes(run, k);
+      x.online = false;
+      await x.tick();
+      expect(x.s.activeRuns().some((r) => r.kind === "ask-review")).toBe(true);
+      x.push(k);
+      await x.tick();
+      expect(x.s.activeRuns().some((r) => r.kind === "ask-review")).toBe(false);
+      x.pr(k).threads = [{ from: "coderabbitai", at: now() }];
+      x.online = true;
+      await x.tick();
+      x.pr(k).threads = [];
+      x.fixes(run, k);
+      await x.tick();
+      await x.tick();
+      expect(x.asked).toEqual([`${k} anna ${x.pr(k).head}`]);
+    });
+    test("a new review waits for a claimed request to finish, then gets its own request", async () => {
+      const { x, k, run, wants } = await wanted();
+      await x.tick();
+      x.fixes(run, k);
+      x.online = false;
+      await x.tick(2);
+      const { jobs } = await x.lines.poll();
+      const request = jobs.find((j) => j.type === "ask-review");
+      if (!request) throw new Error("Missing review job");
+      x.time(0.1);
+      wants();
+      x.online = true;
+      await x.tick(2);
+      x.fixes(run, k);
+      x.online = false;
+      await x.tick(2);
+      expect(x.asked).toEqual([]);
+      await x.d.run(request);
+      x.online = true;
+      await x.tick();
+      await x.tick();
+      expect(x.asked).toEqual([`${k} anna ${x.pr(k).head}`]);
+    });
+    test("not when the head changed between reading GitHub and sending the job", async () => {
+      const { x, k, run } = await wanted();
+      await x.tick();
+      x.fixes(run, k);
+      x.online = false;
+      await x.tick();
+      const { jobs } = await x.lines.poll();
+      const request = jobs.find((j) => j.type === "ask-review");
+      if (!request) throw new Error("Missing review job");
+      x.push(k);
+      await x.d.run(request);
+      x.online = true;
+      await yours(x, k);
+    });
+    test("not when the reviewer comments between reading GitHub and sending the job", async () => {
+      const { x, k, run } = await wanted();
+      await x.tick();
+      x.fixes(run, k);
+      x.online = false;
+      await x.tick();
+      const { jobs } = await x.lines.poll();
+      const request = jobs.find((j) => j.type === "ask-review");
+      if (!request) throw new Error("Missing review job");
+      const p = x.pr(k);
+      p.opinions = p.reviews as R[];
+      p.reviews = [review("anna", "COMMENTED", p.head as string)];
+      p.updated = now();
+      await x.d.run(request);
+      x.online = true;
+      await yours(x, k);
+    });
+    test("not when checks fail between reading GitHub and sending the job", async () => {
+      const { x, k, run } = await wanted();
+      await x.tick();
+      x.fixes(run, k);
+      x.online = false;
+      await x.tick();
+      const { jobs } = await x.lines.poll();
+      const request = jobs.find((j) => j.type === "ask-review");
+      if (!request) throw new Error("Missing review job");
+      x.pr(k).checks = "FAILURE";
+      await x.d.run(request);
+      expect(x.asked).toEqual([]);
+    });
+    test("a request to one reviewer doesn't hide Ask again for another", async () => {
+      const { x, k, run } = await wanted();
+      x.pr(k).requested = ["bruno"];
+      await x.tick();
+      x.push(k);
+      x.report(run);
+      for (let i = 0; i < 4; i++) await x.tick(10);
+      expect(x.asked).toEqual([]);
+      expect(x.why(k)).toMatchObject({ verb: "Ask again", why: "new commits since anna asked for changes" });
+    });
     test("not when it ends without a report of its own", async () => {
       const { x, k, run } = await wanted();
       await x.tick();
@@ -781,6 +960,36 @@ describe("changes that a reviewer asked for", () => {
       x.thread(run).running = false;
       await x.tick();
       expect(x.s.getRun(run)).toMatchObject({ state: "watching", summary: "Bye." });
+      await yours(x, k);
+    });
+    test("not with a dispatcher that cannot check the head, but the user can still ask", async () => {
+      const { x, k, run } = await wanted();
+      await x.tick();
+      x.fixes(run, k);
+      x.version = 3;
+      x.s.set("dispatcherV", "3");
+      await yours(x, k);
+      await x.hand("ask-review", k, { brief: "anna" });
+      await x.tick();
+      expect(x.asked).toEqual([`${k} anna ${x.pr(k).head}`]);
+    });
+    test("a queued request from before attribution returns to the user on upgrade", async () => {
+      const { x, k, run } = await wanted();
+      await x.tick();
+      x.push(k);
+      x.report(run);
+      x.s.addRun({ kind: "ask-review", on: k, title: "", brief: "anna" });
+      await yours(x, k);
+    });
+    test("not for a review submitted after the round started", async () => {
+      const { x, k, run } = await wanted();
+      await x.tick();
+      x.time(1);
+      const p = x.pr(k);
+      p.opinions = p.reviews as R[];
+      p.reviews = [review("anna", "COMMENTED", p.head as string)];
+      x.time(1);
+      x.fixes(run, k);
       await yours(x, k);
     });
     test("the user can still ask", async () => {

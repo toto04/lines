@@ -3,12 +3,12 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join, normalize } from "node:path";
 import { z } from "zod";
-import { isActive } from "../shared/logic";
+import { COMMIT_SHA, isActive, reviewsChanges } from "../shared/logic";
 import type { Run } from "../shared/types";
 import { Denied, type Role } from "./auth";
 import { follow, followTick, fullBrief, roleOf } from "./follow";
 import { handleMcp } from "./mcp";
-import { Conflict, NotFound, type Store } from "./store";
+import { Conflict, DISPATCHER_REVIEW_EVIDENCE, NotFound, type Store } from "./store";
 import { rabbitTick } from "./sync";
 
 export interface Job {
@@ -20,6 +20,8 @@ export interface Job {
   number?: number;
   text?: string;
   thread?: string;
+  reviewRound?: boolean;
+  reviewRequest?: { head: string; at: string; updated: string };
 }
 
 export interface Watched {
@@ -65,12 +67,18 @@ const Body = {
     summary: z.string().max(4000).optional(),
     error: z.string().max(1000).optional(),
     waiting: z.boolean().optional(),
+    reviewBase: z.string().regex(COMMIT_SHA).optional(),
     link: z
       .url({ protocol: /^https$/ })
       .max(500)
       .optional(),
   }),
-  sent: z.object({ id: z.string(), busy: z.boolean().optional(), error: z.string().max(1000).optional() }),
+  sent: z.object({
+    id: z.string(),
+    busy: z.boolean().optional(),
+    error: z.string().max(1000).optional(),
+    reviewBase: z.string().regex(COMMIT_SHA).optional(),
+  }),
 };
 
 const json = (v: unknown, status = 200) => Response.json(v, { status, headers: { "cache-control": "no-store" } });
@@ -106,7 +114,7 @@ export function createApp(o: AppOptions) {
   const read = async <T>(req: Request, s: z.ZodType<T>): Promise<T> => s.parse(await req.json());
 
   /** What the dispatcher should do now. Claims comments, because posting one twice would be visible to everybody. */
-  function jobs(): Job[] {
+  function jobs(version: number): Job[] {
     rabbitTick(store);
     followTick(store);
     const place = (k: string | null) => {
@@ -114,12 +122,16 @@ export function createApp(o: AppOptions) {
       return m ? { repo: m[1], number: Number(m[2]) } : {};
     };
     const { behind } = store.world().dispatcher;
+    const reviewEvidence = version >= DISPATCHER_REVIEW_EVIDENCE;
     const now = new Date().toISOString();
     const out: Job[] = [];
     const last: Job[] = [];
     for (const x of store.outbox()) {
       const job: Job = { type: x.type, id: x.id, run: x.run, thread: x.thread, text: x.text };
-      if (x.type !== "assign" && x.type !== "settle") out.push(job);
+      if (x.type === "wake") {
+        const r = store.getRun(x.run);
+        out.push(reviewEvidence && reviewsChanges(r) ? { ...job, ...place(r.pr), reviewRound: true } : job);
+      } else if (x.type !== "assign" && x.type !== "settle") out.push(job);
       else if (behind || (x.notBefore && x.notBefore > now)) continue;
       else if (x.type === "settle") last.push(job);
       else {
@@ -137,9 +149,13 @@ export function createApp(o: AppOptions) {
         store.updateRun(r.id, { state: "working" });
         out.push({ type: "comment", id: r.id, run: r.id, text: r.brief, ...at });
       } else if (r.kind === "ask-review") {
-        if (store.world().dispatcher.old) continue;
+        const request = r.reviewRequest;
+        if (store.world().dispatcher.old || !request || request === "discarded") continue;
+        const p = request !== "manual" && reviewEvidence && r.on ? store.model().pull(r.on) : undefined;
+        const reviewRequest = request !== "manual" && p ? { ...request, updated: p.updated } : undefined;
+        if (request !== "manual" && !reviewRequest) continue;
         store.updateRun(r.id, { state: "working" });
-        out.push({ type: "ask-review", id: r.id, run: r.id, text: r.brief, ...at });
+        out.push({ type: "ask-review", id: r.id, run: r.id, text: r.brief, ...at, reviewRequest });
       } else {
         const from = r.on?.startsWith("task:") ? store.model().task(r.on)?.from : null;
         out.push({
@@ -150,6 +166,7 @@ export function createApp(o: AppOptions) {
           text: fullBrief(store.model(), r),
           ...at,
           ...(from ? { repo: from.split("#")[0] } : {}),
+          ...(reviewEvidence && reviewsChanges(r) ? { ...place(r.pr), reviewRound: true } : {}),
         });
       }
     }
@@ -159,7 +176,7 @@ export function createApp(o: AppOptions) {
   async function poll(signal: AbortSignal, version: string) {
     store.set("dispatcherAt", new Date().toISOString());
     store.set("dispatcherV", version);
-    let list = jobs();
+    let list = jobs(Number(version));
     if (!list.length) {
       await new Promise<void>((done) => {
         const end = () => {
@@ -172,7 +189,7 @@ export function createApp(o: AppOptions) {
         signal.addEventListener("abort", end, { once: true });
       });
       if (signal.aborted) return { jobs: [], watch: [] };
-      list = jobs();
+      list = jobs(Number(version));
     }
     return {
       jobs: list,
@@ -182,6 +199,9 @@ export function createApp(o: AppOptions) {
         .map((r): Watched => ({ run: r.id, thread: r.thread as string, waiting: r.waiting, link: !!r.link })),
     };
   }
+
+  const reviewRound = (r: Run, head?: string): Run["reviewRound"] =>
+    head && reviewsChanges(r) ? { head: head.toLowerCase(), from: new Date().toISOString() } : undefined;
 
   function events(signal: AbortSignal) {
     const enc = new TextEncoder();
@@ -237,7 +257,7 @@ export function createApp(o: AppOptions) {
       if (!LOGIN.test(who) || !m.w.team.includes(who)) throw new Conflict(`${who || "Nobody"} isn't on the team`);
       if (who === p.author) throw new Conflict("The author can't review their own pull request");
       if (m.w.dispatcher.old) throw new Conflict("Naydra has to update its dispatcher first");
-      return store.addRun({ kind: b.kind, on: b.on, title: p.title, brief: who });
+      return store.addRun({ kind: b.kind, on: b.on, title: p.title, brief: who, reviewRequest: "manual" });
     }
     const brief = b.brief?.trim() || (b.on ? m.brief(b.kind, b.on) : "");
     if (!brief) throw new Conflict("The brief is empty");
@@ -336,15 +356,19 @@ export function createApp(o: AppOptions) {
         const s = await read(req, Body.sent);
         if (s.busy || s.error) store.notNow(s.id, Date.now(), s.error);
         else {
-          const assigned = store.outbox().some((x) => x.id === s.id && x.type === "assign");
+          const job = store.outbox().find((x) => x.id === s.id);
+          if (job?.type === "wake" && s.reviewBase) {
+            const r = store.getRun(job.run);
+            if (r.state === "working" || r.state === "question") store.updateRun(r.id, { reviewRound: reviewRound(r, s.reviewBase) });
+          }
           store.sent(s.id);
           // Until GitHub is read again, a cancelled run would leave the issue looking free.
-          if (assigned) o.poke();
+          if (job?.type === "assign") o.poke();
         }
         return json({ ok: true });
       }
       if (at === "POST /api/dispatch/update") {
-        const { run, ...p } = await read(req, Body.update);
+        const { run, reviewBase, ...p } = await read(req, Body.update);
         const r = store.getRun(run);
         // Only now is an agent really on it: one that couldn't start leaves the issue as it was.
         if (p.thread && !r.thread && r.kind === "work" && r.on && r.state !== "cancelled") {
@@ -355,7 +379,14 @@ export function createApp(o: AppOptions) {
         if (!isActive(r) && !r.thread && p.thread) return json(store.tooLate(run, p.thread, p.link ?? null));
         if (!isActive(r) || r.state === "watching")
           return json(store.updateRun(run, { thread: p.thread ?? r.thread, link: p.link ?? r.link }));
-        if (p.state !== "reported") return json(store.updateRun(run, { ...p, ...(p.state ? { seen: false } : {}) }));
+        if (p.state !== "reported")
+          return json(
+            store.updateRun(run, {
+              ...p,
+              ...(p.state ? { seen: false } : {}),
+              ...(p.thread && !r.thread && p.state === "working" ? { reviewRound: reviewRound(r, reviewBase) } : {}),
+            }),
+          );
         const done = r.kind === "ask-review";
         const now = store.report(run, { summary: p.summary ?? "Finished without a report." });
         o.poke();

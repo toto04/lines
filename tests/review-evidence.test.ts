@@ -44,6 +44,7 @@ describe("a request for changes and a later comment", () => {
       by: ["me"],
     });
     expect(need({ ...o, threads: [{ from: "anna", last: "me", at: at(4) }] })?.verb).toBe("Look again");
+    expect(need({ ...o, threads: [{ from: "anna", last: "bruno", at: at(4) }] })?.verb).toBe("Answer");
     expect(need({ ...o, threads: [{ from: "anna", at: at(3), resolved: true }] })?.verb).toBe("Look again");
     // She has been asked already, so it's her turn.
     expect(need({ ...o, threads: [{ from: "anna", at: at(3) }], requested: ["anna"] })?.verb).toBe("Look again");
@@ -64,19 +65,20 @@ describe("a request for changes and a later comment", () => {
 });
 
 describe("the commit that an agent reports", () => {
+  const BASE = "a".repeat(40);
   const HEAD = "b".repeat(40);
   /** Anna wants changes, and an agent is on them. */
   async function working(kind = "look-after") {
     const pr = (o = {}) => {
       const cr = review("anna", "CHANGES_REQUESTED", 1);
-      return pull("web#2", { author: "me", reviews: [cr], opinions: [cr], committed: at(0), conflicts: true, ...o });
+      return pull("web#2", { author: "me", head: BASE, reviews: [cr], opinions: [cr], committed: at(0), conflicts: true, ...o });
     };
     const s = store(pr());
     s.setTeam(["me", "anna"]);
-    s.set("dispatcherV", "3");
+    s.set("dispatcherV", "4");
     const app = createApp({
       store: s,
-      auth: async (r) => (r.url.includes("mcp") ? "agent" : "user"),
+      auth: async (r) => (/mcp|dispatch/.test(r.url) ? "agent" : "user"),
       poke: () => {},
       dist: "/no",
       webhookSecret: "",
@@ -90,7 +92,8 @@ describe("the commit that an agent reports", () => {
         }),
       );
     const run = ((await (await post("/api/runs", { kind, on: "web#2", brief: "Fix it." })).json()) as { id: string }).id;
-    s.updateRun(run, { state: "working", thread: "th1" });
+    await post("/api/dispatch/update", { run, state: "working", thread: "th1", reviewBase: BASE });
+    const roundStart = s.getRun(run).reviewRound?.from ?? new Date().toISOString();
     const report = async (o = {}) => {
       const args = { run, summary: "Fixed what she asked for.", ...o };
       const res = await post("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "lines_report", arguments: args } });
@@ -99,15 +102,15 @@ describe("the commit that an agent reports", () => {
     };
     /** GitHub has the new commit. Who made it, if Lines can tell? */
     const maker = (o = {}) => {
-      s.saveRaw([pr({ head: HEAD, committed: new Date(Date.now() + 1000).toISOString(), conflicts: false, ...o })]);
+      s.saveRaw([pr({ head: HEAD, committed: roundStart, updated: roundStart, conflicts: false, ...o })]);
       const m = s.model();
       const p = m.pull("web#2") as never as Parameters<typeof m.changedBy>[0];
       return m.changedBy(p, p.reviews[0] as never)?.id;
     };
     return { s, run, report, maker };
   }
-  test("counts when it's the newest one, in full or shortened", async () => {
-    for (const pushed of [HEAD, HEAD.toUpperCase(), HEAD.slice(0, 7)]) {
+  test("counts when it's the newest one, with a full SHA in either case", async () => {
+    for (const pushed of [HEAD, HEAD.toUpperCase()]) {
       const { run, report, maker } = await working();
       expect(await report({ pushed })).toBe(true);
       expect(maker()).toBe(run);
@@ -119,6 +122,7 @@ describe("the commit that an agent reports", () => {
   test("is optional, and a wrong one is refused", async () => {
     const { s, run, report, maker } = await working();
     expect(await report({ pushed: "HEAD" })).toBe(false);
+    expect(await report({ pushed: HEAD.slice(0, 7) })).toBe(false);
     expect(s.getRun(run).state).toBe("working");
     expect(await report()).toBe(true);
     expect(s.getRun(run)).toMatchObject({ state: "watching", summary: "Fixed what she asked for." });
@@ -126,8 +130,8 @@ describe("the commit that an agent reports", () => {
   });
   test("doesn't count when it was there before, when the agent failed, or outside its turn", async () => {
     const before = await working();
-    await before.report({ pushed: "aaaaaaaaaa" });
-    expect(before.maker({ head: "aaaaaaaaaa" })).toBeUndefined();
+    await before.report({ pushed: BASE });
+    expect(before.maker({ head: BASE })).toBeUndefined();
     const failed = await working();
     await failed.report({ pushed: HEAD, failed: true });
     expect(failed.s.getRun(failed.run).pushed).toBeUndefined();
@@ -136,6 +140,14 @@ describe("the commit that an agent reports", () => {
     // The user talks to it in T3 Code, and it reports once more.
     await chat.report({ pushed: HEAD });
     expect(chat.maker()).toBeUndefined();
+  });
+  test("a second report can't replace the evidence from the completed turn", async () => {
+    const { run, report, maker } = await working();
+    await report({ pushed: HEAD });
+    const other = "c".repeat(40);
+    await report({ pushed: other });
+    expect(maker()).toBe(run);
+    expect(maker({ head: other })).toBeUndefined();
   });
   test("doesn't count for an agent that was sent for something else", async () => {
     const { report, maker } = await working("custom");

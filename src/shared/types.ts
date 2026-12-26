@@ -195,8 +195,12 @@ export interface Run {
   /** When its last turn started, if Lines woke it, and when it ended. Commits in between can be anybody's: see `pushed`. */
   woken?: string;
   ended?: string;
-  /** The newest commit that the agent says it pushed, and when that turn started. Only a claim: see `changedBy()`. */
-  pushed?: { sha: string; from: string };
+  /** The PR head read by the dispatcher before it delivered the round, and when delivery was acknowledged. */
+  reviewRound?: { head: string; from: string };
+  /** The newest commit the agent says it pushed, and the bounds of the turn that reported it. */
+  pushed?: { sha: string; from: string; until: string };
+  /** The head and review that prompted an automatic request, or how a job without evidence got here. */
+  reviewRequest?: { head: string; at: string } | "manual" | "discarded";
   /** When the user said that they go on with the issue it gave back. */
   kept?: string;
   created: string;
@@ -232,7 +236,7 @@ export interface World {
    * `old`: it runs a version that can't wake agents or ask for reviews yet. `behind`: it can't assign issues or settle
    * threads yet.
    */
-  dispatcher: { at: string | null; old: boolean; behind?: boolean };
+  dispatcher: { at: string | null; old: boolean; behind?: boolean; reviewEvidence?: boolean };
   /** Start of the time you were away, kept until the next long absence. */
   awaySince: string;
   plans: Plan[];

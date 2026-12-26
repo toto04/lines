@@ -12,12 +12,18 @@ export interface Lines {
     error?: string;
     waiting?: boolean;
     link?: string;
+    reviewBase?: string;
   }): Promise<void>;
   /** `busy`: not sent, because the agent is doing something else. Lines tries again later. */
-  sent(id: string, busy?: boolean, error?: string): Promise<void>;
+  sent(id: string, busy?: boolean, error?: string, reviewBase?: string): Promise<void>;
 }
 export type Comment = (repo: string, number: number, body: string) => Promise<void>;
 export type AskReview = (repo: string, number: number, login: string) => Promise<void>;
+export type ReadReviewPull = (
+  repo: string,
+  number: number,
+  reviewer?: string,
+) => Promise<{ head: string; open: boolean; draft: boolean; updated: string; reviewedAt?: string; requested?: boolean; blocked?: boolean }>;
 /** Gives an issue to the account that `gh` is signed in with, which has to be `me`. Nobody else can be assigned this way. */
 export type AssignMe = (repo: string, number: number, me: string) => Promise<void>;
 
@@ -41,7 +47,7 @@ Use the lines MCP tools with this run id: lines_context for background, lines_to
 export class Dispatcher {
   private idle = new Map<string, number>();
   /** Threads already started, in case Lines couldn't be told at once and hands out the job again. */
-  private started = new Map<string, string>();
+  private started = new Map<string, { thread: string; reviewBase?: string }>();
   private failed = new Map<string, number>();
   private lines: Lines;
   private t3: Threads;
@@ -49,6 +55,7 @@ export class Dispatcher {
   private defaultBranch: (repo: string) => Promise<string>;
   private askReview: AskReview;
   private assignMe: AssignMe;
+  private readReviewPull?: ReadReviewPull;
   constructor(
     lines: Lines,
     t3: Threads,
@@ -56,6 +63,7 @@ export class Dispatcher {
     defaultBranch: (repo: string) => Promise<string> = async () => "main",
     askReview: AskReview = async () => {},
     assignMe: AssignMe = async () => {},
+    readReviewPull?: ReadReviewPull,
   ) {
     this.lines = lines;
     this.t3 = t3;
@@ -63,28 +71,32 @@ export class Dispatcher {
     this.defaultBranch = defaultBranch;
     this.askReview = askReview;
     this.assignMe = assignMe;
+    this.readReviewPull = readReviewPull;
   }
 
   async run(j: Job): Promise<void> {
     const text = j.text ?? "";
     if (j.type === "launch") {
-      let thread = this.started.get(j.run);
-      if (!thread) {
+      let started = this.started.get(j.run);
+      if (!started) {
         try {
-          thread = await this.t3.launch({
+          const base = j.repo && (await this.defaultBranch(j.repo));
+          const reviewBase = await this.readRoundBase(j);
+          const thread = await this.t3.launch({
             title: `Lines: ${j.title ?? "task"}`.slice(0, 120),
             message: message(j),
             repo: j.repo,
-            base: j.repo && (await this.defaultBranch(j.repo)),
+            base,
             run: j.run,
           });
+          started = { thread, reviewBase };
         } catch (e) {
           await this.lines.update({ run: j.run, state: "failed", error: `Naydra couldn't start the agent. ${say(e)}` });
           return;
         }
-        this.started.set(j.run, thread);
+        this.started.set(j.run, started);
       }
-      await this.lines.update({ run: j.run, state: "working", thread });
+      await this.lines.update({ run: j.run, state: "working", ...started });
     } else if (j.type === "comment") {
       try {
         if (!RABBIT_COMMANDS.has(text) || !j.repo || !j.number) throw new Error("This isn't a CodeRabbit command");
@@ -95,6 +107,19 @@ export class Dispatcher {
     } else if (j.type === "ask-review") {
       try {
         if (!LOGIN.test(text) || !j.repo || !j.number) throw new Error("This isn't a GitHub login");
+        if (j.reviewRequest) {
+          const current = await this.readReviewPull?.(j.repo, j.number, text);
+          if (
+            !current?.open ||
+            current.draft ||
+            current.blocked ||
+            current.head !== j.reviewRequest.head ||
+            current.requested ||
+            +new Date(current.updated) !== +new Date(j.reviewRequest.updated) ||
+            +new Date(current.reviewedAt ?? "") !== +new Date(j.reviewRequest.at)
+          )
+            throw new Error("The pull request changed since Lines prepared the request.");
+        }
         await this.askReview(j.repo, j.number, text);
         await this.lines.update({ run: j.run, state: "reported", summary: `Asked ${text} for a review.` });
       } catch (e) {
@@ -141,13 +166,21 @@ export class Dispatcher {
       // The user may be talking to it, and a message to a thread that shows a question would answer the question.
       if (j.type === "wake") {
         if (running) return this.lines.sent(j.id, true);
+        const reviewBase = await this.readRoundBase(j);
         await this.t3.say(thread, text);
+        return this.lines.sent(j.id, false, undefined, reviewBase);
       }
       // The command can't interrupt a turn, so a busy agent reads this next. The Lines tools also turn it away from now on.
       else if (j.type === "stop" && running)
         await this.t3.say(thread, "The user cancelled this in Lines. Stop here, change nothing more, and don't report.");
     }
     await this.lines.sent(j.id);
+  }
+
+  private async readRoundBase(j: Job): Promise<string | undefined> {
+    if (!j.reviewRound || !j.repo || !j.number || !this.readReviewPull) return;
+    const current = await this.readReviewPull(j.repo, j.number).catch(() => undefined);
+    if (current?.open && /^[0-9a-f]{40}$/i.test(current.head)) return current.head;
   }
 
   /** An agent that stops without reporting shouldn't look busy forever. Two looks in a row, so an answer has time to arrive. */
