@@ -88,11 +88,21 @@ function hash() {
 export function readHash() {
   const [v, k] = location.hash.slice(1).split("/");
   const view = VIEWS.find((x) => x.id === v)?.id ?? "now";
-  const key = k ? decodeURIComponent(k) : null;
-  if (view !== s.view) go(view);
+  let key: string | null = null;
+  try {
+    key = k ? decodeURIComponent(k) : null;
+  } catch {
+    // Half an address is no address.
+  }
+  if (view !== s.view) turn(view);
   if (key && key !== s.sel) select(key, { quiet: !wide() && !s.model });
 }
+/** The user picks a view. An address that is still waiting for its data must not bring them back. */
 export function go(view: View) {
+  asked = null;
+  turn(view);
+}
+function turn(view: View) {
   set({ view, sheet: false, find: false });
   hash();
 }
@@ -111,9 +121,10 @@ export function select(key: Key, o: { from?: Element | null; history?: boolean; 
     hash();
   };
   const sign = o.from?.closest("[data-key]")?.querySelector<HTMLElement>(".sign");
-  if (!sign || calm.matches || !document.startViewTransition || !wide()) return done();
-  const banner = document.querySelector<HTMLElement>(".banner");
-  if (banner) banner.style.viewTransitionName = "none";
+  // Into a panel that has to open first there is nowhere to go.
+  if (!sign || !s.sel || calm.matches || !document.startViewTransition || !wide()) return done();
+  // The one that is fading out may still be there too.
+  for (const b of document.querySelectorAll<HTMLElement>(".banner")) b.style.viewTransitionName = "none";
   sign.style.viewTransitionName = "sign";
   document
     .startViewTransition(() => {
@@ -144,6 +155,27 @@ export function toast(text: string) {
 }
 export const github = (k: Key) => keyUrl(k);
 
+/** The address the page was opened with, until it has been followed. */
+let asked: string | null = null;
+/**
+ * Goes to what the address asks for as soon as there is something to show, so that nothing moves afterwards. What the saved
+ * copy doesn't have may be in the one from the server.
+ */
+function arrive(last: boolean) {
+  const m = s.model;
+  const to = asked;
+  if (to === null || !m?.w.items.length) return;
+  const inside = to.includes("/");
+  if (!s.sel) {
+    history.replaceState(null, "", to || location.pathname);
+    readHash();
+    const top = m.duties(m.w.me).todo[0];
+    // First look: open the most useful thing, so the panel is never empty on a big screen.
+    if (top && wide() && !inside) select(s.view === "plans" && s.plan ? `plan:${s.plan}` : top.key, { quiet: true });
+  }
+  if (last || s.sel || !inside) asked = null;
+}
+
 /* server */
 let tag = "";
 function take(w: World) {
@@ -153,6 +185,7 @@ function take(w: World) {
     link: "live",
     plan: s.plan && model.plans.has(s.plan) ? s.plan : (w.plans.find((p) => p.road)?.id ?? w.plans[0]?.id ?? null),
   });
+  arrive(!!tag);
 }
 async function load() {
   try {
@@ -206,10 +239,9 @@ export async function send(path: string, body?: unknown, method = "POST"): Promi
 }
 
 export function start() {
-  // Before anything can rewrite the address.
-  const asked = location.hash;
+  asked = location.hash;
   const old = localStorage.getItem(CACHE);
-  const first = VIEWS.find((v) => v.id === asked.slice(1).split("/")[0]);
+  const first = VIEWS.find((v) => v.id === location.hash.slice(1).split("/")[0]);
   if (first) set({ view: first.id });
   if (old)
     try {
@@ -218,10 +250,7 @@ export function start() {
     } catch {
       localStorage.removeItem(CACHE);
     }
-  void refresh().then(() => {
-    if (asked) history.replaceState(null, "", asked);
-    readHash();
-  });
+  void refresh();
   let es: EventSource | null = null;
   const connect = () => {
     es?.close();

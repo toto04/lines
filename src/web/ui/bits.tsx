@@ -1,5 +1,5 @@
 /** Small pieces every view uses. A solid sign is an action, a ring is a plan, a stop is an issue, a capsule is a PR. */
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, type HTMLMotionProps, motion } from "motion/react";
 import { type CSSProperties, lazy, type ReactNode, type Ref, Suspense, useEffect, useState } from "react";
 import { AGENT, asks, type Duty, doing, plural, refText } from "../../shared/logic";
 import type { Action, Key, Plan, Pull, Rabbit, Run } from "../../shared/types";
@@ -9,22 +9,43 @@ import { Icon } from "./icons";
 import { Pattern } from "./Pattern";
 
 export const planStyle = (p?: Plan) => ({ "--c": `var(--${p?.color ?? "stream"})` }) as CSSProperties;
-const EASE = [0.2, 0.8, 0.2, 1] as const;
 /**
  * How rows, cards and sections come, go and make room. Everything on a page has to use it: what doesn't would jump to its
  * new place while the rest slides there. The rest starts at once and together. What is new waits until there is room.
+ * Motion writes `opacity` and `transform` on these. A CSS transition on one of the two would play the same change again as
+ * soon as Motion is done, so the stylesheet dims them with `filter` instead.
  */
 export const flow = {
   layout: "position",
-  initial: { opacity: 0, y: 10 },
-  animate: { opacity: 1, y: 0 },
-  exit: { opacity: 0, transition: { duration: 0.14 } },
-  transition: { duration: 0.24, ease: EASE, delay: 0.14, layout: { duration: 0.3, ease: EASE, delay: 0 } },
+  initial: { opacity: 0 },
+  animate: { opacity: 1 },
+  exit: { opacity: 0, transition: { duration: 0.18, ease: "easeInOut" } },
+  transition: { duration: 0.28, ease: "easeInOut", delay: 0.1, layout: { duration: 0.36, ease: [0.4, 0, 0.1, 1], delay: 0 } },
 } as const;
 /** Children that come and go. What is there from the start doesn't fade in, because the page does that already. */
 export const Flow = ({ children }: { children: ReactNode }) => (
   <AnimatePresence mode="popLayout" initial={false}>
     {children}
+  </AnimatePresence>
+);
+/** Something in a `Flow` that has no element of its own to animate. */
+export const Item = (p: HTMLMotionProps<"div">) => <motion.div {...flow} {...p} />;
+/**
+ * One thing in place of another. The old one fades where it was while the new one comes, each as a whole: what comes and
+ * goes inside belongs in a `Flow`, or it would fade a second time.
+ */
+export const Swap = ({ id, className, children }: { id: string; className?: string; children: ReactNode }) => (
+  <AnimatePresence mode="popLayout" initial={false}>
+    <motion.div
+      key={id}
+      className={className}
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0, transition: { duration: 0.14, ease: "easeInOut" } }}
+      transition={{ duration: 0.24, ease: "easeInOut", delay: 0.05 }}
+    >
+      {children}
+    </motion.div>
   </AnimatePresence>
 );
 
@@ -105,7 +126,10 @@ export const Chip = ({ a, children }: { a: Action; children?: ReactNode }) => (
   <span className={`chip a-${a}`}>{children ?? <Icon n={a} />}</span>
 );
 
-const Markdown = lazy(() => import("./Markdown"));
+const parser = () => import("./Markdown");
+const Markdown = lazy(parser);
+// Already there when the first text opens, which would change its size otherwise.
+setTimeout(() => void parser().catch(() => {}), 1200);
 /** Text by an agent or by you, as Markdown. It reads fine as plain text until the parser is there. */
 export const Md = ({ text, className }: { text: string; className?: string }) => (
   <div className={cx("md", className)}>
@@ -123,7 +147,8 @@ export function AskReview({ p, max = 4 }: { p: Pull; max?: number }) {
   const people = m.candidates(p).filter((u) => !p.requested.includes(u));
   if (!people.length) return null;
   return (
-    <div className="ask-row">
+    // It gets taller. As a part of the layout it tells the rows below, so they slide too.
+    <motion.div layout="position" transition={flow.transition} className="ask-row">
       {people.slice(0, all ? 40 : max).map((u) => {
         const on = asking.includes(u);
         return (
@@ -159,7 +184,7 @@ export function AskReview({ p, max = 4 }: { p: Pull; max?: number }) {
           {all ? "Fewer" : `${people.length - max} more`}
         </button>
       )}
-    </div>
+    </motion.div>
   );
 }
 
@@ -412,19 +437,7 @@ export function Flaps({ n, pad = 1 }: { n: number; pad?: number }) {
   );
 }
 
-export function Row({
-  d,
-  min,
-  index = 0,
-  side,
-  ref,
-}: {
-  d: Duty;
-  min?: boolean;
-  index?: number;
-  side?: ReactNode;
-  ref?: Ref<HTMLElement>;
-}) {
+export function Row({ d, min, side, ref }: { d: Duty; min?: boolean; side?: ReactNode; ref?: Ref<HTMLElement> }) {
   const m = useModel();
   const on = useUI((s) => s.sel === d.key);
   const p = m.pull(d.key);
@@ -438,9 +451,6 @@ export function Row({
     <motion.article
       {...flow}
       ref={ref}
-      transition={
-        index ? { ...flow.transition, delay: 0.14 + Math.min(index, 12) * 0.032, layout: flow.transition.layout } : flow.transition
-      }
       className={cx("row", `a-${d.act}`, min && "min", on && "sel", tag && doing(run).tone === "works" && "live")}
       data-key={d.key}
       tabIndex={0}

@@ -2,7 +2,7 @@ import { motion } from "motion/react";
 import { DEPENDABOT, refText } from "../../shared/logic";
 import type { Pull } from "../../shared/types";
 import { select, set, useModel, useUI } from "../state";
-import { Chip, cx, Face, Flaps, Go, planStyle, Ring, Seg } from "../ui/bits";
+import { Chip, cx, Face, Flaps, flow, Go, planStyle, Ring, Seg, Swap } from "../ui/bits";
 
 export function Time() {
   const m = useModel();
@@ -62,97 +62,96 @@ export function Time() {
           />
         </div>
       </header>
-      <div className="time glass">
-        <div className="lane axis">
-          <div />
-          <div className="track">
-            {mid
-              .filter((_, i) => i % each === 0)
-              .map((t) => (
-                <span key={t} style={{ left: `${x(t)}%` }}>
-                  {new Date(t).toLocaleDateString("en-GB", { weekday: "short", day: "numeric" })}
-                </span>
-              ))}
+      <div className="times">
+        <Swap id={`${by} ${days}`} className="time glass">
+          <div className="lane axis">
+            <div />
+            <div className="track">
+              {mid
+                .filter((_, i) => i % each === 0)
+                .map((t) => (
+                  <span key={t} style={{ left: `${x(t)}%` }}>
+                    {new Date(t).toLocaleDateString("en-GB", { weekday: "short", day: "numeric" })}
+                  </span>
+                ))}
+            </div>
+            <div className="open">Still open</div>
           </div>
-          <div className="open">Still open</div>
-        </div>
-        {[...lanes]
-          .sort((a, b) => b[1].merged.length - a[1].merged.length || b[1].open.length - a[1].open.length)
-          .map(([k, l], row) => {
-            const fill: number[] = [];
-            let top = 0;
-            const dots = l.merged
-              .sort((a, b) => ((a.merged ?? "") < (b.merged ?? "") ? -1 : 1))
-              .map((p) => {
-                const b = Math.min(bins - 1, Math.floor((x(+new Date(p.merged as string)) / 100) * bins));
-                const n = (fill[b] = (fill[b] ?? 0) + 1);
-                top = Math.max(top, n);
-                return { p, b, n };
-              });
-            return (
-              <div className="lane" key={`${by}${k}`} style={by === "plan" ? planStyle(m.plans.get(k)) : undefined}>
-                <div className="name">
-                  {by === "plan" ? (
-                    <Go k={`plan:${k}`}>
-                      <Ring id={k} />
-                      {m.plans.get(k)?.name}
-                    </Go>
-                  ) : by === "person" ? (
-                    <Go k={`person:${k}`}>
-                      <Face u={k} />
-                      {k}
-                    </Go>
-                  ) : (
-                    k
-                  )}
+          {[...lanes]
+            .sort((a, b) => b[1].merged.length - a[1].merged.length || b[1].open.length - a[1].open.length)
+            .map(([k, l]) => {
+              const fill: number[] = [];
+              let top = 0;
+              const dots = l.merged
+                .sort((a, b) => ((a.merged ?? "") < (b.merged ?? "") ? -1 : 1))
+                .map((p) => {
+                  const b = Math.min(bins - 1, Math.floor((x(+new Date(p.merged as string)) / 100) * bins));
+                  const n = (fill[b] = (fill[b] ?? 0) + 1);
+                  top = Math.max(top, n);
+                  return { p, b, n };
+                });
+              return (
+                <div className="lane" key={`${by}${k}`} style={by === "plan" ? planStyle(m.plans.get(k)) : undefined}>
+                  <div className="name">
+                    {by === "plan" ? (
+                      <Go k={`plan:${k}`}>
+                        <Ring id={k} />
+                        {m.plans.get(k)?.name}
+                      </Go>
+                    ) : by === "person" ? (
+                      <Go k={`person:${k}`}>
+                        <Face u={k} />
+                        {k}
+                      </Go>
+                    ) : (
+                      k
+                    )}
+                  </div>
+                  <div className="track" style={{ minHeight: Math.max(44, top * 12 + 16) }}>
+                    {mid.map((t) => (
+                      <i key={t} className="day" style={{ left: `${x(t)}%` }} />
+                    ))}
+                    {away > 0 && <i className="away" style={{ left: `${away}%` }} title="While you were away" />}
+                    {dots.map(({ p, b, n }) => (
+                      <button
+                        key={p.key}
+                        type="button"
+                        className={cx("dot", sel === p.key && "sel")}
+                        style={{ ...planStyle(m.plans.get(p.plan)), left: `${(b / bins) * 100}%`, bottom: (n - 1) * 12 + 8 }}
+                        title={`${refText(p.key)} ${p.title}`}
+                        aria-label={p.title}
+                        data-key={p.key}
+                        onClick={() => select(p.key)}
+                      />
+                    ))}
+                  </div>
+                  <div className="open">
+                    {l.open.map((p) => {
+                      const n = m.need(p);
+                      return (
+                        n && (
+                          <button
+                            key={p.key}
+                            type="button"
+                            title={`${n.verb}: ${p.title}`}
+                            aria-label={`${n.verb}: ${p.title}`}
+                            onClick={() => select(p.key)}
+                          >
+                            <Chip a={n.act} />
+                          </button>
+                        )
+                      );
+                    })}
+                  </div>
                 </div>
-                <div className="track" style={{ minHeight: Math.max(44, top * 12 + 16) }}>
-                  {mid.map((t) => (
-                    <i key={t} className="day" style={{ left: `${x(t)}%` }} />
-                  ))}
-                  {away > 0 && <i className="away" style={{ left: `${away}%` }} title="While you were away" />}
-                  {dots.map(({ p, b, n }, i) => (
-                    <motion.button
-                      key={p.key}
-                      type="button"
-                      className={cx("dot", sel === p.key && "sel")}
-                      style={{ ...planStyle(m.plans.get(p.plan)), left: `${(b / bins) * 100}%`, bottom: (n - 1) * 12 + 8 }}
-                      title={`${refText(p.key)} ${p.title}`}
-                      aria-label={p.title}
-                      data-key={p.key}
-                      initial={{ y: -70, opacity: 0 }}
-                      animate={{ y: 0, opacity: 1 }}
-                      transition={{ delay: Math.min(0.9, row * 0.03 + i * 0.012), type: "spring", stiffness: 340, damping: 24 }}
-                      onClick={() => select(p.key)}
-                    />
-                  ))}
-                </div>
-                <div className="open">
-                  {l.open.map((p) => {
-                    const n = m.need(p);
-                    return (
-                      n && (
-                        <button
-                          key={p.key}
-                          type="button"
-                          title={`${n.verb}: ${p.title}`}
-                          aria-label={`${n.verb}: ${p.title}`}
-                          onClick={() => select(p.key)}
-                        >
-                          <Chip a={n.act} />
-                        </button>
-                      )
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })}
+              );
+            })}
+        </Swap>
       </div>
-      <p className="foot">
+      <motion.p layout="position" transition={flow.transition} className="foot">
         Each dot is a merged pull request in its plan’s colour. The shaded part is the time you were away. The signs on the right are open
         pull requests and show what they need.
-      </p>
+      </motion.p>
     </>
   );
 }

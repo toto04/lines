@@ -1,4 +1,4 @@
-import { AnimatePresence, motion } from "motion/react";
+import { motion } from "motion/react";
 import type { Ref } from "react";
 import { age, asks, DEPENDABOT, type Duty, plural } from "../../shared/logic";
 import type { Action } from "../../shared/types";
@@ -52,32 +52,33 @@ export function Now() {
         </div>
       </header>
       <div className="tiles">
-        <AnimatePresence mode="popLayout">
+        <Flow>
           {(["agent", "merge", "review", "ask", "fix", "decide"] as const)
             .filter((a) => n[a])
-            .map((a, i) => (
+            .map((a) => (
               <motion.button
                 key={a}
+                {...flow}
                 layout
                 type="button"
                 className={`tile a-${a}`}
                 aria-pressed={filter === a}
                 onClick={() => set({ filter: filter === a ? null : a })}
-                initial={{ opacity: 0, y: 26, rotateX: -35 }}
-                animate={{ opacity: 1, y: 0, rotateX: 0 }}
-                exit={flow.exit}
-                transition={{ delay: 0.16 + i * 0.06, type: "spring", stiffness: 260, damping: 22, layout: flow.transition.layout }}
                 whileTap={{ scale: 0.96 }}
               >
                 <Pattern act={a} />
-                <motion.i layout="position">
+                <motion.i layout="position" transition={flow.transition}>
                   <Icon n={a} />
                 </motion.i>
-                <motion.b layout="position">{n[a]}</motion.b>
-                <motion.span layout="position">{LABEL[a]}</motion.span>
+                <motion.b layout="position" transition={flow.transition}>
+                  {n[a]}
+                </motion.b>
+                <motion.span layout="position" transition={flow.transition}>
+                  {LABEL[a]}
+                </motion.span>
               </motion.button>
             ))}
-        </AnimatePresence>
+        </Flow>
       </div>
       <Flow>
         {filter && (
@@ -158,32 +159,34 @@ export function Now() {
           >
             {moved.length ? (
               <div className="moved">
-                {moved.map(({ p, l }) => (
-                  <section key={p.id} className="glass" style={planStyle(p)}>
-                    <header>
-                      <Ring id={p.id} size="m" />
-                      <button type="button" onClick={() => toPlan(p.id)}>
-                        {p.name}
-                      </button>
-                      <b>{l.length}</b>
-                    </header>
-                    {p.road && <Strip id={p.id} max={12} />}
-                    <ul>
-                      {l.slice(0, 4).map((x) => (
-                        <li key={x.key}>
-                          <button type="button" onClick={() => select(x.key)}>
-                            {x.title}
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                    {l.length > 4 && (
-                      <button type="button" className="soft" onClick={() => set({ view: "time", by: "plan" })}>
-                        {l.length - 4} more on the timeline
-                      </button>
-                    )}
-                  </section>
-                ))}
+                <Flow>
+                  {moved.map(({ p, l }) => (
+                    <motion.section key={p.id} {...flow} className="glass" style={planStyle(p)}>
+                      <header>
+                        <Ring id={p.id} size="m" />
+                        <button type="button" onClick={() => toPlan(p.id)}>
+                          {p.name}
+                        </button>
+                        <b>{l.length}</b>
+                      </header>
+                      {p.road && <Strip id={p.id} max={12} />}
+                      <ul>
+                        {l.slice(0, 4).map((x) => (
+                          <li key={x.key}>
+                            <button type="button" onClick={() => select(x.key)}>
+                              {x.title}
+                            </button>
+                          </li>
+                        ))}
+                      </ul>
+                      {l.length > 4 && (
+                        <button type="button" className="soft" onClick={() => set({ view: "time", by: "plan" })}>
+                          {l.length - 4} more on the timeline
+                        </button>
+                      )}
+                    </motion.section>
+                  ))}
+                </Flow>
               </div>
             ) : (
               <p className="empty">Nothing was merged.</p>
@@ -211,12 +214,12 @@ export function Now() {
             />
           </Section>
         )}
+        <motion.p key="foot" {...flow} className="foot">
+          <kbd>j</kbd>
+          <kbd>k</kbd> move <kbd>o</kbd> open on GitHub <kbd>a</kbd> hand to an agent <kbd>[</kbd>
+          <kbd>]</kbd> back and forward <kbd>1</kbd> to <kbd>5</kbd> switch view <kbd>/</kbd> find
+        </motion.p>
       </Flow>
-      <p className="foot">
-        <kbd>j</kbd>
-        <kbd>k</kbd> move <kbd>o</kbd> open on GitHub <kbd>a</kbd> hand to an agent <kbd>[</kbd>
-        <kbd>]</kbd> back and forward <kbd>1</kbd> to <kbd>5</kbd> switch view <kbd>/</kbd> find
-      </p>
     </>
   );
 }
