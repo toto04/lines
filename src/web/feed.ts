@@ -10,7 +10,11 @@ export interface FeedOptions {
   /** Keeps it for the next time the page opens without a connection. */
   save: (text: string) => void;
   link: (l: "live" | "stale" | "signed-out") => void;
+  /** When the dispatcher last asked for work, by the page's own clock. */
+  heard: (at: string | null) => void;
 }
+/** From how long ago it was. The server's clock and the page's needn't agree. */
+const back = (ms: number | null) => (ms === null ? null : new Date(Date.now() - ms).toISOString());
 
 /**
  * Only the answer to the newest request counts. Version numbers can't decide it: a server that restarts with another clock
@@ -36,7 +40,10 @@ export function createFeed(o: FeedOptions) {
       if (!res.ok) return o.link("stale");
       const text = await res.text();
       if (late()) return;
-      o.show(JSON.parse(text) as World);
+      const w = JSON.parse(text) as World;
+      const { at } = w.dispatcher;
+      o.heard(back(at === null ? null : +new Date(w.now) - +new Date(at)));
+      o.show(w);
       // A proxy that compresses the answer again marks the tag as weak.
       tag = (res.headers.get("etag") ?? "").replace(/^W\//, "");
       o.save(text);
@@ -64,5 +71,7 @@ export function createFeed(o: FeedOptions) {
     if (running) wanted = version;
     else void load();
   }
-  return { load, refresh, signal };
+  /** Comes every few seconds, with how many milliseconds ago the dispatcher asked for work. */
+  const beat = (data: string) => o.heard(back(JSON.parse(data) as number | null));
+  return { load, refresh, signal, beat };
 }

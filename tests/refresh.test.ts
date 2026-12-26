@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { createApp } from "../src/server/app";
 import type { Store } from "../src/server/store";
+import { connected } from "../src/shared/logic";
 import type { World } from "../src/shared/types";
 import { createFeed } from "../src/web/feed";
 import { store } from "./helpers";
@@ -16,20 +17,21 @@ const unzip = async (res: Response) => {
 };
 const settle = () => new Promise((done) => setTimeout(done, 5));
 
-const serve = (s: Store) =>
+const serve = (s: Store, o: { pollMs?: number; beatMs?: number } = {}) =>
   createApp({
     store: s,
     auth: async (r) => (r.url.includes("/dispatch/") ? "agent" : "user"),
     poke: () => {},
     dist: "/nonexistent",
     webhookSecret: "",
-    pollMs: 20,
+    pollMs: 1,
+    ...o,
   });
 
 /** A page. With `hold`, answers of the server wait until the test lets them through, in any order. */
-function page(first: Store) {
+function page(first: Store, beatMs?: number) {
   const p = {
-    app: serve(first),
+    app: serve(first, { beatMs }),
     visible: true,
     hold: false,
     /** The answers that wait: their number is the order in which the page asked. */
@@ -38,6 +40,7 @@ function page(first: Store) {
     shown: [] as World[],
     saved: null as string | null,
     link: "stale",
+    heard: null as string | null,
   };
   const feed = createFeed({
     fetch: async (headers) => {
@@ -64,6 +67,9 @@ function page(first: Store) {
     link: (l) => {
       p.link = l;
     },
+    heard: (at) => {
+      p.heard = at;
+    },
   });
   const notes = (w?: World | null) => w && Object.values(w.mine);
   return Object.assign(p, {
@@ -80,6 +86,27 @@ const event = async (app: ReturnType<typeof serve>) => {
   const text = new TextDecoder().decode((await r?.read())?.value);
   await r?.cancel();
   return /^data: (.*)$/m.exec(text)?.[1] ?? "";
+};
+
+/** Reads the event stream until the test ends it. */
+const listen = async (app: ReturnType<typeof serve>, p?: ReturnType<typeof page>) => {
+  const r = (await app(new Request("http://x/api/events"))).body?.getReader();
+  const got = { beats: [] as string[], news: [] as string[], stop: () => r?.cancel() };
+  void (async () => {
+    for (let x = await r?.read(); x && !x.done; x = await r?.read())
+      for (const e of new TextDecoder().decode(x.value).split("\n\n").filter(Boolean)) {
+        const data = /^data: (.*)$/m.exec(e)?.[1] ?? "";
+        if (e.startsWith("event: beat")) {
+          got.beats.push(data);
+          p?.feed.beat(data);
+        } else {
+          got.news.push(data);
+          p?.feed.signal(data);
+        }
+      }
+  })();
+  await settle();
+  return got;
 };
 
 describe("an older answer never replaces a newer one", () => {
@@ -339,12 +366,120 @@ describe("visits", () => {
   });
   test("an open event stream hears about a new time away", async () => {
     const { p } = await open();
-    const r = (await p.app(new Request("http://x/api/events"))).body?.getReader();
-    await r?.read();
+    const stream = await listen(p.app);
     at("12:00");
     await p.app(new Request("http://x/api/seen", { method: "POST", headers: { "x-lines": "1" } }));
-    const text = await Promise.race([r?.read().then((x) => new TextDecoder().decode(x.value)), settle().then(() => "nothing")]);
-    await r?.cancel();
-    expect(text).toStartWith("data: ");
+    await settle();
+    expect(stream.news).toHaveLength(2);
+    await stream.stop();
+  });
+});
+
+describe("the dispatcher's connection", () => {
+  const poll = (app: ReturnType<typeof serve>, v = 3) => app(new Request(`http://x/api/dispatch/poll?v=${v}`)).then((r) => r.json());
+  const tagged = async (app: ReturnType<typeof serve>, tag?: string) => {
+    const res = await unzip(await app(new Request("http://x/api/world", { headers: tag ? { "if-none-match": tag } : {} })));
+    return { status: res.status, tag: res.headers.get("etag") as string, w: res.status === 200 ? ((await res.json()) as World) : null };
+  };
+
+  test("a first connection, a new version and a return change the world's tag, a further poll doesn't", async () => {
+    const t = Date.now();
+    setSystemTime(t);
+    const app = serve(store());
+    const none = await tagged(app);
+    expect(none.w?.dispatcher.at).toBeNull();
+    await poll(app, 1);
+    const first = await tagged(app, none.tag);
+    expect(first.w?.dispatcher).toMatchObject({ at: new Date(t).toISOString(), old: true, behind: true });
+    setSystemTime(t + 25_000);
+    await poll(app, 1);
+    expect((await tagged(app, first.tag)).status).toBe(304);
+    await poll(app, 2);
+    const second = await tagged(app, first.tag);
+    expect(second.w?.dispatcher).toMatchObject({ old: false, behind: true });
+    await poll(app, 3);
+    const third = await tagged(app, second.tag);
+    expect(third.w?.dispatcher).toMatchObject({ old: false, behind: false });
+    setSystemTime(t + 10 * 60_000);
+    expect((await tagged(app, third.tag)).status).toBe(304);
+    await poll(app, 3);
+    expect((await tagged(app, third.tag)).w?.dispatcher.at).toBe(new Date(t + 10 * 60_000).toISOString());
+  });
+
+  test("an open page follows it through a quiet hour, and notices by itself when it's gone", async () => {
+    // The page's clock is right, the test moves it. Its connection to the server is the real event stream.
+    let t = Date.now();
+    setSystemTime(t);
+    const s = store();
+    const p = page(s, 1);
+    const on = () => connected(p.heard, Date.now());
+    const stream = await listen(p.app, p);
+    expect([on(), p.shown.length]).toEqual([false, 1]);
+    await poll(p.app);
+    await settle();
+    expect([on(), p.shown.length]).toEqual([true, 2]);
+    for (let i = 0; i < 144; i++) {
+      t += 25_000;
+      setSystemTime(t);
+      await poll(p.app);
+      await settle();
+      expect(on()).toBe(true);
+    }
+    // Nothing was read again for it.
+    expect([p.asked.length, stream.news.length]).toEqual([2, 2]);
+    setSystemTime(t + 89_000);
+    await settle();
+    expect(on()).toBe(true);
+    setSystemTime(t + 91_000);
+    await settle();
+    expect([on(), p.asked.length]).toEqual([false, 2]);
+    // Even if the page can't hear anything any more.
+    await stream.stop();
+    setSystemTime(t + 36e5);
+    expect(on()).toBe(false);
+  });
+
+  test("a page with a wrong clock sees it too", async () => {
+    const t = Date.now();
+    setSystemTime(t);
+    const p = page(store(), 1);
+    await poll(p.app);
+    const real = p.app;
+    p.app = async (r) => {
+      const res = await real(r);
+      setSystemTime(t + 36e5);
+      return res;
+    };
+    await p.feed.refresh();
+    expect(connected(p.heard, Date.now())).toBe(true);
+    p.feed.beat("30000");
+    expect(p.heard).toBe(new Date(t + 36e5 - 30_000).toISOString());
+    p.feed.beat("null");
+    expect(p.heard).toBeNull();
+  });
+
+  test("a poll that brings news doesn't end itself or another one", async () => {
+    const app = serve(store(), { pollMs: 60 });
+    const stream = await listen(app);
+    const start = performance.now();
+    // Two versions at once, as during an update of Naydra. Each one's poll is news.
+    const loop = async (v: number) => {
+      let n = 0;
+      for (; performance.now() - start < 300; n++) await poll(app, v);
+      return n;
+    };
+    const [a, b] = await Promise.all([loop(2), loop(3)]);
+    await settle();
+    expect(Math.max(a, b)).toBeLessThanOrEqual(6);
+    expect(stream.news.length).toBeLessThanOrEqual(1 + a + b);
+    await stream.stop();
+  });
+  test("a waiting poll still ends at once when there is something to do", async () => {
+    const s = store();
+    const app = serve(s, { pollMs: 5000 });
+    const waiting = poll(app);
+    await settle();
+    s.addRun({ kind: "custom", on: null, title: "x", brief: "x" });
+    expect(((await waiting) as { jobs: unknown[] }).jobs).toHaveLength(1);
   });
 });

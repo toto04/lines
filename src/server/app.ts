@@ -99,6 +99,7 @@ export interface AppOptions {
   dist: string;
   webhookSecret: string;
   pollMs?: number;
+  beatMs?: number;
 }
 
 export function createApp(o: AppOptions) {
@@ -157,8 +158,7 @@ export function createApp(o: AppOptions) {
   }
 
   async function poll(signal: AbortSignal, version: string) {
-    store.set("dispatcherAt", new Date().toISOString());
-    store.set("dispatcherV", version);
+    store.heard(version);
     let list = jobs();
     if (!list.length) {
       await new Promise<void>((done) => {
@@ -197,13 +197,17 @@ export function createApp(o: AppOptions) {
         };
         const tell = () => say(`data: ${store.tag}\n\n`);
         const off = store.onNews(tell);
-        const beat = setInterval(() => say(": beat\n\n"), 20_000);
+        // Keeps the connection open, and says how long ago the dispatcher asked for work. Its polls change nothing else, so
+        // no page has to read the world again for them, and the traffic is the same however often it asks.
+        const beat = () => say(`event: beat\ndata: ${store.silence()}\n\n`);
+        const t = setInterval(beat, o.beatMs ?? 20_000);
         stop = () => {
           off();
-          clearInterval(beat);
+          clearInterval(t);
         };
         signal.addEventListener("abort", stop, { once: true });
         tell();
+        beat();
       },
       cancel: () => stop(),
     });

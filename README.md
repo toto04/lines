@@ -64,6 +64,8 @@ The server announces every change on `/api/events`, and the page then reads `/ap
 - **Only the answer to the newest request counts**, whatever its version number. A server that restarts can count from a lower one. What is announced during a request is read after it.
 - What is shown, its tag and the offline copy change together, or not at all.
 - **A visit is a page in front of you.** What it reads in the background keeps it up to date, but doesn't move "Since you left".
+- **The dispatcher's connection** comes with the event stream's beat every 20 seconds. Only when it connects, comes back or changes its version is there something to read. Nobody announces that it's gone: after 90 seconds without a sign the page says so by itself.
+- After a minute without a beat, the page opens a new stream.
 
 ## Development
 

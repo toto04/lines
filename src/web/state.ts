@@ -20,6 +20,8 @@ export interface Composer {
 export interface State {
   model: Model | null;
   link: "live" | "stale" | "signed-out";
+  /** When the dispatcher last asked for work. Newer than what the model says, which doesn't change for it. */
+  heard: string | null;
   view: View;
   sel: Key | null;
   /** The details sheet on small screens. */
@@ -48,6 +50,7 @@ const stored = <T>(k: string): Partial<T> => {
 let s: State = {
   model: null,
   link: "stale",
+  heard: null,
   view: "now",
   sel: null,
   sheet: false,
@@ -201,6 +204,7 @@ const feed = createFeed({
     }
   },
   link: (link) => set({ link }),
+  heard: (heard) => set({ heard }),
 });
 export async function send(path: string, body?: unknown, method = "POST"): Promise<boolean> {
   try {
@@ -234,31 +238,44 @@ export function start() {
   if (first) set({ view: first.id });
   if (old)
     try {
-      take(JSON.parse(old) as World, true);
-      set({ link: "stale" });
+      const w = JSON.parse(old) as World;
+      take(w, true);
+      set({ link: "stale", heard: w.dispatcher.at });
     } catch {
       localStorage.removeItem(CACHE);
     }
   void feed.refresh();
   let es: EventSource | null = null;
+  let alive = 0;
   const connect = () => {
     es?.close();
+    alive = Date.now();
     es = new EventSource("/api/events");
     es.onmessage = (e) => feed.signal(e.data);
+    es.addEventListener("beat", (e) => {
+      alive = Date.now();
+      feed.beat(e.data);
+    });
     es.onerror = () => set({ link: s.link === "signed-out" ? "signed-out" : "stale" });
     es.onopen = () => set({ link: "live" });
   };
   connect();
+  /**
+   * The browser gives up when something else answers for a server that restarts, and it doesn't notice a connection that
+   * died in its sleep. Three beats without a sound are enough.
+   */
+  const listen = () => {
+    if (es?.readyState === EventSource.CLOSED || Date.now() - alive > 60_000) connect();
+  };
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) return;
     // Not `refresh`: an answer that is on its way was asked for in the background and doesn't know about this visit.
     void feed.load();
-    if (es?.readyState === EventSource.CLOSED) connect();
+    listen();
   });
   // Keeps "seen" fresh and moves every "3h ago" along.
   setInterval(() => {
-    // The browser gives up on the events when something else answers for a server that restarts.
-    if (es?.readyState === EventSource.CLOSED) connect();
+    listen();
     if (s.link === "stale") void feed.refresh();
     if (document.hidden) return;
     void fetch("/api/seen", { method: "POST", headers: { "x-lines": "1" }, redirect: "manual" }).catch(() => {});

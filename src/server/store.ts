@@ -2,7 +2,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { isActive, Model } from "../shared/logic";
+import { connected, isActive, Model } from "../shared/logic";
 import type { Follow, Key, Note, Question, Run, RunKind, Task, World } from "../shared/types";
 import { derive, reviewers } from "./derive";
 import { type Raw, rawKey, tidy } from "./raw";
@@ -198,6 +198,21 @@ export class Store {
       this.tell();
     }
     this.set("lastSeen", new Date(at).toISOString());
+  }
+  /**
+   * The dispatcher asks for work. Pages read the world again when it's back or runs another version. Its own poll waits for
+   * `onChange`, which stays silent here: the poll would end itself, and the next one would do the same.
+   */
+  heard(version: string, at = Date.now()) {
+    const news = !connected(this.get("dispatcherAt"), at) || this.get("dispatcherV") !== version;
+    this.set("dispatcherAt", new Date(at).toISOString());
+    this.set("dispatcherV", version);
+    if (news) this.tell();
+  }
+  /** Milliseconds since then, or null if it never did. */
+  silence(at = Date.now()): number | null {
+    const last = this.get("dispatcherAt");
+    return last ? Math.max(0, at - +new Date(last)) : null;
   }
   note(key: Key, text: string) {
     if (text.trim()) this.db.query("INSERT INTO mine VALUES(?,?) ON CONFLICT(key) DO UPDATE SET text=excluded.text").run(key, text);

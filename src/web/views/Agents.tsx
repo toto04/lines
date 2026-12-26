@@ -1,8 +1,8 @@
 import { motion } from "motion/react";
 import type { MouseEvent, Ref } from "react";
-import { age, isActive, type Model, pullIn, refText } from "../../shared/logic";
+import { age, connected, isActive, type Model, pullIn, refText } from "../../shared/logic";
 import type { Action, Run } from "../../shared/types";
-import { select, send, set, useModel } from "../state";
+import { select, send, set, useModel, useUI } from "../state";
 import { Answers, Chain, countdown, cx, Flow, flow, Item, Md, Mini, Section, Sign, useNow } from "../ui/bits";
 import { Icon } from "../ui/icons";
 import { ReadyRow } from "./Now";
@@ -43,9 +43,9 @@ export function PullLine({ m, k }: { m: Model; k: string }) {
   );
 }
 export const useDispatcher = () => {
-  const { at, old, behind } = useModel().w.dispatcher;
-  const now = useNow(15_000);
-  return { at, old, behind, on: !!at && now - +new Date(at) < 90_000 };
+  const { old, behind } = useModel().w.dispatcher;
+  const at = useUI((s) => s.heard);
+  return { at, old, behind, on: connected(at, useNow(15_000)) };
 };
 
 export function RunCard({ r, plain, ref }: { r: Run; plain?: boolean; ref?: Ref<HTMLElement> }) {
