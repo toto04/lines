@@ -57,6 +57,10 @@ const INDEXES = {
   runs_thread: `runs(${field("thread")})`,
   runs_unsettled_target: `runs(${THREAD_TARGET}, ${field("thread")}) WHERE ${UNSETTLED}`,
 };
+interface SyncWrite {
+  at: string;
+  full?: { shape: string; listed: number; repos: Record<string, string>; team: string[] };
+}
 
 /** A message for a T3 Code thread that is already running. */
 export interface Outgoing {
@@ -103,8 +107,7 @@ export class Store {
     this.db.run("CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT NOT NULL)");
     for (const r of this.db.query("SELECT json FROM gh").all() as { json: string }[]) {
       const raw = tidy(JSON.parse(r.json) as Raw);
-      this.raws.set(rawKey(raw), raw);
-      this.stamps.set(raw.id, raw.updatedAt);
+      this.keepRaw(raw);
     }
     this.people = JSON.parse(this.get("team") ?? "[]");
     this.sync.at = this.get("syncAt");
@@ -158,32 +161,82 @@ export class Store {
   }
 
   /* GitHub's copy */
-  /** Saves what changed. Returns the keys that are different from before. */
-  saveRaw(list: Raw[]): Key[] {
-    const diff: Key[] = [];
+  private keepRaw(r: Raw) {
+    this.raws.set(rawKey(r), r);
+    this.indexRaw(r);
+  }
+  private indexRaw(r: Raw) {
+    this.stamps.set(r.id, r.updatedAt);
+  }
+  /** Saves what changed, and forgets the records in `gone` that aren't in the list. Returns the keys that are different from before. */
+  saveRaw(list: Raw[], gone: Key[] = [], sync?: SyncWrite): Key[] {
+    // Memory changes only after SQLite has it all. If SQLite takes it back, the next read has to see these as new again.
+    const fresh = new Map<Key, Raw>();
     const q = this.db.query("INSERT INTO gh VALUES(?,?) ON CONFLICT(key) DO UPDATE SET json=excluded.json");
+    const del = this.db.query("DELETE FROM gh WHERE key=?");
+    const listed = new Map(list.map((r) => [rawKey(r), r.id]));
+    const addresses = new Map<string, Key>();
+    for (const r of list) {
+      const k = rawKey(r);
+      if (listed.get(k) === r.id) addresses.set(r.id, k);
+    }
+    const drop = new Set(gone.filter((k) => this.raws.has(k) && !listed.has(k)));
+    const newAddress = [...listed].some(([k, id]) => this.raws.get(k)?.id !== id);
+    if (newAddress) {
+      for (const [k, r] of this.raws) {
+        const moved = addresses.get(r.id);
+        if (moved && moved !== k && (!listed.has(k) || listed.get(k) === r.id)) drop.add(k);
+      }
+    }
+    const full = sync?.full;
+    const nextTeam = full?.team.length ? [...new Set([...full.team, this.me])] : this.people;
+    const teamChanged = JSON.stringify(nextTeam) !== JSON.stringify(this.people);
     this.db.transaction(() => {
-      for (const r of list) {
-        const k = rawKey(r);
-        const old = this.raws.get(k);
+      for (const x of list) {
+        const k = rawKey(x);
+        if (addresses.get(x.id) !== k) continue;
+        const old = fresh.get(k) ?? this.raws.get(k);
         // GitHub answers UNKNOWN while it works out conflicts. The previous answer is better than none.
-        if (r.__typename === "PullRequest" && r.mergeable === "UNKNOWN" && old?.__typename === "PullRequest") r.mergeable = old.mergeable;
+        const wait = x.__typename === "PullRequest" && x.mergeable === "UNKNOWN" && old?.__typename === "PullRequest" && old.id === x.id;
+        const r = wait ? { ...x, mergeable: old.mergeable } : x;
         const j = JSON.stringify(r);
         if (old && JSON.stringify(old) === j) continue;
-        this.raws.set(k, r);
-        this.stamps.set(r.id, r.updatedAt);
         q.run(k, j);
-        diff.push(k);
+        fresh.set(k, r);
       }
+      for (const k of drop) del.run(k);
+      if (full && sync) {
+        if (full.team.length) this.set("team", JSON.stringify(nextTeam));
+        this.set("shape", full.shape);
+        this.set("fullAt", sync.at);
+        this.set("fullListed", String(full.listed));
+        this.set("fullRepos", JSON.stringify(full.repos));
+      }
+      if (sync) this.set("syncAt", sync.at);
     })();
-    if (diff.length) this.derived = null;
+    const replaced = [...fresh].some(([k, r]) => this.raws.has(k) && this.raws.get(k)?.id !== r.id);
+    for (const r of fresh.values()) this.keepRaw(r);
+    for (const k of drop) this.raws.delete(k);
+    if (drop.size || replaced) {
+      this.stamps.clear();
+      for (const r of this.raws.values()) this.indexRaw(r);
+    }
+    const diff = [...fresh.keys(), ...drop];
+    if (teamChanged) this.people = nextTeam;
+    if (diff.length || teamChanged) this.derived = null;
     return diff;
+  }
+  /** Stored records that aren't in the list, although `expected` says that they should be. */
+  missing(list: Raw[], expected: (r: Raw) => boolean): Raw[] {
+    const listed = new Map(list.map((r) => [rawKey(r), r.id]));
+    return [...this.raws].filter(([k, r]) => listed.get(k) !== r.id && expected(r)).map(([, r]) => r);
   }
   /** When the stored copy of an issue or PR was last updated on GitHub. */
   stamp = (id: string) => this.stamps.get(id);
   setTeam(team: string[]) {
-    this.people = [...new Set([...team, this.me])];
-    this.set("team", JSON.stringify(this.people));
+    const people = [...new Set([...team, this.me])];
+    this.set("team", JSON.stringify(people));
+    this.people = people;
     this.derived = null;
   }
   get team() {

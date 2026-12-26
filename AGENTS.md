@@ -31,6 +31,7 @@ Look at UI changes in dark, light and at 390 px wide before you call them done.
 - GitHub allows 5,000 points an hour for everything the user's account does, the agents' `gh` included. Count what a query costs (`rateLimit { cost }`) before you add a field to one that runs every minute. GitHub keeps more than one counter and each answer shows one of them, so don't measure by comparing `remaining`.
 - Don't use GitHub's search to find changes: with `type: ISSUE` it answers with an empty list unless the query says `is:pr` or `is:issue`.
 - When the fragments in `src/server/github.ts` ask for something new, raise `SHAPE` in `sync.ts`.
+- Only a full read removes records. When you change what `fetchAll()` reads, change `missed` there too: it says which stored records should have come back.
 - A job type the running dispatcher doesn't know has to wait for its version (`DISPATCHER` and `DISPATCHER_TIDY` in `store.ts`). The server updates first, the box later, and what the old one can do must go on.
 - `src/server/derive.ts` is pure: GitHub's data in, items out.
 - Colour has meaning. Action colours (`--merge`, `--review`, …) are only for actions, plan colours only for plans.

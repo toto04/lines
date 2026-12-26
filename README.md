@@ -17,6 +17,15 @@ GitHub ──read──▶ Lines (Nayru, behind Cloudflare Access) ◀── you
 - **Page** (`src/web`): React.
 - **Dispatcher** (`src/dispatcher`): runs on Naydra and only connects outward. It starts T3 Code threads, passes your answers on, posts CodeRabbit's `review` and `resume` commands, asks people for the reviews you pick, asks them to look again when an agent has made the changes they wanted, and assigns you the issues that you hand over. It does nothing else on GitHub by itself.
 
+### The daily full read
+
+Once a day Lines reads every issue, every open pull request and those closed in the last 60 days. Only this read removes records from the copy: what was deleted, moved or renamed, and repos that are gone or left out by the settings.
+
+- **All or nothing.** If a page fails, or GitHub sends errors along with the data, or it suddenly lists no repos at all, nothing is saved or removed. The page shows the problem. Lines tries again after two minutes, then less and less often, up to once an hour, and the reads every minute go on in between.
+- **Missing from a list isn't enough.** Lines asks GitHub about each missing record by its id before it removes it. What still exists is read again, under its new address if it has one.
+- Older merged and closed pull requests aren't read again. They stay as long as their repo is in scope.
+- Your notes, runs, to-dos and questions stay, even when what they are about is gone.
+
 ## Agents that stay with a pull request
 
 An agent ends its turn when its work is posted. From then on Lines watches the pull request, which costs nothing, and writes to the same T3 Code thread when there is something to do (`src/server/follow.ts`).
