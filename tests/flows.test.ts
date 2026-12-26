@@ -483,15 +483,57 @@ describe("threads in T3 Code", () => {
     await x.tick();
     expect(x.thread(run).settled).toBe(true);
   });
-  test("a wake-up that waited for Naydra isn't sent once the pull request is merged", async () => {
+  test.each([2, 3])("a queued wake waits through a downgrade to version 1 and goes out on version %i", async (version) => {
+    const { x, run, k } = await merged();
+    x.online = false;
+    x.pr(k).checks = "FAILURE";
+    await x.tick(10);
+    expect(x.s.outbox()).toMatchObject([{ type: "wake", run }]);
+    expect(x.thread(run).running).toBe(false);
+    const heard = x.thread(run).heard.length;
+
+    x.addIssue("web#2");
+    const other = x.addPull({ author: "me" });
+    x.read();
+    const launch = await x.hand("work", "web#2");
+    const review = await x.hand("ask-review", other, { brief: "anna" });
+    x.version = 1;
+    const legacy = await x.lines.poll();
+    expect(legacy.jobs).toMatchObject([{ type: "launch", run: launch.id }]);
+    for (const j of legacy.jobs) await x.d.run(j);
+    for (let i = 0; i < 2; i++) {
+      const { jobs, watch } = await x.lines.poll();
+      expect(jobs).toEqual([]);
+      expect(watch).toMatchObject([{ run: launch.id }]);
+      await x.d.watch(watch);
+    }
+    expect(x.s.outbox()).toEqual(expect.arrayContaining([expect.objectContaining({ type: "wake", run })]));
+    expect(x.s.getRun(run)).toMatchObject({ state: "working", follow: { rounds: 1 } });
+    expect(x.thread(run).heard).toHaveLength(heard);
+
+    x.version = version;
+    const current = await x.lines.poll();
+    expect(current.jobs.map((j) => j.type).sort()).toEqual(version === 2 ? ["ask-review", "wake"] : ["ask-review", "assign", "wake"]);
+    for (const j of current.jobs) await x.d.run(j);
+    expect(x.s.getRun(review.id).state).toBe("reported");
+    expect(x.thread(run).running).toBe(true);
+    expect(x.thread(run).heard).toHaveLength(heard + 1);
+    expect((await x.lines.poll()).watch.map((w) => w.run)).toContain(run);
+  });
+  test("a wake-up held for an old dispatcher is dropped when its pull request is merged", async () => {
     const { x, run, k } = await merged();
     x.online = false;
     x.pr(k).checks = "FAILURE";
     await x.tick(10);
     expect(x.s.outbox().map((o) => o.type)).toEqual(["wake"]);
     const heard = x.thread(run).heard.length;
+    x.version = 1;
+    expect(await x.lines.poll()).toEqual({ jobs: [], watch: [] });
     x.end(k, "MERGED");
     await x.tick();
+    expect(x.s.getRun(run)).toMatchObject({ state: "reported", follow: null });
+    expect(x.s.outbox().some((o) => o.type === "wake")).toBe(false);
+    x.version = 3;
     x.online = true;
     await x.tick();
     expect(x.thread(run).heard).toHaveLength(heard);

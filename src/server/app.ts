@@ -8,7 +8,7 @@ import type { Run } from "../shared/types";
 import { Denied, type Role } from "./auth";
 import { follow, followTick, fullBrief, roleOf } from "./follow";
 import { handleMcp } from "./mcp";
-import { Conflict, NotFound, type Store } from "./store";
+import { Conflict, DISPATCHER, DISPATCHER_TIDY, NotFound, type Store } from "./store";
 import { rabbitTick } from "./sync";
 
 export interface Job {
@@ -106,18 +106,20 @@ export function createApp(o: AppOptions) {
   const read = async <T>(req: Request, s: z.ZodType<T>): Promise<T> => s.parse(await req.json());
 
   /** What the dispatcher should do now. Claims comments, because posting one twice would be visible to everybody. */
-  function jobs(): Job[] {
+  function jobs(version: number): Job[] {
     rabbitTick(store);
     followTick(store);
     const place = (k: string | null) => {
       const m = k ? /^([\w.-]+)#(\d+)$/.exec(k) : null;
       return m ? { repo: m[1], number: Number(m[2]) } : {};
     };
-    const { behind } = store.world().dispatcher;
+    const old = version < DISPATCHER;
+    const behind = version < DISPATCHER_TIDY;
     const now = new Date().toISOString();
     const out: Job[] = [];
     const last: Job[] = [];
     for (const x of store.outbox()) {
+      if (x.type === "wake" && old) continue;
       // Older servers left answers in the outbox when a run was cancelled.
       if (x.type === "say" && store.getRun(x.run).state === "cancelled") {
         store.sent(x.id);
@@ -142,7 +144,7 @@ export function createApp(o: AppOptions) {
         store.updateRun(r.id, { state: "working" });
         out.push({ type: "comment", id: r.id, run: r.id, text: r.brief, ...at });
       } else if (r.kind === "ask-review") {
-        if (store.world().dispatcher.old) continue;
+        if (old) continue;
         store.updateRun(r.id, { state: "working" });
         out.push({ type: "ask-review", id: r.id, run: r.id, text: r.brief, ...at });
       } else {
@@ -164,7 +166,8 @@ export function createApp(o: AppOptions) {
   async function poll(signal: AbortSignal, version: string) {
     store.set("dispatcherAt", new Date().toISOString());
     store.set("dispatcherV", version);
-    let list = jobs();
+    const clientVersion = Number(version);
+    let list = jobs(clientVersion);
     if (!list.length) {
       await new Promise<void>((done) => {
         const end = () => {
@@ -177,13 +180,22 @@ export function createApp(o: AppOptions) {
         signal.addEventListener("abort", end, { once: true });
       });
       if (signal.aborted) return { jobs: [], watch: [] };
-      list = jobs();
+      list = jobs(clientVersion);
     }
+    // A held wake hasn't started its round yet, so the idle checks would see the previous round.
+    const heldWakes = new Set(
+      clientVersion < DISPATCHER
+        ? store
+            .outbox()
+            .filter((x) => x.type === "wake")
+            .map((x) => x.run)
+        : [],
+    );
     return {
       jobs: list,
       watch: store
         .activeRuns()
-        .filter((r) => r.thread && r.state === "working")
+        .filter((r) => r.thread && r.state === "working" && !heldWakes.has(r.id))
         .map((r): Watched => ({ run: r.id, thread: r.thread as string, waiting: r.waiting, link: !!r.link })),
     };
   }
