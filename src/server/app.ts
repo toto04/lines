@@ -37,6 +37,7 @@ export interface Job {
   tried?: string;
   tries?: number;
   asks?: boolean;
+  threadRun?: string | null;
   /** A command timed out. Look for its outcome without sending it again. */
   checkOnly?: boolean;
   priorComments?: string[];
@@ -100,6 +101,7 @@ const Body = {
     asks: z.boolean().optional(),
     previous: z.iso.datetime().optional(),
     priorComments: z.array(z.string()).optional(),
+    threadRun: z.string().nullable().optional(),
   }),
   sent: z.object({
     id: z.string(),
@@ -193,7 +195,15 @@ export function createApp(o: AppOptions) {
         const round = x.type === "wake" && reviewEvidence && reviewsChanges(r) ? { ...place(r.pr), reviewRound: true } : {};
         // The dispatcher recognizes the message by its id when it has to look if it arrived.
         // An older dispatcher may have answered a question, which won't be in the history.
-        out.push({ ...job, ...round, text: `${x.text}\n\nMessage id: ${x.id}`, tried: x.tried, tries: x.tries, asks: x.asks ?? !!x.tried });
+        out.push({
+          ...job,
+          ...round,
+          text: `${x.text}\n\nMessage id: ${x.id}`,
+          tried: x.tried,
+          tries: x.tries,
+          asks: x.asks ?? !!x.tried,
+          threadRun: x.threadRun,
+        });
         if (blind && !x.tried) store.attempt(x.id);
       } else if (x.type === "stop") out.push(job);
       else if (behind || (x.notBefore && x.notBefore > now)) continue;
@@ -481,8 +491,8 @@ export function createApp(o: AppOptions) {
       only("agent");
       if (at === "GET /api/dispatch/poll") return json(await poll(req.signal, url.searchParams.get("v") ?? "1"));
       if (at === "POST /api/dispatch/attempt") {
-        const { id, asks, previous, priorComments } = await read(req, Body.attempt);
-        return json({ go: store.attempt(id, asks ?? false, previous, priorComments) });
+        const { id, asks, previous, priorComments, threadRun } = await read(req, Body.attempt);
+        return json({ go: store.attempt(id, asks ?? false, previous, { priorComments, threadRun }) });
       }
       if (at === "POST /api/dispatch/sent") {
         const s = await read(req, Body.sent);

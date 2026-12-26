@@ -2,6 +2,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import type { Observation } from "../dispatcher/dispatch";
 import { ACTIVE, connected, isActive, Model, pushedBy } from "../shared/logic";
 import type { Follow, Key, Note, Question, Run, RunKind, Task, World } from "../shared/types";
 import { derive, reviewers } from "./derive";
@@ -93,6 +94,7 @@ export interface Outgoing {
   tried?: string;
   tries?: number;
   asks?: boolean;
+  threadRun?: string | null;
   /** For `assign` and `settle`, which are tried again later and later, and for messages that may have arrived. */
   notBefore?: string;
   waits?: number;
@@ -441,14 +443,14 @@ export class Store {
    * Naydra begins a message or a command for GitHub now. From here on it counts as possibly done, until somebody knows
    * better. False: nobody wants it any more.
    */
-  attempt(i: string, asks?: boolean, previous?: string, priorComments?: string[]): boolean {
+  attempt(i: string, asks?: boolean, previous?: string, observed: Observation = {}): boolean {
     // Another poll may have handed out the same job. Only the dispatcher that advances its attempt can send it.
     const tried = new Date(Math.max(Date.now(), previous ? Date.parse(previous) + 1 : 0)).toISOString();
     const x = this.outbox().find((o) => o.id === i);
     if (x) {
       if (x.tried !== previous) return false;
       const { notBefore: _, ...rest } = x;
-      this.put("outbox", { ...rest, tried, tries: (x.tries ?? 0) + 1, asks } as Outgoing);
+      this.put("outbox", { ...rest, tried, tries: (x.tries ?? 0) + 1, asks, threadRun: observed.threadRun } as Outgoing);
       return true;
     }
     const r = this.maybeRun(i);
@@ -465,7 +467,7 @@ export class Store {
       this.updateRun(i, { state: "reported", summary: "The pull request was closed in the meantime." });
       return false;
     }
-    const prior = r.kind === "rabbit-trigger" && r.state === "queued" ? { priorComments } : {};
+    const prior = r.kind === "rabbit-trigger" && r.state === "queued" ? { priorComments: observed.priorComments } : {};
     this.updateRun(i, { state: "working", tried, tries: (r.tries ?? 0) + 1, notBefore: null, ...prior });
     return true;
   }

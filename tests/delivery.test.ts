@@ -46,8 +46,8 @@ class Rig {
       poll: () => this.call("GET", `poll?v=${this.version}`) as never,
       update: async (u) => void (await this.call("POST", "update", u)),
       sent: async (id, busy, error) => void (await this.call("POST", "sent", { id, busy, error })),
-      attempt: async (id, asks, previous, priorComments) =>
-        ((await this.call("POST", "attempt", { id, asks, previous, priorComments })) as { go: boolean }).go,
+      attempt: async (id, asks, previous, observed) =>
+        ((await this.call("POST", "attempt", { id, asks, previous, ...observed })) as { go: boolean }).go,
       unclear: async (id, how) => void (await this.call("POST", "sent", { id, unclear: how })),
     };
     this.d = this.restart();
@@ -522,6 +522,18 @@ describe("a message for a thread", () => {
     expect(x.s.world().notes).toMatchObject([{ run: id, kind: "warning", text: expect.stringContaining("your answer") }]);
     expect(x.run(id).state).toBe("working");
   });
+  test("an answer may have satisfied a T3 Code question that appeared after the status check", async () => {
+    const x = new Rig();
+    const id = await x.answer();
+    x.thread = { running: true, waiting: false, shows: false };
+    x.missed = ["sent"];
+    await x.turn();
+    x.restart();
+    x.thread.running = false;
+    for (let i = 0; i < 4; i++) await x.turn();
+    expect([x.heard.length, x.s.outbox().length]).toEqual([1, 0]);
+    expect(x.s.world().notes).toMatchObject([{ run: id, kind: "warning", text: expect.stringContaining("your answer") }]);
+  });
   test("a thread deleted after a possible delivery leaves the message outcome unknown", async () => {
     const x = new Rig();
     const id = await x.answer();
@@ -606,11 +618,11 @@ test("a wake passes on the first commit of its round only if it's from right bef
 });
 
 describe("the T3 Code commands", () => {
-  const t3 = (o: { status?: string; messages?: { role: string; text: string }[]; error?: string }) =>
+  const t3 = (o: { status?: string; run?: string; messages?: { role: string; text: string }[]; error?: string }) =>
     new T3({
       exec: async () => {
         if (o.error) throw new Error(o.error);
-        const thread = { status: o.status ?? "completed", activeRunId: null, pendingRequestCount: 0 };
+        const thread = { status: o.status ?? "completed", activeRunId: null, latestRunId: o.run, pendingRequestCount: 0 };
         return JSON.stringify({ thread, messages: o.messages ?? [] });
       },
     });
@@ -632,6 +644,9 @@ describe("the T3 Code commands", () => {
     expect(await t3({ status: "running" }).heard("th", "o1")).toBe("later");
     // Longer than what was read.
     expect(await t3({ messages: Array(500).fill({ role: "assistant", text: "Hm." }) }).heard("th", "o1")).toBe("never");
+  });
+  test("a newer run can have had a hidden question, even when the thread is free again", async () => {
+    expect(await t3({ run: "second" }).heard("th", "o1", "first")).toBe("never");
   });
 });
 

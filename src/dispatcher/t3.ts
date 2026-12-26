@@ -19,6 +19,7 @@ export interface ThreadStatus {
   running: boolean;
   /** It shows a question or a confirmation. */
   waiting: boolean;
+  latestRunId?: string | null;
   /** Opens it in T3 Code. */
   link: string | null;
   failed: boolean;
@@ -32,7 +33,7 @@ export interface Threads {
   find(l: Lost): Promise<string | null>;
   say(thread: string, text: string): Promise<void>;
   /** Whether a message with this text in it has arrived. */
-  heard(thread: string, mark: string): Promise<Seen>;
+  heard(thread: string, mark: string, previousRun?: string | null): Promise<Seen>;
   status(thread: string): Promise<ThreadStatus>;
   /** Takes it off the active list. False if this version of T3 Code can't. */
   settle(thread: string): Promise<boolean>;
@@ -77,7 +78,7 @@ const SLACK = 10 * 60_000;
 const LOOK_BACK = 500;
 
 interface Shown {
-  thread: { status: string; activeRunId: string | null; pendingRequestCount: number; link?: string };
+  thread: { status: string; activeRunId: string | null; latestRunId?: string | null; pendingRequestCount: number; link?: string };
   messages: { role: string; text: string }[];
 }
 interface Listed {
@@ -184,10 +185,12 @@ export class T3 implements Threads {
    * T3 Code doesn't show a message that still waits behind another turn, so a busy thread proves nothing. When the thread
    * is free, everything that was queued has had its turn.
    */
-  async heard(thread: string, mark: string): Promise<Seen> {
+  async heard(thread: string, mark: string, previousRun?: string | null): Promise<Seen> {
     const d = await this.show(thread, LOOK_BACK);
     if (d.messages.some((m) => m.role === "user" && m.text.trimEnd().endsWith(`\n\nMessage id: ${mark}`))) return "yes";
     if (busy(d)) return "later";
+    // A turn that started after the status check may have asked a question that this message answered.
+    if (previousRun !== undefined && d.thread.latestRunId !== previousRun) return "never";
     return d.messages.length < LOOK_BACK ? "no" : "never";
   }
   async settle(thread: string) {
@@ -206,6 +209,7 @@ export class T3 implements Threads {
     return {
       running: busy(d),
       waiting: pendingRequestCount > 0,
+      latestRunId: d.thread.latestRunId,
       link: d.thread.link?.startsWith("https://") ? d.thread.link : null,
       failed: status !== "completed",
       last: d.messages.filter((m) => m.role === "assistant").at(-1)?.text ?? null,

@@ -6,10 +6,10 @@ import { signature, type Threads } from "./t3.ts";
 export interface Lines {
   poll(): Promise<{ jobs: Job[]; watch: Watched[] }>;
   /**
-   * Puts an attempt on record right before it's made. False: it isn't wanted any more. `asks`: the thread shows a question,
-   * so the message will answer it.
+   * Puts an attempt on record right before it's made. False: it isn't wanted any more. `asks`: the message may answer a
+   * question that T3 Code won't show in history.
    */
-  attempt(id: string, asks?: boolean, previous?: string, priorComments?: string[]): Promise<boolean>;
+  attempt(id: string, asks?: boolean, previous?: string, observed?: Observation): Promise<boolean>;
   /** An attempt may have worked. `later`: worth another look. `never`: nobody can tell any more. */
   unclear(id: string, how: "later" | "never"): Promise<void>;
   update(u: {
@@ -56,10 +56,13 @@ interface Attempt {
   /** When it last mattered. An attempt that Lines has dropped isn't offered again, so it gets old. */
   seen: number;
 }
-interface Ready {
+export interface Observation {
+  priorComments?: string[];
+  threadRun?: string | null;
+}
+interface Ready extends Observation {
   asks: boolean;
   base?: string;
-  priorComments?: string[];
 }
 
 /** The only comments the dispatcher posts by itself. Anything else goes through an agent. */
@@ -209,7 +212,7 @@ export class Dispatcher {
     };
     this.attempts.set(j.id, a);
     // If the answer gets lost, Lines has an attempt on record that was never made. `none` remembers that.
-    if (!(await this.lines.attempt(j.id, ready.asks, j.tried, ready.priorComments))) {
+    if (!(await this.lines.attempt(j.id, ready.asks, j.tried, { priorComments: ready.priorComments, threadRun: ready.threadRun }))) {
       this.attempts.delete(j.id);
       return false;
     }
@@ -402,19 +405,19 @@ export class Dispatcher {
     }
     return this.deliver(j, {
       ready: async () => {
-        const { running, waiting } = await status();
+        const { running, waiting, latestRunId } = await status();
         // The user may be talking to it, and a message to a thread that shows a question would answer the question.
         if (j.type === "wake" && running) {
           await this.lines.sent(j.id, true);
           this.forget(j.id);
           return false;
         }
-        return { asks: waiting, base: await this.readRoundBase(j) };
+        return { asks: running || waiting, threadRun: latestRunId, base: await this.readRoundBase(j) };
       },
       send: () => this.t3.say(thread, text),
       look: async (a) => {
         // Lines puts the job's id into the text.
-        const seen = await this.t3.heard(thread, j.id).catch((e: unknown): Seen => {
+        const seen = await this.t3.heard(thread, j.id, j.threadRun).catch((e: unknown): Seen => {
           if (GONE.test(say(e))) return "never";
           throw e;
         });
