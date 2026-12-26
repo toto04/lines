@@ -1,5 +1,21 @@
 /** What everything means. No drawing and no I/O: the server, the widgets, the MCP and the page all use this file. */
-import type { Action, Follow, Issue, Item, Key, Plan, Pull, Review, Run, RunKind, Talk, Task, Widget, World } from "./types";
+import type {
+  Action,
+  Follow,
+  Issue,
+  Item,
+  Key,
+  OpenRoadmapRoot,
+  Plan,
+  Pull,
+  Review,
+  Run,
+  RunKind,
+  Talk,
+  Task,
+  Widget,
+  World,
+} from "./types";
 
 const HOUR = 36e5;
 const MIN = 60_000;
@@ -81,14 +97,17 @@ export class Model {
   readonly now: number;
   readonly pulls: Pull[] = [];
   readonly issues: Issue[] = [];
+  private openRoots = new Map<Key, OpenRoadmapRoot>();
   private opens = new Map<Key, Key[]>();
   private solvers = new Map<Key, Pull[]>();
   private mentions = new Map<Key, Key[]>();
+  private depthCache: Map<Key, number> | null = null;
   private lineCache = new Map<string, Stop[]>();
   private needCache = new Map<Key, Need | null>();
 
   constructor(readonly w: World) {
     this.now = +new Date(w.now);
+    for (const r of w.openRoots ?? []) this.openRoots.set(r.key, r);
     for (const p of w.plans) this.plans.set(p.id, p);
     for (const t of w.tasks) this.tasks.set(t.id, t);
     for (const r of w.runs) this.runs.set(r.id, r);
@@ -125,9 +144,10 @@ export class Model {
   };
   task = (k: Key) => (k.startsWith("task:") ? this.tasks.get(k.slice(5)) : undefined);
   run = (k: Key) => (k.startsWith("run:") ? this.runs.get(k.slice(4)) : undefined);
+  openRoot = (k: Key) => this.openRoots.get(k);
   isOpen = (k: Key) => {
     const i = this.byKey.get(k);
-    return !!i && (i.type === "issue" ? i.open : i.state === "open");
+    return i ? (i.type === "issue" ? i.open : i.state === "open") : this.openRoots.has(k);
   };
   solving = (k: Key) => this.solvers.get(k) ?? [];
   mentionedBy = (k: Key) => this.mentions.get(k) ?? [];
@@ -137,20 +157,19 @@ export class Model {
   title(k: Key): string | undefined {
     if (k.startsWith("plan:")) return this.plans.get(k.slice(5))?.name;
     if (k.startsWith("person:")) return k.slice(7);
-    return this.task(k)?.title ?? this.run(k)?.title ?? this.byKey.get(k)?.title;
+    return this.task(k)?.title ?? this.run(k)?.title ?? this.byKey.get(k)?.title ?? this.openRoot(k)?.title;
   }
   planOf(k: Key): string | undefined {
     if (k.startsWith("plan:")) return k.slice(5);
     const r = this.run(k);
     if (r) return r.on ? this.planOf(r.on) : undefined;
-    return this.task(k)?.plan ?? this.byKey.get(k)?.plan;
+    return this.task(k)?.plan ?? this.byKey.get(k)?.plan ?? this.openRoot(k)?.plan;
   }
 
   state(i: Issue): IssueState {
     if (!i.open) return "done";
     if (this.solving(i.key).some((p) => p.state === "open")) return "pr";
-    const waits = this.w.tasks.some((t) => t.state !== "done" && t.gates.includes(i.key));
-    return waits || this.blockers(i).length ? "blocked" : "ready";
+    return this.gatesOn(i.key).length || this.blockers(i).length ? "blocked" : "ready";
   }
 
   /** Every open issue that can't finish before this one. */
@@ -169,15 +188,28 @@ export class Model {
     return seen.size;
   }
 
-  private depth(i: Issue, seen: Key[] = []): number {
-    if (seen.includes(i.key)) return 0;
-    return Math.max(
-      0,
-      ...this.blockers(i).map((b) => {
+  private depths(): Map<Key, number> {
+    if (this.depthCache) return this.depthCache;
+    const depths = new Map<Key, number>();
+    const visiting = new Set<Key>();
+    const visit = (i: Issue): number => {
+      const hit = depths.get(i.key);
+      if (hit !== undefined) return hit;
+      if (visiting.has(i.key)) return 0;
+      visiting.add(i.key);
+      let depth = 0;
+      for (const b of this.blockers(i)) {
         const x = this.issue(b);
-        return x ? 1 + this.depth(x, [...seen, i.key]) : 1;
-      }),
-    );
+        depth = Math.max(depth, 1 + (x ? visit(x) : 0));
+      }
+      visiting.delete(i.key);
+      depths.set(i.key, depth);
+      return depth;
+    };
+    // Count the edge that loops back, then stop there. Visit in world order so the first plan opened doesn't decide where to stop.
+    for (const i of this.issues) visit(i);
+    this.depthCache = depths;
+    return depths;
   }
 
   /** A plan's issues in travel order: done, being solved, can start, blocked. */
@@ -187,7 +219,7 @@ export class Model {
     const o = { done: 0, pr: 1, ready: 2, blocked: 3 };
     const l = this.issues
       .filter((i) => i.tree && i.plan === plan)
-      .map((issue) => ({ issue, state: this.state(issue), depth: this.depth(issue) }))
+      .map((issue) => ({ issue, state: this.state(issue), depth: this.depths().get(issue.key) ?? 0 }))
       .sort(
         (a, b) =>
           o[a.state] - o[b.state] ||
@@ -236,13 +268,14 @@ export class Model {
     if (this.approved(p)) {
       const by = p.reviews.filter((r) => r.state === "APPROVED" && this.w.team.includes(r.by));
       const how = by.length && by.every((r) => r.commit && r.commit !== p.head) ? "approved before the newest commits" : "approved";
-      return open
-        ? A("fix", "Answer", `${how}, with ${plural(open, "open comment")}`)
-        : A(
-            "merge",
-            "Merge",
-            p.checks === "PENDING" ? `${how}, checks are running` : p.checks ? `${how}, checks pass` : `${how}, no checks`,
-          );
+      if (open) return A("fix", "Answer", `${how}, with ${plural(open, "open comment")}`);
+      const gates = this.gatesOn(p.key);
+      if (gates.length) return A("wait", "Waiting", `waits on ${gates.map((t) => t.title).join(", ")}`, []);
+      return A(
+        "merge",
+        "Merge",
+        p.checks === "PENDING" ? `${how}, checks are running` : p.checks ? `${how}, checks pass` : `${how}, no checks`,
+      );
     }
     if (p.threads) return A("fix", "Answer", plural(open, "open comment"));
     if (p.rabbit?.open) return A("fix", "Answer rabbit", `${plural(p.rabbit.open, "CodeRabbit comment")} open`);
@@ -276,7 +309,7 @@ export class Model {
   }
   /** What the agent on a PR does about its need. Nothing: it's still yours. */
   private handled(p: Pull, n: Need): { on: string; why: string } | null {
-    if (!["fix", "review", "ask", "merge"].includes(n.act)) return null;
+    if (!["fix", "review", "ask", "merge", "wait"].includes(n.act)) return null;
     const r = this.agentsOn(p.key).find((x) => x.pr === p.key && (x.kind === "review") === (n.act === "review"));
     if (!r) return null;
     if (asks(r)) return { on: AGENT, why: "needs your answer first" };
@@ -366,6 +399,9 @@ export class Model {
         else if (p.author === u) parked.push(x);
         else if (p.requested.includes(u) && n.act === "draft")
           wait.push({ ...x, act: "wait", on: p.author, why: "has to finish the draft" });
+      } else if (n.act === "wait") {
+        // The to-do holds up the merge, not the agent that still works on it.
+        if (p.author === u || asked) wait.push({ ...x, ...(u === this.w.me ? this.handled(p, n) : null) });
       } else if (n.by.includes(u)) {
         // Somebody else wanted changes, but this one hasn't read it yet.
         if (n.verb === "Look again" && !p.reviews.some((r) => r.by === u))
@@ -556,6 +592,7 @@ export class Model {
       .sort((a, b) => b.weight - a.weight);
   }
 
+  gatesOn = (k: Key) => this.w.tasks.filter((t) => t.state !== "done" && t.gates.includes(k));
   tasksOn = (k: Key) => this.w.tasks.filter((t) => t.from === k || t.gates.includes(k));
   runsOn = (k: Key) => this.w.runs.filter((r) => (r.on === k || r.pr === k) && r.kind !== "ask-review");
   /** Logins whose review request is on its way to GitHub. */
@@ -592,8 +629,8 @@ export class Model {
       this.line(plan)
         .filter((s) => s.state !== "done")
         .flatMap((s) => this.blockers(s.issue))
-        .map((b) => this.byKey.get(b)?.plan ?? plan)
-        .filter((p) => p !== plan),
+        .map((b) => this.planOf(b))
+        .filter((p): p is string => !!p && p !== plan && this.plans.has(p)),
     );
   }
 

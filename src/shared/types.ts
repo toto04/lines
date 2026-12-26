@@ -219,6 +219,12 @@ export interface Note {
   created: string;
 }
 
+export interface OpenRoadmapRoot {
+  key: Key;
+  title: string;
+  plan: string;
+}
+
 export interface World {
   /** Whose dashboard this is. */
   me: string;
@@ -234,6 +240,8 @@ export interface World {
   awaySince: string;
   plans: Plan[];
   items: Item[];
+  /** Roadmap issues may block work even though they are left out of the item list. */
+  openRoots?: OpenRoadmapRoot[];
   /** People who can be asked for a review, the busiest reviewers first. */
   team: string[];
   /** Who has reviewed in each repo lately, most often first. */

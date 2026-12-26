@@ -10,7 +10,7 @@ import { followTick } from "../src/server/follow";
 import type { Store } from "../src/server/store";
 import { rabbitTick } from "../src/server/sync";
 import { isActive } from "../src/shared/logic";
-import type { Run } from "../src/shared/types";
+import type { Run, Widget } from "../src/shared/types";
 import { issue, pull, store } from "./helpers";
 
 type P = Omit<NonNullable<Parameters<typeof pull>[1]>, "reviews" | "threads"> & {
@@ -142,8 +142,18 @@ class Sim {
     );
     return { status: res.status, body: (await res.json()) as unknown };
   }
+  /** For tools that answer with data. */
+  async mcpData<T>(name: string, args: unknown): Promise<T> {
+    return JSON.parse(await this.mcp(name, args)) as T;
+  }
   async mcp(name: string, args: unknown) {
-    const { body } = await this.call("POST", "/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
+    const { status, body } = await this.call("POST", "/mcp", {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name, arguments: args },
+    });
+    expect(status).toBe(200);
     const { result } = body as { result: { content: { text: string }[]; isError?: boolean } };
     expect(result.isError).toBeFalsy();
     return result.content[0]?.text ?? "";
@@ -939,6 +949,38 @@ describe("the user's own work, and other people's", () => {
     await x.tick();
     expect(x.where("web#1")).toEqual([]);
   });
+  test.each([
+    ["configured", "admin#207", "assoc"],
+    ["automatically detected", "web#50", "web-50"],
+  ])("closing the %s roadmap root releases an issue in another plan", async (_kind, root, plan) => {
+    const x = new Sim();
+    const title = "Roadmap for imports";
+    x.issues.set(root, { title, subs: 3 });
+    const ownChild = "web#51";
+    x.addIssue(ownChild, { parent: root, blockedBy: [root] });
+    x.addIssue("web#52", { parent: root });
+    x.addIssue("web#53", { parent: root });
+    const dependent = "web#1";
+    x.addIssue(dependent, { blockedBy: [root] });
+    x.read();
+    const m = x.s.model();
+    expect(m.byKey.has(root)).toBe(false);
+    expect(m.line(plan).map((s) => s.issue.key)).toEqual(["web#52", "web#53", ownChild]);
+    expect(m.widget().plans).toContainEqual(expect.objectContaining({ id: plan, total: 3, blocked: 1 }));
+    expect(m.waitsOn("people")).toEqual([plan]);
+    for (const key of [ownChild, dependent]) {
+      expect(x.where(key)).toEqual([]);
+      expect(await x.mcpData("lines_context", { key })).toMatchObject({
+        state: "blocked",
+        waitsOn: [{ key: root, title, open: true }],
+      });
+    }
+
+    x.issues.set(root, { title, subs: 3, open: false });
+    await x.tick();
+    expect(x.where(dependent)).toEqual(["ready"]);
+    expect(await x.mcpData("lines_context", { key: dependent })).toMatchObject({ state: "ready", waitsOn: [] });
+  });
   test("an approved pull request isn't held up by an answer nobody reacts to, or by a stranger", async () => {
     const x = new Sim();
     const k = x.addPull({ author: "me" });
@@ -966,6 +1008,70 @@ describe("the user's own work, and other people's", () => {
     x.push(k);
     await x.tick();
     expect(x.why(k)).toMatchObject({ verb: "Merge", why: "approved before the newest commits, checks pass" });
+  });
+  test("an approved pull request can be merged when all its to-dos are done", async () => {
+    const x = new Sim();
+    const k = x.addPull({ author: "me", decision: "APPROVED" });
+    const issueKey = "web#1";
+    x.addIssue(issueKey);
+    x.read();
+    const add = (title: string, who: string) =>
+      x.mcpData<{ id: string }>("lines_todo", { title, who, why: "A required check", on: k, gates: [k, issueKey] });
+    const manual = await add("Verify the import", "You");
+    await x.tick(1);
+    const external = await add("Confirm the date", "Anna");
+    const widget = async () => (await x.call("GET", "/api/widget")).body as Widget;
+    const need = () => {
+      const m = x.s.model();
+      const p = m.pull(k);
+      if (!p) throw new Error(`Missing ${k}`);
+      return m.need(p);
+    };
+    const blocked = async (why: string) => {
+      expect(need()).toMatchObject({ act: "wait", why });
+      expect(x.where(k)).toEqual(["wait"]);
+      expect(x.where(issueKey)).toEqual([]);
+      expect(x.why(k).why).toBe(why);
+      const w = await widget();
+      expect(w.counts.merge).toBeUndefined();
+      expect(w.next.some((d) => d.key === k)).toBe(false);
+      expect(await x.mcpData("lines_context", { key: k })).toMatchObject({ needs: { action: "Waiting", why } });
+    };
+    await blocked("waits on Confirm the date, Verify the import");
+    await x.press(`tasks/${external.id}`, { state: "asked" });
+    await x.press(`tasks/${manual.id}`, { state: "done" });
+    await blocked("waits on Confirm the date");
+    await x.press(`tasks/${external.id}`, { state: "done" });
+    expect(need()).toMatchObject({ act: "merge" });
+    expect(x.where(k)).toEqual(["todo"]);
+    expect(x.where(issueKey)).toEqual(["ready"]);
+    expect(x.why(k).verb).toBe("Merge");
+    expect(await widget()).toMatchObject({ counts: { merge: 1 }, next: [{ key: k, action: "merge" }] });
+    expect(await x.mcpData("lines_context", { key: k })).toMatchObject({ needs: { action: "Merge" } });
+  });
+  test("a pull request that waits on a to-do is with the agent while one works on it", async () => {
+    const x = new Sim();
+    const k = x.addPull({ author: "me", decision: "APPROVED" });
+    x.read();
+    const { id } = await x.mcpData<{ id: string }>("lines_todo", { title: "Verify the import", who: "You", why: "A check", on: k, gates: [k] });
+    const run = (await x.hand("work", k)).id;
+    expect(x.where(k)).toEqual(["agents"]);
+    expect(x.why(k).why).toBe("starts when Naydra takes it");
+    await x.tick();
+    expect(x.where(k)).toEqual(["agents"]);
+    expect(x.why(k).why).toBe("is still working on it");
+    expect(x.where(`task:${id}`)).toEqual(["todo"]);
+    // Its turn is over. The to-do isn't.
+    x.report(run);
+    await x.tick();
+    expect(x.where(k)).toEqual(["wait"]);
+    expect(x.why(k)).toMatchObject({ why: "waits on Verify the import" });
+    expect(x.why(k).on).toBeUndefined();
+    // A gate holds up the merge. What the pull request needs before that can go on.
+    x.pr(k).checks = "FAILURE";
+    await x.tick();
+    expect(x.where(k)).toEqual(["todo"]);
+    expect(x.why(k).verb).toBe("Fix checks");
   });
   test("a draft that an agent works on is with the agents, not among what can wait", async () => {
     const x = new Sim();

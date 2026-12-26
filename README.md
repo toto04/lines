@@ -52,6 +52,8 @@ An agent ends its turn when its work is posted. From then on Lines watches the p
 - An agent can ask or report before Naydra has registered its thread. Lines keeps the question or report when the thread arrives.
 - An agent that is cancelled, or whose issue or pull request is closed, while Naydra starts it is told to stop.
 - Cancelling a run keeps its question history and drops answers that Naydra hasn't picked up yet.
+- A to-do can hold up an issue or a pull request. A pull request that could otherwise be merged shows what it waits on until all those to-dos are done.
+- An open roadmap issue still holds up any issue that GitHub says is blocked by it. The roadmap stays out of the plan's issue count.
 - **Threads in T3 Code are settled** when their pull request is merged or closed, or, without one, when their issue is closed. A thread that is busy is left alone until it's free, and a new message brings it back. This needs T3 Code 0.1.18 on Naydra. Until then the threads wait in line.
 - What waited while Naydra was off and has become pointless isn't sent any more.
 - CodeRabbit commands go out one at a time and wait for its rate limit to lift. If a pull request closes or merges while its command is waiting, Lines drops that command and says why.

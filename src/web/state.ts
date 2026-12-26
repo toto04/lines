@@ -115,7 +115,9 @@ export function select(key: Key, o: { from?: Element | null; history?: boolean; 
   const at = o.history ? s.at : trail.length - 1;
   const run = m.run(key);
   if (run && !run.seen && ["reported", "watching", "failed"].includes(run.state)) void send(`runs/${run.id}/seen`);
-  const plan = s.view === "plans" ? m.planOf(key) : undefined;
+  const its = s.view === "plans" ? m.planOf(key) : undefined;
+  // A roadmap issue without any others names a plan that isn't there.
+  const plan = its && m.plans.has(its) ? its : undefined;
   const done = () => {
     set({ sel: key, trail, at, sheet: !o.quiet, find: false, ...(plan ? { plan } : {}) });
     hash();

@@ -2,7 +2,7 @@
 import { AnimatePresence, animate, type MotionValue, motion, useIsPresent, useMotionValue } from "motion/react";
 import { type ReactNode, type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { age, asks, doing, isActive, type Model, plural, refText, uniq } from "../../shared/logic";
-import type { Action, Issue, Key, Pull, RunKind, Task } from "../../shared/types";
+import type { Action, Issue, Key, OpenRoadmapRoot, Pull, RunKind, Task } from "../../shared/types";
 import { back, calm, close, send, set, toast, useModel, useUI } from "../state";
 import { face, KIND, PullLine, RunCard } from "../views/Agents";
 import {
@@ -440,10 +440,7 @@ function PullBody({ p }: { p: Pull }) {
   const opens = uniq(p.closes.flatMap(m.dependents));
   const road = m.plans.get(p.plan)?.road;
   const steps: Step[] = [
-    ...m
-      .tasksOn(p.key)
-      .filter((t) => t.gates.includes(p.key) && t.state !== "done")
-      .map((t) => ({ k: `task:${t.id}`, rel: `needs an answer from ${t.who}`, dash: true })),
+    ...m.gatesOn(p.key).map((t) => ({ k: `task:${t.id}`, rel: `needs an answer from ${t.who}`, dash: true })),
     { k: p.key, rel: `this pull request, ${refText(p.key)}`, me: true },
     ...p.closes.map((c) => ({ k: c, rel: "closes" })),
     ...opens.slice(0, 6).map((d) => ({ k: d, rel: "then opens the way to", dash: true })),
@@ -528,7 +525,7 @@ function IssueBody({ i }: { i: Issue }) {
   const m = useModel();
   const st = m.state(i);
   const tasks = m.tasksOn(i.key).filter((t) => t.state !== "done");
-  const gates = tasks.filter((t) => t.gates.includes(i.key));
+  const gates = m.gatesOn(i.key);
   const blockers = m.blockers(i);
   const waits = blockers.length + gates.length;
   const B: Record<typeof st, [Action, string, string]> = {
@@ -636,6 +633,29 @@ function IssueBody({ i }: { i: Issue }) {
     </>
   );
 }
+/** An open roadmap issue has no item of its own, but others wait on it. */
+function RootBody({ r }: { r: OpenRoadmapRoot }) {
+  const m = useModel();
+  const steps: Step[] = [
+    { k: r.key, rel: `this roadmap issue, ${refText(r.key)}`, me: true },
+    ...m.dependents(r.key).map((d) => ({ k: d, rel: "then opens the way to", dash: true })),
+    ...(m.plans.has(r.plan) ? [{ k: `plan:${r.plan}`, rel: "the plan it describes" }] : []),
+  ];
+  return (
+    <>
+      <Kind>
+        <span className="glyph">
+          <Mark k={r.key} />
+        </span>
+        Roadmap issue {refText(r.key)}
+      </Kind>
+      <h2>{r.title}</h2>
+      <Block title="How it connects" side={m.behind(r.key) > 1 && `${m.behind(r.key)} wait on it`}>
+        <Route steps={steps} />
+      </Block>
+    </>
+  );
+}
 function Related({ m, k, not }: { m: Model; k: Key; not: Key[] }) {
   const l = uniq([...(m.pull(k)?.refs ?? []), ...m.mentionedBy(k)])
     .filter((x) => !not.includes(x))
@@ -688,6 +708,8 @@ function Body({ k }: { k: Key }) {
         )}
       </>
     );
+  const root = m.openRoot(k);
+  if (root) return <RootBody r={root} />;
   const i = m.byKey.get(k);
   if (!i) return <p className="empty">This isn’t in Lines any more.</p>;
   return i.type === "pull" ? <PullBody p={i} /> : <IssueBody i={i} />;

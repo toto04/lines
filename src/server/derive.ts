@@ -1,6 +1,6 @@
 /** Turns GitHub's data into items with a plan, a CodeRabbit state and a short text. Pure functions. */
 import { MIN_SUB_ISSUES, type PlanConfig, ROADS, SPARE_COLORS, STREAMS } from "../../config/plans";
-import type { Finding, Item, Plan, Pull, Rabbit, RabbitState, Review, Talk } from "../shared/types";
+import type { Finding, Item, OpenRoadmapRoot, Plan, Pull, Rabbit, RabbitState, Review, Talk } from "../shared/types";
 import { LATEST, type Raw, type RawIssue, type RawPull, type RawThread, rawKey } from "./raw";
 
 const RABBIT = "coderabbitai";
@@ -201,7 +201,7 @@ function mentions(p: RawPull, known: Map<string, Raw>): string[] {
   return [...out];
 }
 
-export function derive(raws: Raw[], team: string[] = [], now = Date.now()): { plans: Plan[]; items: Item[] } {
+export function derive(raws: Raw[], team: string[] = [], now = Date.now()): { plans: Plan[]; items: Item[]; openRoots: OpenRoadmapRoot[] } {
   const known = new Set(team);
   const all = new Map(raws.map((r) => [rawKey(r), r]));
   const roads: (PlanConfig & { auto?: boolean })[] = [...ROADS];
@@ -341,10 +341,15 @@ export function derive(raws: Raw[], team: string[] = [], now = Date.now()): { pl
       warning: open ? warning(r.body) : null,
     });
   }
-  // Items in the kept set can point at ones that were dropped. The page needs every blocker to be there.
+  const openRoots = new Map<string, OpenRoadmapRoot>();
+  for (const [key, plan] of rootPlan) {
+    const r = all.get(key);
+    if (r?.__typename === "Issue" && r.state === "OPEN") openRoots.set(key, { key, title: shortTitle(r.title), plan });
+  }
+  // Keep the open roots that hold up work even though they have no item of their own.
   const kept = new Set(items.map((i) => i.key));
   for (const i of items) {
-    if (i.type === "issue") i.blockedBy = i.blockedBy.filter((b) => kept.has(b));
+    if (i.type === "issue") i.blockedBy = i.blockedBy.filter((b) => kept.has(b) || openRoots.has(b));
     else {
       i.closes = i.closes.filter((c) => kept.has(c));
       i.refs = i.refs.filter((c) => kept.has(c));
@@ -355,5 +360,5 @@ export function derive(raws: Raw[], team: string[] = [], now = Date.now()): { pl
     ...roads.map((p): Plan => ({ id: p.id, name: p.name, code: p.code, road: true, color: p.color, root: p.roots?.[0] })),
     ...STREAMS.map((p): Plan => ({ id: p.id, name: p.name, code: p.code, road: false })),
   ].filter((p) => used.has(p.id));
-  return { plans, items };
+  return { plans, items, openRoots: [...openRoots.values()] };
 }
