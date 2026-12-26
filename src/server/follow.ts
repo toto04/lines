@@ -5,7 +5,7 @@
  * Only the team and CodeRabbit can wake an agent (see `Talk`), and a message never quotes what they wrote: anybody can
  * comment on a public repo, and an agent on Naydra can push.
  */
-import { keyUrl, type Model } from "../shared/logic";
+import { isActive, keyUrl, type Model } from "../shared/logic";
 import type { Follow, Pull, Run } from "../shared/types";
 import type { Store } from "./store";
 
@@ -26,6 +26,7 @@ export const follow = (as: Follow["as"], o: Partial<Follow> = {}): Follow => ({
   failed: null,
   clash: null,
   nudge: null,
+  asked: false,
   rounds: 0,
   ...o,
 });
@@ -53,6 +54,7 @@ export function news(m: Model, p: Pull, f: Follow): string[] {
     }
     for (const t of p.talk)
       if (t.kind === "thread" && t.from === me && t.last !== me && t.at > f.since) out.push(`${t.last} answered in your thread: ${t.url}`);
+    if (m.askedAgain(p) && !f.asked) out.push(`${p.author} asks for another look`);
     if (f.nudge) out.push("The agent that looks after this pull request has answered. Its comments carry my name");
     return out;
   }
@@ -136,6 +138,26 @@ export function followTick(store: Store, at = Date.now()) {
     store.updateRun(r.id, { pr: p.key, ...(late ? { state: "watching" as const } : {}) });
   }
 
+  // What waited for Naydra while it was off can be pointless by the time it's back.
+  const closed = (k: string | null) => (k ? m.pull(k)?.state : undefined) ?? "open";
+  for (const x of store.outbox()) {
+    if (x.type !== "wake") continue;
+    const r = store.getRun(x.run);
+    if (closed(r.pr) === "open") continue;
+    store.sent(x.id);
+    if (isActive(r)) store.updateRun(r.id, { state: "reported", follow: null });
+  }
+  for (const r of store.activeRuns()) {
+    if (r.state !== "queued" || r.thread) continue;
+    const how = ["review", "look-after", "rabbit-fix", "ask-review"].includes(r.kind)
+      ? closed(r.on)
+      : r.kind === "work" && r.on && m.issue(r.on)?.open === false
+        ? "closed"
+        : "open";
+    if (how !== "open")
+      store.updateRun(r.id, { state: "reported", follow: null, summary: `It was ${how} before Naydra could start, so no agent went out.` });
+  }
+
   const active = store.activeRuns();
   for (const r of active)
     if (r.kind === "ask-review" && r.state === "working" && at - +new Date(r.updated) > ASK_TIMEOUT)
@@ -158,6 +180,11 @@ export function followTick(store: Store, at = Date.now()) {
     const approved = f.as === "reviewer" && p.reviews.some((v) => v.by === me && v.state === "APPROVED" && v.decided > f.from);
     if (p.state !== "open" || approved || p.outside || (f.as === "author" && p.author !== me)) {
       store.updateRun(r.id, { state: "reported", follow: null });
+      continue;
+    }
+    // They were asked again, the agent has answered, and GitHub took the request off.
+    if (f.asked && !m.askedAgain(p)) {
+      store.markAsked(r, false);
       continue;
     }
     if (m.w.dispatcher.old || awake >= MAX_AWAKE || (r.notBefore && +new Date(r.notBefore) > at)) continue;
@@ -190,10 +217,31 @@ export function followTick(store: Store, at = Date.now()) {
         failed: p.checks === "FAILURE" ? p.head : f.failed,
         clash: p.conflicts ? p.head : f.clash,
         nudge: null,
+        asked: m.askedAgain(p),
         rounds: f.rounds + 1,
       },
       wakeText(m, r, p, list),
     );
     awake++;
+  }
+  settleTick(store, m);
+}
+
+/**
+ * T3 Code settles a thread when the pull request of its own branch is merged. It can't know about reviews, pull requests
+ * from another branch, or issues that were closed another way. Lines does.
+ */
+function settleTick(store: Store, m: Model) {
+  const threads = new Map<string, Run[]>();
+  for (const r of store.runs()) if (r.thread) threads.set(r.thread, [...(threads.get(r.thread) ?? []), r]);
+  for (const [thread, runs] of threads) {
+    if (runs.some(isActive) || runs.every((r) => r.settled)) continue;
+    const over = (r: Run) => {
+      const p = r.pr ? m.pull(r.pr) : undefined;
+      if (p) return p.state !== "open";
+      return r.pr || !r.on ? undefined : m.issue(r.on)?.open === false || undefined;
+    };
+    const all = runs.map(over);
+    if (all.includes(true) && !all.includes(false)) store.settle(thread);
   }
 }

@@ -12,7 +12,7 @@ import { Conflict, NotFound, type Store } from "./store";
 import { rabbitTick } from "./sync";
 
 export interface Job {
-  type: "launch" | "comment" | "say" | "stop" | "wake" | "ask-review";
+  type: "launch" | "comment" | "say" | "stop" | "wake" | "ask-review" | "assign" | "settle";
   id: string;
   run: string;
   title?: string;
@@ -30,6 +30,8 @@ export interface Watched {
   link: boolean;
 }
 
+/** Settling is slow and never urgent, so it doesn't hold up the agents that wait to start. */
+const SETTLES = 3;
 const LOGIN = /^[a-z\d](?:[a-z\d-]{0,38})$/i;
 const KEY = /^(?:[\w.-]+#\d+|task:[\w-]+)$/;
 const Body = {
@@ -68,7 +70,7 @@ const Body = {
       .max(500)
       .optional(),
   }),
-  sent: z.object({ id: z.string(), busy: z.boolean().optional() }),
+  sent: z.object({ id: z.string(), busy: z.boolean().optional(), error: z.string().max(1000).optional() }),
 };
 
 const json = (v: unknown, status = 200) => Response.json(v, { status, headers: { "cache-control": "no-store" } });
@@ -107,11 +109,29 @@ export function createApp(o: AppOptions) {
   function jobs(): Job[] {
     rabbitTick(store);
     followTick(store);
-    const out: Job[] = store.outbox().map((x) => ({ type: x.type, id: x.id, run: x.run, thread: x.thread, text: x.text }));
+    const place = (k: string | null) => {
+      const m = k ? /^([\w.-]+)#(\d+)$/.exec(k) : null;
+      return m ? { repo: m[1], number: Number(m[2]) } : {};
+    };
+    const { behind } = store.world().dispatcher;
+    const now = new Date().toISOString();
+    const out: Job[] = [];
+    const last: Job[] = [];
+    for (const x of store.outbox()) {
+      const job: Job = { type: x.type, id: x.id, run: x.run, thread: x.thread, text: x.text };
+      if (x.type !== "assign" && x.type !== "settle") out.push(job);
+      else if (behind || (x.notBefore && x.notBefore > now)) continue;
+      else if (x.type === "settle") last.push(job);
+      else {
+        const { on } = store.getRun(x.run);
+        const i = on ? store.model().issue(on) : undefined;
+        if (!i?.open || i.assignees.includes(store.me)) store.sent(x.id);
+        else out.push({ type: "assign", id: x.id, run: x.run, ...place(i.key) });
+      }
+    }
     for (const r of store.activeRuns()) {
       if (r.state !== "queued") continue;
-      const m = r.on ? /^([\w.-]+)#(\d+)$/.exec(r.on) : null;
-      const at = m ? { repo: m[1], number: Number(m[2]) } : {};
+      const at = place(r.on);
       if (r.kind === "rabbit-trigger") {
         store.updateRun(r.id, { state: "working" });
         out.push({ type: "comment", id: r.id, run: r.id, text: r.brief, ...at });
@@ -132,7 +152,7 @@ export function createApp(o: AppOptions) {
         });
       }
     }
-    return out;
+    return [...out, ...last.slice(0, SETTLES)];
   }
 
   async function poll(signal: AbortSignal, version: string) {
@@ -194,6 +214,7 @@ export function createApp(o: AppOptions) {
   function createRun(b: z.infer<typeof Body.run>): Run {
     const m = store.model();
     if (b.on && m.title(b.on) === undefined) throw new NotFound(`${b.on} isn't in Lines`);
+    if (b.kind === "work" && b.on && m.issue(b.on)?.open === false) throw new Conflict("This issue is closed already");
     if (b.kind === "rabbit-trigger") {
       const p = b.on ? m.pull(b.on) : undefined;
       if (p?.state !== "open") throw new Conflict("Only open pull requests can be reviewed");
@@ -224,7 +245,11 @@ export function createApp(o: AppOptions) {
     const stay = b.follow ?? true;
     const since = new Date().toISOString();
     if (b.kind === "review" && p)
-      return store.addRun({ ...run, pr: p.key, follow: stay && !p.outside ? follow("reviewer", { since, sha: p.head }) : null });
+      return store.addRun({
+        ...run,
+        pr: p.key,
+        follow: stay && !p.outside ? follow("reviewer", { since, sha: p.head, asked: m.askedAgain(p) }) : null,
+      });
     if (b.kind === "work" && b.on && m.issue(b.on)) return store.addRun({ ...run, follow: stay ? follow("author", { since }) : null });
     if (b.kind === "look-after") {
       if (p?.state !== "open" || p.author !== m.w.me) throw new Conflict("Agents only look after your own open pull requests");
@@ -308,13 +333,18 @@ export function createApp(o: AppOptions) {
       if (at === "GET /api/dispatch/poll") return json(await poll(req.signal, url.searchParams.get("v") ?? "1"));
       if (at === "POST /api/dispatch/sent") {
         const s = await read(req, Body.sent);
-        if (s.busy) store.notNow(s.id);
+        if (s.busy || s.error) store.notNow(s.id, Date.now(), s.error);
         else store.sent(s.id);
         return json({ ok: true });
       }
       if (at === "POST /api/dispatch/update") {
         const { run, ...p } = await read(req, Body.update);
         const r = store.getRun(run);
+        // Only now is an agent really on it: one that couldn't start leaves the issue as it was.
+        if (p.thread && !r.thread && r.kind === "work" && r.on && r.state !== "cancelled") {
+          const i = store.model().issue(r.on);
+          if (i?.open && !i.assignees.includes(store.me)) store.assign(r);
+        }
         // The agent's own report wins over what the dispatcher sees from outside.
         if (!isActive(r) || r.state === "watching")
           return json(store.updateRun(run, { thread: p.thread ?? r.thread, link: p.link ?? r.link }));

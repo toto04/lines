@@ -163,6 +163,8 @@ export interface Follow {
   clash: string | null;
   /** The user's other agent has reviewed the pull request. Its comments carry the user's name, so they need their own signal. */
   nudge: string | null;
+  /** The reviewer knows that the author asked for another look. GitHub doesn't say when they asked. */
+  asked?: boolean;
   rounds: number;
 }
 
@@ -187,6 +189,8 @@ export interface Run {
   links: { label: string; url: string }[];
   error: string | null;
   seen: boolean;
+  /** When Lines told Naydra to settle its thread in T3 Code. Empty again when the thread gets a new message. */
+  settled?: string | null;
   created: string;
   updated: string;
 }
@@ -216,8 +220,11 @@ export interface World {
   now: string;
   version: number;
   sync: { at: string | null; error: string | null; busy: boolean };
-  /** `old`: it runs a version that can't wake agents or ask for reviews yet. */
-  dispatcher: { at: string | null; old: boolean };
+  /**
+   * `old`: it runs a version that can't wake agents or ask for reviews yet. `behind`: it can't assign issues or settle
+   * threads yet.
+   */
+  dispatcher: { at: string | null; old: boolean; behind?: boolean };
   /** Start of the time you were away, kept until the next long absence. */
   awaySince: string;
   plans: Plan[];

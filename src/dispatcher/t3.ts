@@ -27,6 +27,8 @@ export interface Threads {
   launch(l: Launch): Promise<string>;
   say(thread: string, text: string): Promise<void>;
   status(thread: string): Promise<ThreadStatus>;
+  /** Takes it off the active list. False if this version of T3 Code can't. */
+  settle(thread: string): Promise<boolean>;
 }
 /** Runs a command and returns what it printed. Throws with its error text when it fails. */
 export type Exec = (cmd: string[], stdin?: string) => Promise<string>;
@@ -45,7 +47,8 @@ export const exec: Exec = (cmd, stdin) =>
     p.on("error", reject);
     p.on("close", (code) => {
       if (code === 0) resolve(out);
-      else reject(new Error((err.trim() || out.trim() || `${cmd[0]} stopped with ${code}`).slice(0, 400)));
+      // T3 Code prints its help before what went wrong, so the end counts.
+      else reject(new Error((err.trim() || out.trim() || `${cmd[0]} stopped with ${code}`).slice(-400)));
     });
     // A command that ends early closes its input. Its exit code says what went wrong.
     p.stdin?.on("error", () => {}).end(stdin);
@@ -107,6 +110,16 @@ export class T3 implements Threads {
   }
   async say(thread: string, text: string) {
     await this.exec(["t3", "thread", "send", thread, "-"], text);
+  }
+  async settle(thread: string) {
+    try {
+      await this.exec(["t3", "thread", "settle", thread]);
+      return true;
+    } catch (e) {
+      // The command came with T3 Code 0.1.18.
+      if (/unknown subcommand/i.test(String(e))) return false;
+      throw e;
+    }
   }
   async status(thread: string): Promise<ThreadStatus> {
     const d = JSON.parse(await this.exec(["t3", "thread", "show", thread, "--messages", "4", "--json"])) as {

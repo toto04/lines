@@ -1,4 +1,4 @@
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, MotionConfig, motion } from "motion/react";
 import { useEffect, useRef } from "react";
 import { age } from "../shared/logic";
 import { back, close, get, github, go, select, set, start, useModel, useUI, VIEWS, type View, wide } from "./state";
@@ -132,7 +132,7 @@ function Shell() {
           <kbd>/</kbd>
         </button>
       </header>
-      <main ref={main} tabIndex={-1}>
+      <motion.main ref={main} tabIndex={-1} layoutScroll>
         <AnimatePresence mode="wait" initial={false}>
           <motion.div
             key={view}
@@ -146,7 +146,7 @@ function Shell() {
           </motion.div>
         </AnimatePresence>
         <Tracks root={main} />
-      </main>
+      </motion.main>
       <Panel />
       <button type="button" id="scrim" aria-label="Close details" onClick={close} tabIndex={-1} />
       {find && <Finder />}
@@ -177,7 +177,7 @@ export function App() {
   const error = useUI((s) => s.model?.w.sync.error);
   useEffect(start, []);
   return (
-    <>
+    <MotionConfig reducedMotion="user">
       <svg width="0" height="0" style={{ position: "absolute" }} aria-hidden="true">
         <defs>
           <linearGradient id="g-decide" x1="0" y1="0" x2="1" y2="1">
@@ -209,6 +209,6 @@ export function App() {
           </p>
         </div>
       )}
-    </>
+    </MotionConfig>
   );
 }

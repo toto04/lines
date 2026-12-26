@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { T3 } from "../src/dispatcher/t3";
+import { exec, T3 } from "../src/dispatcher/t3";
 
 const root = mkdtempSync(join(tmpdir(), "lines-"));
 for (const r of ["web", "docs"]) mkdirSync(join(root, r, ".git"), { recursive: true });
@@ -47,6 +47,23 @@ test("runs without a repo go to the scratch project", async () => {
 test("says what to do when T3 Code doesn't know the repo", async () => {
   expect(t3.launch({ title: "T", message: "M", repo: "docs", run: "r3" })).rejects.toThrow(`Add ${root}/docs as a project`);
   expect(t3.launch({ title: "T", message: "M", repo: "nope", run: "r4" })).rejects.toThrow("Clone nope");
+});
+test("settles, and says when this T3 Code can't yet", async () => {
+  expect(await t3.settle("th1")).toBe(true);
+  expect(calls.at(-1)?.cmd).toBe("t3 thread settle th1");
+  const says = (text: string) =>
+    new T3({
+      exec: async () => {
+        throw new Error(text);
+      },
+    });
+  expect(await says('SUBCOMMANDS\n  list\n\nERROR\n  Unknown subcommand "settle" for "t3 thread"').settle("th1")).toBe(false);
+  expect(says("The thread was not found.").settle("th1")).rejects.toThrow("not found");
+});
+test("an error is the end of what a command prints, because T3 Code puts its help first", async () => {
+  expect(exec(["sh", "-c", `head -c 3000 /dev/zero | tr '\\0' x >&2; echo 'Unknown subcommand' >&2; exit 1`])).rejects.toThrow(
+    "Unknown subcommand",
+  );
 });
 test("reads the last thing the agent said", async () => {
   expect(await t3.status("th1")).toEqual({

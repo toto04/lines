@@ -1,6 +1,6 @@
 /** Runs on plain Node as well as Bun: no dependencies, only syntax Node can strip, and imports with their extension. */
 import { setTimeout as sleep } from "node:timers/promises";
-import { type AskReview, type Comment, Dispatcher, type Lines } from "./dispatch.ts";
+import { type AskReview, type AssignMe, type Comment, Dispatcher, type Lines } from "./dispatch.ts";
 import { relay } from "./relay.ts";
 import { exec, T3 } from "./t3.ts";
 
@@ -35,10 +35,10 @@ async function api<T>(path: string, body?: unknown): Promise<T> {
   return (await res.json()) as T;
 }
 const lines: Lines = {
-  // Lines keeps back what a version can't do yet: 2 can wake agents and ask for reviews.
-  poll: () => api("poll?v=2"),
+  // Lines keeps back what a version can't do yet: 2 can wake agents and ask for reviews, 3 can assign and settle.
+  poll: () => api("poll?v=3"),
   update: async (u) => void (await api("update", u)),
-  sent: async (id, busy) => void (await api("sent", { id, busy })),
+  sent: async (id, busy, error) => void (await api("sent", { id, busy, error })),
 };
 const comment: Comment = async (repo, number, body) => {
   await exec(["gh", "pr", "comment", String(number), "--repo", `${org}/${repo}`, "--body", body]);
@@ -57,6 +57,15 @@ const askReview: AskReview = async (repo, number, login) => {
   ]);
 };
 
+let login = "";
+const assignMe: AssignMe = async (repo, number) => {
+  login ||= (await exec(["gh", "api", "user", "--jq", ".login"])).trim();
+  const path = `repos/${org}/${repo}/issues/${number}/assignees`;
+  const now = await exec(["gh", "api", "--method", "POST", path, "-f", `assignees[]=${login}`, "--jq", ".assignees[].login"]);
+  // GitHub says yes and leaves out whoever can't be assigned.
+  if (!now.split("\n").includes(login)) throw new Error(`GitHub didn't accept ${login} for ${repo}#${number}`);
+};
+
 const branches = new Map<string, string>();
 async function defaultBranch(repo: string): Promise<string> {
   const hit = branches.get(repo);
@@ -69,7 +78,7 @@ async function defaultBranch(repo: string): Promise<string> {
   return name;
 }
 
-const d = new Dispatcher(lines, new T3(), comment, defaultBranch, askReview);
+const d = new Dispatcher(lines, new T3(), comment, defaultBranch, askReview, assignMe);
 console.log(`Dispatcher: ${base} → T3 Code`);
 // Optional: the Lines MCP server for the agents on this machine, at http://127.0.0.1:<port>/mcp.
 const port = process.env.LINES_MCP_PORT;

@@ -9,7 +9,11 @@ import { type Raw, rawKey, tidy } from "./raw";
 
 /** The first dispatcher that can wake agents and ask for reviews says 2. */
 export const DISPATCHER = 2;
+/** The first one that can assign issues and settle threads says 3. Both wait for it, everything else goes on. */
+export const DISPATCHER_TIDY = 3;
 const BUSY_WAIT = 5 * 60_000;
+const LONGEST_WAIT = 6 * 36e5;
+const TRIES = 3;
 const AWAY_AFTER = 45 * 60_000;
 export class NotFound extends Error {}
 export class Conflict extends Error {}
@@ -21,9 +25,16 @@ export interface Outgoing {
   id: string;
   run: string;
   thread: string;
-  /** wake: only if the agent isn't doing something else. The user may be talking to it. */
-  type: "say" | "stop" | "wake";
+  /**
+   * wake: only if the agent isn't doing something else. The user may be talking to it. settle: the same, when its work is
+   * over. assign: gives the user the issue on GitHub, and needs no thread.
+   */
+  type: "say" | "stop" | "wake" | "assign" | "settle";
   text: string;
+  /** For `assign` and `settle`, which are tried again later and later. */
+  notBefore?: string;
+  waits?: number;
+  errors?: number;
   /** For a wake: how things were before, in case the agent is busy and it has to be tried again. */
   was?: Follow | null;
 }
@@ -139,7 +150,11 @@ export class Store {
       now: now(),
       version: this.version,
       sync: this.sync,
-      dispatcher: { at: this.get("dispatcherAt"), old: Number(this.get("dispatcherV") ?? 1) < DISPATCHER },
+      dispatcher: {
+        at: this.get("dispatcherAt"),
+        old: Number(this.get("dispatcherV") ?? 1) < DISPATCHER,
+        behind: Number(this.get("dispatcherV") ?? 1) < DISPATCHER_TIDY,
+      },
       awaySince: this.get("awaySince") ?? new Date(Date.now() - 864e5).toISOString(),
       plans,
       items,
@@ -188,8 +203,9 @@ export class Store {
   /* Runs */
   getRun = (i: string) => this.one<Run>("runs", i);
   addRun(r: { kind: RunKind; on: Key | null; title: string; brief: string } & Partial<Run>): Run {
-    const twin = (x: Run) =>
-      x.on === r.on && x.kind === r.kind && r.kind !== "custom" && r.kind !== "work" && (r.kind !== "ask-review" || x.brief === r.brief);
+    // "Something else" on a pull request can be asked for twice. Two agents on one issue would open two pull requests.
+    const free = r.kind === "custom" || (r.kind === "work" && !!r.pr);
+    const twin = (x: Run) => x.on === r.on && x.kind === r.kind && !free && (r.kind !== "ask-review" || x.brief === r.brief);
     // Two agents that push to the same branch, or review the same commits, would only get in each other's way.
     const same = (x: Run) => !!r.follow && !!r.pr && x.pr === r.pr && x.follow?.as === r.follow.as;
     if (this.activeRuns().some((x) => twin(x) || same(x))) throw new Conflict("An agent is already on this");
@@ -221,10 +237,26 @@ export class Store {
     this.changed();
     return r;
   }
+  /** Changes what Lines keeps for itself about a run. Nothing happened to the work, so it doesn't count as an update. */
+  private mark(i: string, p: Partial<Run>) {
+    this.put("runs", { ...this.getRun(i), ...p });
+    this.changed();
+  }
+  /** What the reviewer knows about being asked again. */
+  markAsked = (r: Run, asked: boolean) => r.follow && this.mark(r.id, { follow: { ...r.follow, asked } });
+  /** An agent has started on an issue, so the others on GitHub should see whose it is. */
+  assign = (r: Run) => this.send({ ...r, thread: "" }, "assign", "");
+  /** Puts a thread away in T3 Code, once. Several runs can share one. */
+  settle(thread: string) {
+    const runs = this.runs().filter((r) => r.thread === thread);
+    if (!runs[0]) return;
+    this.send(runs[0], "settle", "");
+    for (const r of runs) this.mark(r.id, { settled: now() });
+  }
   cancelRun(i: string) {
     const r = this.getRun(i);
     if (!isActive(r)) throw new Conflict("This run is already over");
-    for (const x of this.outbox()) if (x.run === i && x.type === "wake") this.sent(x.id);
+    for (const x of this.outbox()) if (x.run === i && (x.type === "wake" || x.type === "assign")) this.sent(x.id);
     if (r.thread && r.state !== "watching") this.send(r, "stop", "");
     for (const q of this.all<Question>("questions", 200))
       if (q.run === i && !q.answer) this.put("questions", { ...q, answer: "(cancelled)" } as Question);
@@ -258,10 +290,22 @@ export class Store {
     if (r.thread) this.send(r, "wake", text, r.follow);
     this.updateRun(i, r.thread ? { state: "working", notBefore: null, follow } : { state: "queued", notBefore: null, follow, brief: text });
   }
-  /** The agent was busy with something else. */
-  notNow(o: string, at = Date.now()) {
+  /** The agent was busy with something else, or it didn't work and is worth another try. */
+  notNow(o: string, at = Date.now(), error?: string) {
     const x = this.one<Outgoing>("outbox", o);
     this.sent(o);
+    if (x.type === "assign" || x.type === "settle") {
+      const errors = (x.errors ?? 0) + Number(!!error);
+      const waits = x.waits ?? 0;
+      if (errors < TRIES) {
+        const notBefore = new Date(at + Math.min(LONGEST_WAIT, BUSY_WAIT * 2 ** waits)).toISOString();
+        this.put("outbox", { ...x, errors, waits: waits + 1, notBefore } as Outgoing);
+      } else if (x.type === "assign") {
+        const r = this.getRun(x.run);
+        this.addNote({ run: r.id, on: r.on, kind: "warning", text: `Lines couldn't assign this to you on GitHub. ${error}`.slice(0, 600) });
+      } else console.warn("settle:", error);
+      return;
+    }
     const r = this.getRun(x.run);
     // It can have reported in the meantime, or been told to stop.
     if (r.follow && x.was && isActive(r))
@@ -300,6 +344,11 @@ export class Store {
   }
 
   private send(r: Run, type: Outgoing["type"], text: string, was?: Follow | null) {
+    // A new message brings a settled thread back, so it has to be settled again when its work is over.
+    if (type === "say" || type === "wake") {
+      for (const x of this.outbox()) if (x.type === "settle" && x.thread === r.thread) this.sent(x.id);
+      for (const x of this.runs()) if (x.thread === r.thread && x.settled) this.mark(x.id, { settled: null });
+    }
     this.put("outbox", { id: id("o"), run: r.id, thread: r.thread as string, type, text, was } as Outgoing);
   }
   outbox = () => this.all<Outgoing>("outbox").reverse();

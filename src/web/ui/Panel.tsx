@@ -1,11 +1,12 @@
 /** Everything about one thing, and the way to everything next to it. */
 import { AnimatePresence, motion } from "motion/react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { age, isActive, type Model, plural, refText, uniq } from "../../shared/logic";
+import { age, asks, doing, isActive, type Model, plural, refText, uniq } from "../../shared/logic";
 import type { Action, Issue, Key, Pull, RunKind, Task } from "../../shared/types";
 import { back, close, send, set, toast, useModel, useUI } from "../state";
 import { face, KIND, PullLine, RunCard } from "../views/Agents";
 import {
+  AgentTag,
   AskReview,
   countdown,
   cx,
@@ -431,6 +432,7 @@ function TaskBody({ t }: { t: Task }) {
 function PullBody({ p }: { p: Pull }) {
   const m = useModel();
   const n = m.need(p);
+  const agent = m.agentsOn(p.key)[0];
   const others = n?.by.filter((u) => u !== m.w.me) ?? [];
   const opens = uniq(p.closes.flatMap(m.dependents));
   const road = m.plans.get(p.plan)?.road;
@@ -454,6 +456,7 @@ function PullBody({ p }: { p: Pull }) {
         Pull request {refText(p.key)}
       </Kind>
       <h2>{p.title}</h2>
+      {agent && <AgentTag r={agent} />}
       {n ? (
         <Banner act={n.act} title={n.verb}>
           {others.length && !n.by.includes(m.w.me) ? `${others.join(", ")}: ` : ""}
@@ -531,7 +534,12 @@ function IssueBody({ i }: { i: Issue }) {
     ready: ["start", "Can start", i.assignees.length ? `assigned to ${i.assignees.join(", ")}` : "nobody is on it"],
     blocked: ["stop", "Blocked", `waits on ${plural(waits, "other thing")}`],
   };
-  const [act, title, why] = B[st];
+  const agent = m.agentsOn(i.key)[0];
+  // With an open pull request, that is the news. Without one, the agent is all there is.
+  const [act, title, why]: [Action, string, string] =
+    agent && st !== "pr" && st !== "done"
+      ? [asks(agent) ? "agent" : "wait", doing(agent).text, `handed over ${age(agent.created, m.now)}`]
+      : B[st];
   const steps: Step[] = [
     ...blockers.map((b) => ({ k: b, rel: "waits on", dash: true })),
     ...i.blockedBy
@@ -570,7 +578,7 @@ function IssueBody({ i }: { i: Issue }) {
         </Block>
       )}
       {i.excerpt && <p>{i.excerpt}</p>}
-      {i.open && (
+      {m.commands(i.key).length > 0 && (
         <div className="btns">
           <HandOff k={i.key} />
         </div>
@@ -596,6 +604,21 @@ function IssueBody({ i }: { i: Issue }) {
             {i.author}
           </Go>
         </dd>
+        {i.open && (
+          <>
+            <dt>Assigned to</dt>
+            <dd>
+              {i.assignees.length
+                ? i.assignees.map((u) => (
+                    <Go key={u} k={`person:${u}`}>
+                      <Face u={u} size={20} />
+                      {u}
+                    </Go>
+                  ))
+                : "Nobody"}
+            </dd>
+          </>
+        )}
         <dt>Updated</dt>
         <dd>{age(i.updated, m.now)}</dd>
       </dl>

@@ -14,10 +14,12 @@ export interface Lines {
     link?: string;
   }): Promise<void>;
   /** `busy`: not sent, because the agent is doing something else. Lines tries again later. */
-  sent(id: string, busy?: boolean): Promise<void>;
+  sent(id: string, busy?: boolean, error?: string): Promise<void>;
 }
 export type Comment = (repo: string, number: number, body: string) => Promise<void>;
 export type AskReview = (repo: string, number: number, login: string) => Promise<void>;
+/** Gives an issue to the account that `gh` is signed in with. Nobody else can be assigned this way. */
+export type AssignMe = (repo: string, number: number) => Promise<void>;
 
 /** The only comments the dispatcher posts by itself. Anything else goes through an agent. */
 const RABBIT_COMMANDS = new Set(["@coderabbitai review", "@coderabbitai resume"]);
@@ -44,18 +46,21 @@ export class Dispatcher {
   private comment: Comment;
   private defaultBranch: (repo: string) => Promise<string>;
   private askReview: AskReview;
+  private assignMe: AssignMe;
   constructor(
     lines: Lines,
     t3: Threads,
     comment: Comment,
     defaultBranch: (repo: string) => Promise<string> = async () => "main",
     askReview: AskReview = async () => {},
+    assignMe: AssignMe = async () => {},
   ) {
     this.lines = lines;
     this.t3 = t3;
     this.comment = comment;
     this.defaultBranch = defaultBranch;
     this.askReview = askReview;
+    this.assignMe = assignMe;
   }
 
   async run(j: Job): Promise<void> {
@@ -93,6 +98,17 @@ export class Dispatcher {
       } catch (e) {
         await this.lines.update({ run: j.run, state: "failed", error: `${text} wasn't asked. ${say(e)}` });
       }
+    } else if (j.type === "assign" || j.type === "settle") {
+      // Neither may hold up the agents behind it, so Lines decides when to try again.
+      let busy = false;
+      try {
+        if (j.type === "settle") busy = !j.thread || !(await this.settle(j.thread));
+        else if (j.repo && j.number) await this.assignMe(j.repo, j.number);
+        else throw new Error("This isn't an issue");
+      } catch (e) {
+        return this.lines.sent(j.id, true, say(e));
+      }
+      await this.lines.sent(j.id, busy);
     } else if (j.thread) {
       this.idle.delete(j.run);
       try {
@@ -107,6 +123,12 @@ export class Dispatcher {
         await this.lines.update({ run: j.run, state: "failed", error: `The thread in T3 Code doesn't answer. ${say(e)}` });
       }
     }
+  }
+
+  /** False: not now. The user may still be talking to it, or this T3 Code can't settle threads yet. */
+  private async settle(thread: string): Promise<boolean> {
+    const { running } = await this.t3.status(thread);
+    return !running && (await this.t3.settle(thread));
   }
 
   private async tell(j: Job, thread: string, text: string) {
@@ -145,7 +167,16 @@ export class Dispatcher {
             : { run, state: "reported", summary: s.last?.slice(0, 3500) ?? "Finished without a report." },
         );
       } catch (e) {
-        console.error("watch:", say(e));
+        // T3 Code can be restarting. Only a thread that it says it doesn't know is gone, and twice, to be sure.
+        if (!/not found/i.test(say(e))) {
+          console.error("watch:", say(e));
+          continue;
+        }
+        const n = (this.idle.get(run) ?? 0) + 1;
+        this.idle.set(run, n);
+        if (n < 2) continue;
+        this.idle.delete(run);
+        await this.lines.update({ run, state: "failed", error: "Its thread was deleted in T3 Code." });
       }
     }
   }

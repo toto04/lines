@@ -154,6 +154,21 @@ describe("runs", () => {
   });
 });
 
+test("says on the issue when GitHub doesn't let the user be assigned", async () => {
+  const s = store(issue("web#1"));
+  const { call, agent } = setup(s);
+  s.set("dispatcherV", "3");
+  const run = (await call("POST", "/api/runs", { kind: "work", on: "web#1" })).body as Run;
+  await call("POST", "/api/dispatch/update", { run: run.id, state: "working", thread: "th" }, agent);
+  for (let i = 0; i < 3; i++) {
+    const [o] = s.outbox();
+    expect(o?.type).toBe("assign");
+    await call("POST", "/api/dispatch/sent", { id: o?.id, busy: true, error: "No access" }, agent);
+  }
+  expect(s.outbox()).toEqual([]);
+  expect(s.model().notesOn("web#1")).toMatchObject([{ kind: "warning", text: expect.stringContaining("No access") }]);
+});
+
 describe("CodeRabbit triggers", () => {
   const limited = (k: string, at: Date) => pull(k, { rabbit: { title: "Review rate limited", comment: LIMITED, at: at.toISOString() } });
   test("wait for the limit, go out one at a time, and try again when it is back", async () => {
@@ -209,12 +224,13 @@ describe("dispatcher", () => {
     const lines: Lines = {
       poll: async () => ({ jobs: [], watch: [] }),
       update: async (u) => void log.push(u),
-      sent: async (id, busy) => void log.push(busy ? { busy: id } : { sent: id }),
+      sent: async (id, busy, error) => void log.push(error ? { error: id } : busy ? { busy: id } : { sent: id }),
     };
     const t3: Threads = {
       launch: async (l) => (log.push({ launch: [l.repo, l.base, l.run] }), "th9"),
       say: async (...a) => void log.push({ say: a }),
       status: async () => ({ running: false, waiting: false, link: null, failed: false, last: "All done" }),
+      settle: async (thread) => (log.push({ settle: thread }), true),
       ...t,
     };
     return {
@@ -225,6 +241,7 @@ describe("dispatcher", () => {
         async (...a) => void log.push({ comment: a }),
         async () => "dev",
         async (...a) => void log.push({ ask: a }),
+        async (...a) => void log.push({ assign: a }),
       ),
     };
   };
@@ -286,6 +303,43 @@ describe("dispatcher", () => {
     await d.watch([{ run: "r", thread: "t", waiting: false, link: false }]);
     await d.watch([{ run: "r", thread: "t", waiting: true, link: true }]);
     expect(log).toEqual([{ run: "r", waiting: true, link: "https://t3/x" }]);
+  });
+  test("notices a thread that was deleted, but not a T3 Code that restarts", async () => {
+    const list = [{ run: "r", thread: "t", waiting: false, link: true }];
+    const fails = (text: string) =>
+      make({
+        status: async () => {
+          throw new Error(text);
+        },
+      });
+    const gone = fails("The thread was not found.");
+    await gone.d.watch(list);
+    expect(gone.log).toEqual([]);
+    await gone.d.watch(list);
+    expect(gone.log).toMatchObject([{ run: "r", state: "failed" }]);
+    const down = fails("No T3 Code server is running");
+    for (let i = 0; i < 5; i++) await down.d.watch(list);
+    expect(down.log).toEqual([]);
+  });
+  test("settles threads that are free, and assigns without a thread", async () => {
+    const settle = { type: "settle", id: "o1", run: "r", thread: "t" } as const;
+    const free = make();
+    await free.d.run(settle);
+    await free.d.run({ type: "assign", id: "o2", run: "r", thread: "", repo: "web", number: 1 });
+    expect(free.log).toEqual([{ settle: "t" }, { sent: "o1" }, { assign: ["web", 1] }, { sent: "o2" }]);
+    const busy = make({ status: async () => ({ running: true, waiting: false, link: null, failed: false, last: null }) });
+    await busy.d.run(settle);
+    const old = make({ settle: async () => false });
+    await old.d.run(settle);
+    expect([busy.log, old.log]).toEqual([[{ busy: "o1" }], [{ busy: "o1" }]]);
+    // It never throws: that would hold up the agents behind it.
+    const gone = make({
+      settle: async () => {
+        throw new Error("The thread was not found.");
+      },
+    });
+    await gone.d.run(settle);
+    expect(gone.log).toEqual([{ error: "o1" }]);
   });
   test("asks for reviews, but only real logins", async () => {
     const { d, log } = make();

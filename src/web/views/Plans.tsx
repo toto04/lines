@@ -10,6 +10,7 @@ const LEGEND: [string, React.ReactNode][] = [
   ["Has an open PR", <circle key="b" cx="14" cy="14" r="8" fill="var(--ink)" stroke="var(--c)" strokeWidth="4" />],
   ["Can start", <circle key="c" cx="14" cy="14" r="8" fill="var(--panel)" stroke="var(--c)" strokeWidth="4" />],
   ["Blocked", <circle key="d" cx="14" cy="14" r="6" fill="var(--panel)" stroke="var(--stream)" strokeWidth="3" />],
+  ["Agent on it", <circle key="g" className="agent" cx="14" cy="14" r="11" />],
   ["Outside GitHub", <path key="e" d="M14 4l10 10-10 10L4 14z" fill="url(#g-decide)" />],
   ["From another plan", <rect key="f" x="3" y="3" width="22" height="22" rx="7" fill="none" stroke="var(--stream)" strokeWidth="2.5" />],
 ];

@@ -1,14 +1,77 @@
 /** Small pieces every view uses. A solid sign is an action, a ring is a plan, a stop is an issue, a capsule is a PR. */
 import { AnimatePresence, motion } from "motion/react";
-import { type CSSProperties, lazy, type ReactNode, Suspense, useEffect, useState } from "react";
-import { type Duty, isActive, plural, refText } from "../../shared/logic";
-import type { Action, Key, Plan, Pull, Rabbit } from "../../shared/types";
+import { type CSSProperties, lazy, type ReactNode, type Ref, Suspense, useEffect, useState } from "react";
+import { AGENT, asks, type Duty, doing, plural, refText } from "../../shared/logic";
+import type { Action, Key, Plan, Pull, Rabbit, Run } from "../../shared/types";
 import { github, select, send, set, toast, toPlan, useModel, useUI } from "../state";
 import { sparksFrom } from "./effects";
 import { Icon } from "./icons";
 import { Pattern } from "./Pattern";
 
 export const planStyle = (p?: Plan) => ({ "--c": `var(--${p?.color ?? "stream"})` }) as CSSProperties;
+const EASE = [0.2, 0.8, 0.2, 1] as const;
+/**
+ * How rows, cards and sections come, go and make room. Everything on a page has to use it: what doesn't would jump to its
+ * new place while the rest slides there. The rest starts at once and together, so nothing overlaps on the way.
+ */
+export const flow = {
+  layout: "position",
+  initial: { opacity: 0, y: 10 },
+  animate: { opacity: 1, y: 0 },
+  exit: { opacity: 0, transition: { duration: 0.14 } },
+  transition: { duration: 0.26, ease: EASE, layout: { duration: 0.3, ease: EASE } },
+} as const;
+/** Children that come and go. What is there from the start doesn't fade in, because the page does that already. */
+export const Flow = ({ children }: { children: ReactNode }) => (
+  <AnimatePresence mode="popLayout" initial={false}>
+    {children}
+  </AnimatePresence>
+);
+
+/** What an agent does with something right now. */
+export function AgentTag({ r }: { r: Run }) {
+  const { tone, text } = doing(r);
+  return (
+    <span className={cx("agent-tag", tone)}>
+      <Icon n="agent" />
+      {text}
+    </span>
+  );
+}
+/** One tap answers an agent. */
+export function Answers({ r }: { r: Run }) {
+  const q = useModel().question(r.id);
+  const [text, setText] = useState("");
+  if (!q) return null;
+  const answer = async (a: string, el: Element) => {
+    const sparks = sparksFrom(el, "--agent");
+    if (a.trim() && (await send(`questions/${q.id}/answer`, { text: a.trim() }))) {
+      sparks();
+      toast(r.thread ? "Answer sent to the agent" : "Answer saved. The agent will ask for it.");
+    }
+  };
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: only keeps clicks on the answer from opening the card
+    <div className="answers" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+      {q.options.map((o, i) => (
+        <button key={o} type="button" className={cx("btn", !i && "p a-agent")} onClick={(e) => void answer(o, e.currentTarget)}>
+          {o}
+        </button>
+      ))}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void answer(text, e.currentTarget);
+        }}
+      >
+        <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Or write an answer" aria-label="Your answer" />
+        <button type="submit" className="square" aria-label="Send the answer" disabled={!text.trim()}>
+          <Icon n="send" />
+        </button>
+      </form>
+    </div>
+  );
+}
 export const cx = (...a: (string | false | null | undefined)[]) => a.filter(Boolean).join(" ");
 
 export function Ring({ id, size = "" }: { id: string; size?: "" | "m" | "l" }) {
@@ -152,12 +215,14 @@ export function Chain({ k, weight = 0 }: { k: Key; weight?: number }) {
   const t = m.task(k);
   const p = m.pull(k);
   const plan = m.plans.get(m.planOf(k) ?? "");
+  const r = m.run(k);
+  const from = r ? [r.pr, r.on].find((x) => x && m.byKey.has(x)) : t?.from;
   return (
     <div className="chain" style={planStyle(plan)}>
-      {t ? (
-        t.from && (
+      {t || r ? (
+        from && (
           <span>
-            <Go k={t.from}>{refText(t.from)}</Go>
+            <Go k={from}>{refText(from)}</Go>
           </span>
         )
       ) : (
@@ -347,21 +412,36 @@ export function Flaps({ n, pad = 1 }: { n: number; pad?: number }) {
   );
 }
 
-export function Row({ d, min, index = 0 }: { d: Duty; min?: boolean; index?: number }) {
+export function Row({
+  d,
+  min,
+  index = 0,
+  side,
+  ref,
+}: {
+  d: Duty;
+  min?: boolean;
+  index?: number;
+  side?: ReactNode;
+  ref?: Ref<HTMLElement>;
+}) {
   const m = useModel();
   const on = useUI((s) => s.sel === d.key);
   const p = m.pull(d.key);
-  const run = m.runsOn(d.key).find(isActive);
+  const run = m.agentsOn(d.key)[0];
+  // A question says itself who asks, and in the row of its own run nobody else does.
+  const tag = run && !(d.act === "agent" && d.key.startsWith("run:"));
+  // The label says already that it's with an agent. The rest of the line says what.
+  const byAgent = tag && d.on === AGENT;
+  const about = [!d.key.includes(":") && refText(d.key), d.verb.toLowerCase()].filter(Boolean).join(", ");
   return (
     <motion.article
-      layout="position"
-      className={cx("row", `a-${d.act}`, min && "min", on && "sel")}
+      {...flow}
+      ref={ref}
+      transition={index ? { ...flow.transition, delay: Math.min(index, 12) * 0.032, layout: flow.transition.layout } : flow.transition}
+      className={cx("row", `a-${d.act}`, min && "min", on && "sel", tag && doing(run).tone === "works" && "live")}
       data-key={d.key}
       tabIndex={0}
-      initial={{ opacity: 0, y: 16 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, x: 90, transition: { duration: 0.24 } }}
-      transition={{ duration: 0.36, delay: Math.min(index, 12) * 0.032, ease: [0.2, 0.8, 0.2, 1] }}
       onClick={(e) => select(d.key, { from: e.currentTarget })}
       onKeyDown={(e) => {
         if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
@@ -374,19 +454,31 @@ export function Row({ d, min, index = 0 }: { d: Duty; min?: boolean; index?: num
       <div className="bd">
         <div className="t">{m.title(d.key)}</div>
         <div className="why">
-          {min && d.on && <b>{d.on} </b>}
-          {d.why}
-          {!min && p?.lines ? `, ${p.lines.toLocaleString("en")} lines` : ""}
+          {tag && <AgentTag r={run} />}
+          <span>
+            {min && d.on && !byAgent && <b>{d.on} </b>}
+            {byAgent && ["works", "waits"].includes(doing(run).tone) ? about : d.why}
+            {!min && p?.lines ? `, ${p.lines.toLocaleString("en")} lines` : ""}
+          </span>
         </div>
         {!min && <Chain k={d.key} weight={d.weight} />}
         {!min && d.act === "ask" && p && <AskReview p={p} max={3} />}
+        {!min && run && asks(run) && d.act === "agent" && (
+          <>
+            <Answers r={run} />
+            {run.waiting && run.link && (
+              <div className="btns">
+                <a className="btn p a-agent" href={run.link} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>
+                  <Icon n="agent" />
+                  Answer in T3 Code
+                </a>
+              </div>
+            )}
+          </>
+        )}
       </div>
       <div className="e">
-        {run && (
-          <span className="busy" title={run.state === "watching" ? "An agent looks after it" : "An agent is on it"}>
-            <Icon n="agent" />
-          </span>
-        )}
+        {side}
         {p?.rabbit && <RabbitBadge r={p.rabbit} />}
         {p && (
           <Go k={`person:${p.author}`} title={p.author}>
@@ -423,14 +515,24 @@ export function HandOff({ k, label = "Hand to an agent", quiet }: { k: Key; labe
     </button>
   );
 }
-export const Section = ({ title, side, children }: { title: string; side?: ReactNode; children: ReactNode }) => (
-  <section className="sec">
+export const Section = ({
+  title,
+  side,
+  children,
+  ref,
+}: {
+  title: string;
+  side?: ReactNode;
+  children: ReactNode;
+  ref?: Ref<HTMLElement>;
+}) => (
+  <motion.section {...flow} ref={ref} className="sec">
     <header>
       <h2>{title}</h2>
       {side}
     </header>
     {children}
-  </section>
+  </motion.section>
 );
 export function Seg<T extends string | number>({
   value,

@@ -43,7 +43,25 @@ export interface Stop {
 
 export const isActive = (r: Run) => ["scheduled", "queued", "working", "question", "watching"].includes(r.state);
 
-const RANK: Action[] = ["merge", "review", "ask", "fix", "decide", "hand"];
+/** It asked something and stands still until the user answers, in Lines or in T3 Code. */
+export const asks = (r: Run) => r.state === "question" || (r.state === "working" && r.waiting);
+/** Has a turn now, or gets one as soon as Naydra takes it. */
+const isBusy = (r: Run) => ["queued", "working", "question"].includes(r.state);
+/** Runs with an agent behind them. The others are a single step on GitHub. */
+const hasAgent = (r: Run) => r.kind !== "ask-review" && r.kind !== "rabbit-trigger";
+
+/** What an agent on something does right now, in a few words. */
+export function doing(r: Run): { tone: "asks" | "works" | "waits" | "watches"; text: string } {
+  if (asks(r)) return { tone: "asks", text: "Agent needs your answer" };
+  if (r.state === "queued" || r.state === "scheduled") return { tone: "waits", text: "Agent waits for Naydra" };
+  if (r.state === "watching") return { tone: "watches", text: r.pr ? "Agent watches it" : "Agent is done for now" };
+  return {
+    tone: "works",
+    text: r.kind === "review" ? "Agent is reviewing" : r.kind === "prepare" ? "Agent prepares it" : "Agent is working",
+  };
+}
+
+const RANK: Action[] = ["agent", "merge", "review", "ask", "fix", "decide", "hand"];
 
 /** Indexes a world once and answers every question about it. */
 export class Model {
@@ -80,6 +98,11 @@ export class Model {
         for (const c of i.closes) push(this.solvers, c, i);
         for (const r of i.refs) push(this.mentions, r, i.key);
       }
+    }
+    // An agent's pull request doesn't always say which issue it closes, but the run knows.
+    for (const r of w.runs) {
+      const p = r.pr && r.on && r.on !== r.pr && this.issue(r.on) ? this.pull(r.pr) : undefined;
+      if (p && r.on && !this.solvers.get(r.on)?.includes(p)) push(this.solvers, r.on, p);
     }
   }
 
@@ -188,14 +211,20 @@ export class Model {
     if (p.draft) return A("draft", "Draft", lastAge);
     if ((this.now - +new Date(last)) / HOUR > 720) return A("stop", "Parked", `${p.conflicts ? "has conflicts, " : ""}${lastAge}`);
     const cr = p.reviews.find((r) => r.state === "CHANGES_REQUESTED");
-    if (cr)
-      return last > cr.at
-        ? A("review", "Look again", "new commits since the changes were requested", [cr.by])
-        : A("fix", "Make changes", `${cr.by} asked for changes`);
+    if (cr) {
+      if (last > cr.at) return A("review", "Look again", "new commits since the changes were requested", [cr.by]);
+      // GitHub takes a reviewer off the list when they answer, so this one was asked again.
+      if (p.requested.includes(cr.by)) return A("review", "Look again", "asked for another look", [cr.by]);
+      return A("fix", "Make changes", `${cr.by} asked for changes`);
+    }
     const open = p.threads + (p.rabbit?.open ?? 0);
     if (p.conflicts) return A("fix", "Fix conflicts", open ? `and ${plural(open, "open comment")}` : "it can’t be merged until then");
     if (p.checks === "FAILURE") return A("fix", "Fix checks", "checks are failing");
-    if (p.decision === "APPROVED")
+    // GitHub decides nothing where no review is required, such as on a branch that isn't protected.
+    const approved = p.decision
+      ? p.decision === "APPROVED"
+      : p.reviews.some((r) => r.state === "APPROVED" && this.w.team.includes(r.by) && r.by !== p.author);
+    if (approved)
       return open
         ? A("fix", "Answer", `approved, with ${plural(open, "open comment")}`)
         : A(
@@ -205,7 +234,7 @@ export class Model {
           );
     if (p.threads) return A("fix", "Answer", plural(open, "open comment"));
     if (p.rabbit?.open) return A("fix", "Answer rabbit", `${plural(p.rabbit.open, "CodeRabbit comment")} open`);
-    if (p.requested.length) return A("review", "Review", `asked ${age(last, this.now)}`, p.requested);
+    if (p.requested.length) return A("review", "Review", lastAge, p.requested);
     return A(
       "ask",
       "Ask for review",
@@ -213,20 +242,32 @@ export class Model {
     );
   }
 
-  /** The agent that stays with a pull request, or works on it now. */
-  helper(p: Pull): Run | undefined {
-    return this.w.runs.find((r) => r.pr === p.key && isActive(r) && r.kind !== "ask-review");
+  /** The agents on something, the one that matters most first: it asks, it works, it waits for Naydra, it watches. */
+  agentsOn(k: Key): Run[] {
+    const rank = (r: Run) => (asks(r) ? 0 : r.state === "working" ? 1 : r.state === "watching" ? 3 : 2);
+    const on = k.startsWith("run:") ? (r: Run) => `run:${r.id}` === k : (r: Run) => r.on === k || r.pr === k;
+    return this.w.runs.filter((r) => isActive(r) && hasAgent(r) && on(r)).sort((a, b) => rank(a) - rank(b));
   }
   /** What the agent on a PR does about its need. Nothing: it's still yours. */
   private handled(p: Pull, n: Need): { on: string; why: string } | null {
-    const r = this.w.runs.find(
-      (x) => x.pr === p.key && isActive(x) && x.kind !== "ask-review" && (x.kind === "review") === (n.act === "review"),
-    );
-    if (!r || (n.act !== "fix" && n.act !== "review")) return null;
-    if (r.state !== "watching") return { on: AGENT, why: n.act === "fix" ? "is on it" : "is reviewing it" };
+    if (!["fix", "review", "ask", "merge"].includes(n.act)) return null;
+    const r = this.agentsOn(p.key).find((x) => x.pr === p.key && (x.kind === "review") === (n.act === "review"));
+    if (!r) return null;
+    if (asks(r)) return { on: AGENT, why: "needs your answer first" };
+    if (r.state === "queued" || r.state === "scheduled") return { on: AGENT, why: "starts when Naydra takes it" };
+    if (r.state === "working") {
+      if (n.act === "review") return { on: AGENT, why: "is reviewing it" };
+      // More commits are coming, so it's too early to merge it or to ask somebody to read it.
+      return { on: AGENT, why: n.act === "fix" ? "is on it" : "is still working on it" };
+    }
     const f = r.follow;
-    if (!f) return null;
-    if (n.act === "review") return p.head && p.head !== f.sha ? { on: AGENT, why: "will look at the new commits" } : null;
+    // A dispatcher that can't wake it leaves it asleep.
+    if (!f || this.w.dispatcher.old) return null;
+    if (n.act === "review") {
+      if (p.head && p.head !== f.sha) return { on: AGENT, why: "will look at the new commits" };
+      return this.askedAgain(p) && !f.asked ? { on: AGENT, why: "will look again" } : null;
+    }
+    if (n.act !== "fix") return null;
     // It had its turn on this commit and the problem is still there.
     if ((p.conflicts && f.clash === p.head) || (p.checks === "FAILURE" && f.failed === p.head)) return null;
     const theirs = p.talk.filter((t) => t.last !== p.author);
@@ -236,6 +277,8 @@ export class Model {
     const read = uniq(p.talk.filter((t) => t.kind === "thread" && t.last === p.author).map((t) => t.from)).filter((u) => u !== p.author);
     return read.length ? { on: read.join(", "), why: "has an answer to read" } : null;
   }
+  /** The author wants another look from the user, who has reviewed it before. */
+  askedAgain = (p: Pull) => p.requested.includes(this.w.me) && p.reviews.some((r) => r.by === this.w.me);
 
   duties(u: string): { todo: Duty[]; wait: Duty[]; parked: Duty[] } {
     const todo: Duty[] = [];
@@ -263,7 +306,22 @@ export class Model {
           why: n.verb === "Make changes" ? "has to make your changes" : n.act === "merge" ? "can merge it" : `has to act first: ${n.why}`,
         });
     }
-    if (u === this.w.me)
+    if (u === this.w.me) {
+      for (const r of this.w.runs) {
+        if (!asks(r)) continue;
+        const text = this.question(r.id)
+          ?.text.replace(/[`*_#>]+/g, "")
+          .replace(/\s+/g, " ")
+          .trim();
+        todo.push({
+          key: `run:${r.id}`,
+          act: "agent",
+          verb: "Answer",
+          why: text ? (text.length > 180 ? `${text.slice(0, 175).replace(/\s\S*$/, "")}…` : text) : "your agent asks something in T3 Code",
+          by: [u],
+          weight: this.behind(r.pr ?? r.on ?? ""),
+        });
+      }
       for (const t of this.w.tasks) {
         if (t.state === "done") continue;
         const x: Duty = {
@@ -274,12 +332,92 @@ export class Model {
           by: [u],
           weight: this.behind(`task:${t.id}`),
         };
-        if (t.state === "todo") todo.push(x);
-        else wait.push({ ...x, act: "wait", on: t.who, why: "has to answer" });
+        const r = this.agentsOn(x.key)[0];
+        if (t.state === "asked") wait.push({ ...x, act: "wait", on: t.who, why: "has to answer" });
+        else if (r) wait.push({ ...x, act: "wait", on: AGENT, why: asks(r) ? "needs your answer first" : "prepares it" });
+        else todo.push(x);
       }
+    }
     const size = (k: Key) => this.pull(k)?.lines ?? 0;
-    todo.sort((a, b) => b.weight - a.weight || RANK.indexOf(a.act) - RANK.indexOf(b.act) || size(a.key) - size(b.key));
+    // An answer takes a moment, and an agent stands still until it comes.
+    const first = (d: Duty) => Number(d.act === "agent");
+    todo.sort(
+      (a, b) => first(b) - first(a) || b.weight - a.weight || RANK.indexOf(a.act) - RANK.indexOf(b.act) || size(a.key) - size(b.key),
+    );
     return { todo, wait, parked };
+  }
+
+  /**
+   * The user's page: everything that is theirs or their agents', each thing in one place only.
+   * `mine` holds the issues assigned to the user that nothing moves forward.
+   */
+  board() {
+    const { todo, wait, parked } = this.duties(this.w.me);
+    const agents = wait.filter((d) => d.on === AGENT);
+    const shown = new Set([...todo, ...wait, ...parked].map((d) => d.key));
+    for (const r of this.w.runs) {
+      // It has just reported, and Lines hasn't read its pull request yet.
+      const landing = r.state === "watching" && !(r.pr && this.pull(r.pr));
+      if (!(isBusy(r) || landing) || !hasAgent(r) || asks(r)) continue;
+      // The pull request is where the work is. Once it's closed, whatever is still open is.
+      const key = [r.pr, r.on].find((k) => k && (this.task(k) || this.isOpen(k))) ?? `run:${r.id}`;
+      if (shown.has(key)) continue;
+      shown.add(key);
+      const why = landing
+        ? "is done, and Lines looks for its pull request"
+        : r.state === "queued"
+          ? "starts when Naydra takes it"
+          : r.kind === "review"
+            ? "is reviewing it"
+            : "is working on it";
+      agents.push({ key, act: "wait", verb: "", on: AGENT, why, by: [], weight: this.behind(key) });
+    }
+    return { todo, agents, wait: wait.filter((d) => d.on !== AGENT), mine: this.mine(), ready: this.ready(), parked };
+  }
+
+  /** Open issues assigned to the user, without a pull request or an agent on them. */
+  private mine(): Duty[] {
+    return this.issues
+      .filter((i) => i.open && i.assignees.includes(this.w.me) && !this.agentsOn(i.key).length && this.state(i) !== "pr")
+      .map((i): Duty => {
+        const blocked = this.state(i) === "blocked";
+        const merged = this.solving(i.key).find((p) => p.merged);
+        const last = this.w.runs.find((r) => r.on === i.key && hasAgent(r));
+        const why = blocked
+          ? `waits on ${this.blockers(i).map(refText).join(", ") || "an answer"}`
+          : merged
+            ? `${refText(merged.key)} is merged, but the issue is still open`
+            : last?.state === "failed"
+              ? "the agent couldn’t do it"
+              : last?.state === "cancelled"
+                ? "you cancelled its agent"
+                : last
+                  ? "the agent is done, and there is no open pull request"
+                  : "assigned to you, no pull request yet";
+        return {
+          key: i.key,
+          act: blocked ? "stop" : "start",
+          verb: blocked ? "Blocked" : "Go on",
+          why,
+          by: [this.w.me],
+          weight: this.behind(i.key),
+        };
+      })
+      .sort((a, b) => Number(a.act === "stop") - Number(b.act === "stop") || b.weight - a.weight);
+  }
+
+  /** What to know before an agent starts on something, so that two don't do the same work. */
+  cautions(k: Key): string[] {
+    const out: string[] = [];
+    const i = this.issue(k);
+    const busy = this.agentsOn(k).filter((r) => isBusy(r));
+    if (busy.length) out.push(`${busy.length === 1 ? "An agent is" : `${busy.length} agents are`} already busy with this.`);
+    if (!i) return out;
+    const others = i.assignees.filter((u) => u !== this.w.me);
+    if (others.length) out.push(`${others.join(" and ")} ${others.length === 1 ? "is" : "are"} assigned, and may have started.`);
+    for (const p of this.solving(k))
+      if (p.state === "open") out.push(`${p.author === this.w.me ? "You have" : `${p.author} has`} ${p.key} open for it.`);
+    return out;
   }
 
   /** Issues nobody has started and nothing blocks, most useful first. */
@@ -422,7 +560,8 @@ export class Model {
       return [...out, "work"];
     }
     if (this.task(k)) return ["prepare"];
-    return this.issue(k)?.open ? ["work"] : [];
+    // Two agents on one issue would open two pull requests.
+    return this.issue(k)?.open && !this.agentsOn(k).some((r) => r.kind === "work") ? ["work"] : [];
   }
 
   /** The brief an agent gets. The user can edit it before sending. */

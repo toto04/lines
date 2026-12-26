@@ -7,7 +7,16 @@ const nodes = <T>(l: T[]) => ({ nodes: l });
 
 export function issue(
   k: string,
-  o: Partial<{ title: string; open: boolean; parent: string; subs: number; blockedBy: string[]; body: string; updated: string }> = {},
+  o: Partial<{
+    title: string;
+    open: boolean;
+    parent: string;
+    subs: number;
+    blockedBy: string[];
+    body: string;
+    updated: string;
+    assignees: string[];
+  }> = {},
 ): RawIssue {
   return {
     __typename: "Issue",
@@ -20,7 +29,7 @@ export function issue(
     body: o.body ?? "",
     author: { login: "mario" },
     state: o.open === false ? "CLOSED" : "OPEN",
-    assignees: nodes([]),
+    assignees: nodes((o.assignees ?? []).map((login) => ({ login }))),
     parent: o.parent ? ref(o.parent) : null,
     subIssues: { totalCount: o.subs ?? 0 },
     blockedBy: nodes((o.blockedBy ?? []).map(ref)),
@@ -76,7 +85,7 @@ export function pull(
     title: o.title ?? `feat: pull ${k}`,
     createdAt: day(3),
     updatedAt: o.updated ?? day(1),
-    closedAt: done ? day(1) : null,
+    closedAt: done || o.state === "CLOSED" ? day(1) : null,
     mergedAt: done ? day(1) : null,
     body: o.body ?? "",
     author: { login: o.author ?? "luigi" },

@@ -1,7 +1,7 @@
 /** A plan as a metro map: repos are bands, time runs to the right, a line means "has to come first". */
 import { motion } from "motion/react";
 import { useEffect, useMemo, useRef } from "react";
-import { type Model, uniq } from "../../shared/logic";
+import { doing, type Model, uniq } from "../../shared/logic";
 import type { Key } from "../../shared/types";
 import { calm, select, useModel, useUI } from "../state";
 import { Glyph, planStyle } from "./bits";
@@ -156,6 +156,7 @@ export function PlanMap({ id }: { id: string }) {
           const issue = m.issue(k);
           const [a, b] = wrap(m.title(k) ?? k, 27);
           const st = issue ? m.state(issue) : null;
+          const agent = m.agentsOn(k)[0];
           const w = !issue || st === "ready" ? m.behind(k) : 0;
           return (
             <motion.g
@@ -164,7 +165,7 @@ export function PlanMap({ id }: { id: string }) {
               data-key={k}
               tabIndex={0}
               role="button"
-              aria-label={m.title(k)}
+              aria-label={agent ? `${m.title(k)}, ${doing(agent).text}` : m.title(k)}
               initial={{ opacity: 0 }}
               animate={{ opacity: on && !on.has(k) ? 0.26 : 1 }}
               transition={{ duration: 0.3, delay: on ? 0 : 0.12 + (L.D.get(k) ?? 0) * 0.2 + (i % 8) * 0.03 }}
@@ -172,7 +173,8 @@ export function PlanMap({ id }: { id: string }) {
               onKeyDown={(e) => e.key === "Enter" && select(k)}
             >
               <rect className="hitbox" x={x - 18} y={y - 20} width={CW - 24} height={RH - 8} rx="10" />
-              {st === "ready" && <circle className="halo" cx={x} cy={y} r="17" />}
+              {agent && <circle className="agent" cx={x} cy={y} r="15" />}
+              {st === "ready" && !agent && <circle className="halo" cx={x} cy={y} r="17" />}
               {sel === k ? (
                 <circle className="pick" cx={x} cy={y} r="17" />
               ) : (
