@@ -6,7 +6,7 @@ import { z } from "zod";
 import { isActive } from "../shared/logic";
 import type { Run } from "../shared/types";
 import { Denied, type Role } from "./auth";
-import { follow, followTick, fullBrief, roleOf } from "./follow";
+import { canSettle, follow, followTick, fullBrief, roleOf } from "./follow";
 import { handleMcp } from "./mcp";
 import { Conflict, NotFound, type Store } from "./store";
 import { rabbitTick } from "./sync";
@@ -121,8 +121,12 @@ export function createApp(o: AppOptions) {
       const job: Job = { type: x.type, id: x.id, run: x.run, thread: x.thread, text: x.text };
       if (x.type !== "assign" && x.type !== "settle") out.push(job);
       else if (behind || (x.notBefore && x.notBefore > now)) continue;
-      else if (x.type === "settle") last.push(job);
-      else {
+      else if (x.type === "settle") {
+        if (last.length >= SETTLES) continue;
+        const runs = store.onThread(x.thread);
+        if (canSettle(store, runs)) last.push(job);
+        else store.withdrawSettlement(x, runs);
+      } else {
         const r = store.getRun(x.run);
         const i = r.on ? store.model().issue(r.on) : undefined;
         // It can have waited for days. Whoever took the issue after the agent was done keeps it.
@@ -153,7 +157,7 @@ export function createApp(o: AppOptions) {
         });
       }
     }
-    return [...out, ...last.slice(0, SETTLES)];
+    return [...out, ...last];
   }
 
   async function poll(signal: AbortSignal, version: string) {

@@ -137,20 +137,27 @@ export function followTick(store: Store, at = Date.now()) {
   }
 
   // What waited for Naydra while it was off can be pointless by the time it's back.
-  const closed = (k: string | null) => (k ? m.pull(k)?.state : undefined) ?? "open";
+  const closed = (k: string | null) => {
+    const state = k && store.githubState(k);
+    return state === "MERGED" ? "merged" : state === "CLOSED" ? "closed" : "open";
+  };
   for (const x of store.outbox()) {
-    if (x.type !== "wake") continue;
+    if (x.type !== "wake" && x.type !== "say") continue;
     const r = store.getRun(x.run);
-    if (closed(r.pr) === "open") continue;
-    store.sent(x.id);
-    if (isActive(r)) store.updateRun(r.id, { state: "reported", follow: null });
+    if (x.type === "say") {
+      // Older versions left answers to cancelled runs in the queue.
+      if (r.state === "cancelled") store.sent(x.id);
+    } else if (!isActive(r) || closed(r.pr) !== "open") {
+      store.sent(x.id);
+      if (isActive(r)) store.updateRun(r.id, { state: "reported", follow: null });
+    }
   }
   for (const r of store.activeRuns()) {
     if (r.state !== "queued" || r.thread) continue;
     const how = ["review", "look-after", "rabbit-fix", "ask-review"].includes(r.kind)
       ? closed(r.on)
-      : r.kind === "work" && r.on && m.issue(r.on)?.open === false
-        ? "closed"
+      : r.kind === "work" && r.on
+        ? closed(r.on)
         : "open";
     if (how !== "open")
       store.updateRun(r.id, { state: "reported", follow: null, summary: `It was ${how} before Naydra could start, so no agent went out.` });
@@ -223,7 +230,7 @@ export function followTick(store: Store, at = Date.now()) {
     awake++;
   }
   againTick(store, at);
-  settleTick(store, m);
+  settleTick(store);
 }
 
 /** An agent has made the changes a reviewer asked for. GitHub doesn't tell them, so Lines asks them to look again. */
@@ -248,17 +255,27 @@ function againTick(store: Store, at: number) {
  * T3 Code settles a thread when the pull request of its own branch is merged. It can't know about reviews, pull requests
  * from another branch, or issues that were closed another way. Lines does.
  */
-function settleTick(store: Store, m: Model) {
+function settleTick(store: Store) {
   const threads = new Map<string, Run[]>();
-  for (const r of store.unsettled()) if (r.thread) threads.set(r.thread, [...(threads.get(r.thread) ?? []), r]);
-  for (const [thread, runs] of threads) {
-    if (runs.some(isActive) || runs.every((r) => r.settled)) continue;
-    const over = (r: Run) => {
-      const p = r.pr ? m.pull(r.pr) : undefined;
-      if (p) return p.state !== "open";
-      return r.pr || !r.on ? undefined : m.issue(r.on)?.open === false || undefined;
-    };
-    const all = runs.map(over);
-    if (all.includes(true) && !all.includes(false)) store.settle(thread);
+  for (const r of store.unsettled()) {
+    if (!r.thread) continue;
+    const runs = threads.get(r.thread);
+    if (runs) runs.push(r);
+    else threads.set(r.thread, [r]);
   }
+  for (const runs of threads.values()) {
+    if (canSettle(store, runs)) store.settle(runs);
+  }
+}
+
+export function canSettle(store: Store, runs: Run[]): boolean {
+  if (runs.some((r) => isActive(r) || (r.state !== "cancelled" && store.hasQuestion(r.id)))) return false;
+  const targets = runs.flatMap((r) => r.pr ?? r.on ?? []);
+  return (
+    targets.length > 0 &&
+    targets.every((key) => {
+      const state = store.githubState(key);
+      return state === "CLOSED" || state === "MERGED";
+    })
+  );
 }

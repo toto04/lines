@@ -1,7 +1,7 @@
 /** Small pieces every view uses. A solid sign is an action, a ring is a plan, a stop is an issue, a capsule is a PR. */
 import { AnimatePresence, type HTMLMotionProps, motion } from "motion/react";
 import { type CSSProperties, lazy, type ReactNode, type Ref, Suspense, useEffect, useState } from "react";
-import { AGENT, asks, type Duty, doing, plural, refText } from "../../shared/logic";
+import { AGENT, type Duty, doing, plural, refText } from "../../shared/logic";
 import type { Action, Key, Plan, Pull, Rabbit, Run } from "../../shared/types";
 import { github, select, send, set, toast, toPlan, useModel, useUI } from "../state";
 import { sparksFrom } from "./effects";
@@ -442,6 +442,7 @@ export function Row({ d, min, side, ref }: { d: Duty; min?: boolean; side?: Reac
   const on = useUI((s) => s.sel === d.key);
   const p = m.pull(d.key);
   const run = m.agentsOn(d.key)[0];
+  const answering = d.act === "agent" ? (m.run(d.key) ?? run) : undefined;
   // A question says itself who asks, and in the row of its own run nobody else does.
   const tag = run && !(d.act === "agent" && d.key.startsWith("run:"));
   // The label says already that it's with an agent. The rest of the line says what.
@@ -476,12 +477,18 @@ export function Row({ d, min, side, ref }: { d: Duty; min?: boolean; side?: Reac
         {!min && <Chain k={d.key} weight={d.weight} />}
         {!min && d.act === "ask" && p && <AskReview p={p} max={3} />}
         {!min && d.act === "decide" && m.issue(d.key) && <GaveBack k={d.key} />}
-        {!min && run && asks(run) && d.act === "agent" && (
+        {!min && answering && m.needsAnswer(answering) && (
           <>
-            <Answers r={run} />
-            {run.waiting && run.link && (
+            <Answers r={answering} />
+            {answering.waiting && answering.link && (
               <div className="btns">
-                <a className="btn p a-agent" href={run.link} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>
+                <a
+                  className="btn p a-agent"
+                  href={answering.link}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                >
                   <Icon n="agent" />
                   Answer in T3 Code
                 </a>

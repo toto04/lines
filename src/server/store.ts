@@ -29,32 +29,33 @@ const field = (name: string) => `json_extract(json,'$.${name}')`;
  */
 const OVER: Record<string, string> = {
   tasks: `${field("state")} = 'done'`,
-  runs: `${field("state")} NOT IN (${ACTIVE.map((s) => `'${s}'`).join(",")})`,
-  questions: `${field("answer")} IS NOT NULL`,
+  runs: `coalesce(${field("state")},'') NOT IN (${ACTIVE.map((s) => `'${s}'`).join(",")})`,
+  questions: `coalesce(${field("answer")},'') <> ''`,
   notes: "TRUE",
 };
-/** SQLite doesn't use an index for "IS NOT TRUE". What has no state counts as open. */
+/** Use the same condition in queries and partial indexes. A to-do with no state still needs attention. */
 const isOpen = (table: string) => `NOT coalesce(${OVER[table] ?? "FALSE"},0)`;
 /** Runs whose thread may have to be settled one day: they are about something on GitHub, not about a to-do or nothing. */
-const UNSETTLED = `${field("thread")} IS NOT NULL AND ${field("settled")} IS NULL AND coalesce(${field("pr")},${field("on")}) LIKE '%#%'`;
+const THREAD_TARGET = `coalesce(${field("pr")},${field("on")})`;
+const UNSETTLED = `${field("thread")} <> '' AND coalesce(${field("settled")},'') = '' AND ${THREAD_TARGET} LIKE '%#%'`;
 /**
  * They let SQLite find the few documents that matter without reading the others. An index helps only while its condition is
  * the one in the query, so give it a new name if that changes.
  */
 const INDEXES = {
-  ...Object.fromEntries(
-    ["tasks", "runs", "questions"].flatMap((t) => [
-      [`${t}_open`, `${t}(created) WHERE ${isOpen(t)}`],
-      [`${t}_over`, `${t}(created) WHERE ${OVER[t]}`],
-    ]),
-  ),
+  tasks_open: `tasks(created) WHERE ${isOpen("tasks")}`,
+  tasks_over: `tasks(created) WHERE ${OVER.tasks}`,
+  runs_active: `runs(created) WHERE ${isOpen("runs")}`,
+  runs_inactive: `runs(created) WHERE ${OVER.runs}`,
+  questions_answered: `questions(created) WHERE ${OVER.questions}`,
   notes_created: "notes(created)",
   notes_on: `notes(${field("on")})`,
   notes_run: `notes(${field("run")})`,
+  questions_unanswered_run: `questions(${field("run")}) WHERE ${isOpen("questions")}`,
   runs_on: `runs(${field("on")})`,
   runs_pr: `runs(${field("pr")})`,
   runs_thread: `runs(${field("thread")})`,
-  runs_unsettled: `runs(${field("thread")}) WHERE ${UNSETTLED}`,
+  runs_unsettled_target: `runs(${THREAD_TARGET}, ${field("thread")}) WHERE ${UNSETTLED}`,
 };
 
 /** A message for a T3 Code thread that is already running. */
@@ -129,14 +130,14 @@ export class Store {
    * Everything that isn't over, the newest `limit` of what is, and what `also` asks for. Its values start at ?2.
    * UNION ALL, because SQLite sorts for a plain UNION, and then it reads the whole table instead of the index.
    */
-  private all<T>(table: string, limit = 500, also = "FALSE", ...values: string[]): T[] {
+  private all<T>(table: string, limit = 500, also?: string, ...values: string[]): T[] {
     const over = OVER[table] ?? "FALSE";
     return this.where(
       table,
       `rowid IN (
         SELECT rowid FROM ${table} WHERE ${isOpen(table)}
         UNION ALL SELECT * FROM (SELECT rowid FROM ${table} WHERE ${over} ORDER BY created DESC, rowid DESC LIMIT ?1)
-        UNION ALL SELECT rowid FROM ${table} WHERE ${also})`,
+        ${also ? `UNION ALL SELECT rowid FROM ${table} WHERE ${also}` : ""})`,
       limit,
       ...values,
     );
@@ -192,6 +193,7 @@ export class Store {
     return this.raws.size;
   }
   openPullIds = () => [...this.raws.values()].filter((r) => r.__typename === "PullRequest" && r.state === "OPEN").map((r) => r.id);
+  githubState = (key: Key) => this.raws.get(key)?.state;
 
   world(): World {
     if (!this.derived) {
@@ -199,11 +201,23 @@ export class Store {
       this.derived = { ...derive(raws, this.people), ...reviewers(raws, this.people) };
     }
     const { plans, items, team, reviewers: usual } = this.derived;
-    const open = new Set<Key | null>(items.filter((i) => (i.type === "issue" ? i.open : i.state === "open")).map((i) => i.key));
-    for (const t of this.all<Task>("tasks", 0)) open.add(`task:${t.id}`);
+    const tasks = this.all<Task>("tasks");
+    const questions = this.all<Question>("questions", 200);
+    const open = new Set(items.filter((i) => (i.type === "issue" ? i.open : i.state === "open")).map((i) => i.key));
+    for (const t of tasks) if (t.state !== "done") open.add(`task:${t.id}`);
+    const unanswered = new Set(questions.filter((q) => !q.answer).map((q) => q.run));
     const about = JSON.stringify([...open]);
     const among = (name: string, n: number) => `${field(name)} IN (SELECT value FROM json_each(?${n}))`;
-    const runs = this.all<Run>("runs", 100, `${among("on", 2)} OR ${among("pr", 2)}`, about);
+    const runs = this.all<Run>(
+      "runs",
+      100,
+      `${among("on", 2)} OR ${among("pr", 2)} OR (id IN (SELECT value FROM json_each(?3)) AND ${field("state")} IS NOT 'cancelled')`,
+      about,
+      JSON.stringify([...unanswered]),
+    );
+    const needed = runs.filter(
+      (r) => isActive(r) || (r.on && open.has(r.on)) || (r.pr && open.has(r.pr)) || (r.state !== "cancelled" && unanswered.has(r.id)),
+    );
     return {
       me: this.me,
       now: now(),
@@ -219,11 +233,11 @@ export class Store {
       items,
       team,
       reviewers: usual,
-      tasks: this.all("tasks"),
+      tasks,
       // What is still open needs its history: who gave an issue back, and who was asked for a review already.
       runs,
-      questions: this.all("questions", 200),
-      notes: this.all("notes", 300, `${among("on", 2)} OR ${among("run", 3)}`, about, JSON.stringify(runs.map((r) => r.id))),
+      questions,
+      notes: this.all("notes", 300, `${among("on", 2)} OR ${among("run", 3)}`, about, JSON.stringify(needed.map((r) => r.id))),
       mine: Object.fromEntries(
         (this.db.query("SELECT key,text FROM mine").all() as { key: string; text: string }[]).map((r) => [r.key, r.text]),
       ),
@@ -313,11 +327,22 @@ export class Store {
   /** An agent has started on an issue, so the others on GitHub should see whose it is. */
   assign = (r: Run) => this.send({ ...r, thread: "" }, "assign", "");
   /** Puts a thread away in T3 Code, once. Several runs can share one. */
-  settle(thread: string) {
-    const runs = this.onThread(thread);
-    if (!runs[0]) return;
-    this.send(runs[0], "settle", "");
-    for (const r of runs) this.mark(r.id, { settled: now() });
+  settle(runs: Run[]) {
+    const newest = runs[0];
+    if (!newest) return;
+    // Older versions could mark the newest run but miss its older siblings outside the history limit.
+    const settled = newest.settled || now();
+    this.db.transaction(() => {
+      if (!newest.settled) this.send(newest, "settle", "");
+      for (const r of runs) if (r.settled !== settled) this.mark(r.id, { settled });
+    })();
+  }
+  /** Reopened before the dispatcher could settle it. Allow a new job on its next closure. */
+  withdrawSettlement(x: Outgoing, runs: Run[]) {
+    this.db.transaction(() => {
+      this.sent(x.id);
+      for (const r of runs) if (r.settled) this.mark(r.id, { settled: null });
+    })();
   }
   /** It was cancelled while Naydra started it, so nobody has told the agent. */
   tooLate(i: string, thread: string, link: string | null) {
@@ -330,17 +355,31 @@ export class Store {
     if (!isActive(r)) throw new Conflict("This run is already over");
     for (const x of this.outbox()) if (x.run === i && (x.type === "wake" || x.type === "assign")) this.sent(x.id);
     if (r.thread && r.state !== "watching") this.send(r, "stop", "");
-    for (const q of this.all<Question>("questions", 0)) if (q.run === i) this.put("questions", { ...q, answer: "(cancelled)" } as Question);
+    for (const q of this.unanswered(i)) this.put("questions", { ...q, answer: "(cancelled)" } as Question);
     return this.updateRun(i, { state: "cancelled" });
   }
   runs = () => this.all<Run>("runs");
-  activeRuns = () => this.all<Run>("runs", 0);
-  private onThread = (thread: string) => this.where<Run>("runs", `${field("thread")} = ?`, thread);
+  activeRuns = () => this.where<Run>("runs", isOpen("runs"));
+  onThread = (thread: string) => this.where<Run>("runs", `${field("thread")} = ?`, thread);
   /** Those of these runs that have no pull request yet. The plus keeps SQLite from going through all that have none. */
   withoutPull = (ids: string[]) =>
     this.where<Run>("runs", `id IN (SELECT value FROM json_each(?)) AND +${field("pr")} IS NULL`, JSON.stringify(ids));
-  /** Every run of the threads that aren't settled. */
-  unsettled = () => this.where<Run>("runs", `${field("thread")} IN (SELECT ${field("thread")} FROM runs WHERE ${UNSETTLED})`);
+  /** All runs on threads with unsettled work whose closure we know about. */
+  unsettled() {
+    const targets = this.db.query(`SELECT DISTINCT ${THREAD_TARGET} AS key FROM runs WHERE ${UNSETTLED}`).all() as { key: Key }[];
+    const closed = targets
+      .map((t) => t.key)
+      .filter((key) => {
+        const state = this.githubState(key);
+        return state === "CLOSED" || state === "MERGED";
+      });
+    if (!closed.length) return [];
+    return this.where<Run>(
+      "runs",
+      `${field("thread")} IN (SELECT ${field("thread")} FROM runs WHERE ${UNSETTLED} AND ${THREAD_TARGET} IN (SELECT value FROM json_each(?)))`,
+      JSON.stringify(closed),
+    );
+  }
 
   /** An agent has finished, for good or for now: with a pull request to follow, Lines keeps watching. */
   report(i: string, p: { summary: string; links?: Run["links"]; failed?: boolean; finished?: boolean; pr?: Key | null }): Run {
@@ -410,6 +449,9 @@ export class Store {
     return q;
   }
   getQuestion = (i: string) => this.one<Question>("questions", i);
+  private unanswered = (run: string) => this.where<Question>("questions", `${isOpen("questions")} AND ${field("run")} = ?`, run);
+  hasQuestion = (run: string) =>
+    !!this.db.query(`SELECT 1 FROM questions WHERE ${isOpen("questions")} AND ${field("run")} = ? LIMIT 1`).get(run);
   answer(i: string, text: string): Question {
     const q = this.getQuestion(i);
     if (q.answer) throw new Conflict("This question already has an answer");
@@ -418,8 +460,7 @@ export class Store {
     const r = this.getRun(q.run);
     if (r.thread)
       this.send(r, "say", `Answer to your question in Lines.\n\nYou asked: ${q.text}\nAnswer: ${text}\n\nCarry on with the task.`);
-    const more = this.all<Question>("questions", 0).some((x) => x.run === r.id);
-    if (r.state === "question" && !more) this.updateRun(r.id, { state: "working" });
+    if (r.state === "question" && !this.hasQuestion(r.id)) this.updateRun(r.id, { state: "working" });
     else this.changed();
     return done;
   }

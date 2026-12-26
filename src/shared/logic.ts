@@ -1,5 +1,22 @@
 /** What everything means. No drawing and no I/O: the server, the widgets, the MCP and the page all use this file. */
-import type { Action, Follow, Issue, Item, Key, Plan, Pull, Review, Run, RunKind, RunState, Talk, Task, Widget, World } from "./types";
+import type {
+  Action,
+  Follow,
+  Issue,
+  Item,
+  Key,
+  Plan,
+  Pull,
+  Question,
+  Review,
+  Run,
+  RunKind,
+  RunState,
+  Talk,
+  Task,
+  Widget,
+  World,
+} from "./types";
 
 const HOUR = 36e5;
 const MIN = 60_000;
@@ -82,6 +99,7 @@ export class Model {
   readonly now: number;
   readonly pulls: Pull[] = [];
   readonly issues: Issue[] = [];
+  private questions = new Map<string, Question>();
   private opens = new Map<Key, Key[]>();
   private solvers = new Map<Key, Pull[]>();
   private mentions = new Map<Key, Key[]>();
@@ -93,6 +111,9 @@ export class Model {
     for (const p of w.plans) this.plans.set(p.id, p);
     for (const t of w.tasks) this.tasks.set(t.id, t);
     for (const r of w.runs) this.runs.set(r.id, r);
+    for (const q of w.questions) {
+      if (!q.answer && this.runs.get(q.run)?.state !== "cancelled" && !this.questions.has(q.run)) this.questions.set(q.run, q);
+    }
     const push = <V>(m: Map<Key, V[]>, k: Key, v: V) => {
       const l = m.get(k);
       if (l) l.push(v);
@@ -389,7 +410,7 @@ export class Model {
     }
     if (u === this.w.me) {
       for (const r of this.w.runs) {
-        if (!asks(r)) continue;
+        if (!this.needsAnswer(r)) continue;
         const text = this.question(r.id)
           ?.text.replace(/[`*_#>]+/g, "")
           .replace(/\s+/g, " ")
@@ -464,7 +485,7 @@ export class Model {
     for (const r of this.w.runs) {
       // It has just reported, and Lines hasn't read its pull request yet.
       const landing = r.state === "watching" && !(r.pr && this.pull(r.pr));
-      if (!(isBusy(r) || landing) || !hasAgent(r) || asks(r)) continue;
+      if (!(isBusy(r) || landing) || !hasAgent(r) || this.needsAnswer(r)) continue;
       // The pull request is where the work is. Once it's closed, whatever is still open is.
       const key = [r.pr, r.on].find((k) => k && (this.task(k) || this.isOpen(k))) ?? `run:${r.id}`;
       if (shown.has(key)) continue;
@@ -575,12 +596,11 @@ export class Model {
   waiting = () =>
     this.w.runs.filter(
       (r) =>
-        r.state === "question" ||
-        r.waiting ||
-        (["reported", "watching", "failed"].includes(r.state) && !r.seen && !!(r.summary || r.error)),
+        this.needsAnswer(r) || r.waiting || (["reported", "watching", "failed"].includes(r.state) && !r.seen && !!(r.summary || r.error)),
     );
   notesOn = (k: Key) => this.w.notes.filter((n) => n.on === k);
-  question = (run: string) => this.w.questions.find((q) => q.run === run && !q.answer);
+  question = (run: string) => this.questions.get(run);
+  needsAnswer = (r: Run) => asks(r) || this.questions.has(r.id);
 
   team(plan: string): string[] {
     const c = new Map<string, number>();
