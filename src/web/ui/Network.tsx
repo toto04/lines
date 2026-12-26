@@ -2,7 +2,6 @@
  * The living map on the first screen. Lines are plans, bright as far as they are done. Stops are open issues, trains are
  * open pull requests in the colour of what they need. Everything on it can be clicked.
  */
-import { motion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { DEPENDABOT, type Model } from "../../shared/logic";
 import type { Key, Plan } from "../../shared/types";
@@ -22,6 +21,8 @@ interface Track {
   stops: { key: Key; s: number; state: string; mine: boolean }[];
   trains: { key: Key; act: string; s: number; v: number }[];
 }
+/** When the lines first arrived. They do that once, not every time you come back to this view. */
+let born = 0;
 const REST = "*";
 const ACT: Record<string, string> = {
   merge: "--merge",
@@ -129,7 +130,6 @@ export function Network() {
   const tracks = useMemo(() => build(m, size[0], size[1]), [m, size]);
   const live = useRef(tracks);
   const hot = useRef<Key | null>(null);
-  const born = useRef(0);
   // New data must not make the trains jump.
   for (const t of tracks)
     for (const tr of t.trains) tr.s = live.current.find((x) => x.id === t.id)?.trains.find((x) => x.key === tr.key)?.s ?? tr.s;
@@ -157,7 +157,7 @@ export function Network() {
     theme.addEventListener("change", repaint);
     let raf = 0;
     let last = performance.now();
-    if (!born.current) born.current = last;
+    born ||= last;
     const draw = (now: number) => {
       raf = requestAnimationFrame(draw);
       if (document.hidden) return;
@@ -165,7 +165,7 @@ export function Network() {
       last = now;
       const light = theme.matches;
       // The lines arrive one after the other when the page opens.
-      const age = calm.matches ? 99 : (now - born.current) / 1000;
+      const age = calm.matches ? 99 : (now - born) / 1000;
       c.setTransform(dpr, 0, 0, dpr, 0, 0);
       c.clearRect(0, 0, size[0], size[1]);
       c.lineJoin = c.lineCap = "round";
@@ -313,20 +313,17 @@ export function Network() {
       style={{ cursor: tip ? "pointer" : undefined }}
     >
       <canvas ref={ref} aria-label="Live map of all plans" role="img" />
-      {tracks.map((t, i) => {
+      {tracks.map((t) => {
         const p = m.plans.get(t.id) ?? { name: "Work outside a plan", code: "···", id: REST, road: false };
         const [, y] = t.pts.at(-1) as Pt;
         return (
-          <motion.button
+          <button
             key={t.id}
             type="button"
             className="ring terminus"
             style={{ ...planStyle(p), top: y - 13 }}
             title={p?.name}
             aria-label={p?.name}
-            initial={{ opacity: 0, scale: 0.3 }}
-            animate={{ opacity: 1, scale: 1 }}
-            transition={{ delay: 0.9 + i * 0.07, type: "spring", stiffness: 420, damping: 20 }}
             onClick={(e) => {
               e.stopPropagation();
               if (t.id === REST) set({ view: "time", by: "plan" });
@@ -334,7 +331,7 @@ export function Network() {
             }}
           >
             {p?.code}
-          </motion.button>
+          </button>
         );
       })}
       {tip && (

@@ -10,6 +10,7 @@ import { cssVar } from "./Ambient";
  */
 export function Tracks({ root }: { root: React.RefObject<HTMLElement | null> }) {
   const [paths, setPaths] = useState<{ d: string; c: string }[]>([]);
+  const [lit, setLit] = useState(false);
   useEffect(() => {
     const el = root.current;
     if (!el) return;
@@ -19,15 +20,22 @@ export function Tracks({ root }: { root: React.RefObject<HTMLElement | null> }) 
       clearTimeout(timer);
       on = null;
       el.classList.remove("tracing");
-      setPaths([]);
+      setLit(false);
+    };
+    // From one row to the next the light stays on until the next one is ready.
+    const leave = () => {
+      if (!on) return;
+      on = null;
+      clearTimeout(timer);
+      timer = setTimeout(clear, 140);
     };
     const over = (e: PointerEvent) => {
       if (e.pointerType === "touch") return;
       const src = (e.target as Element).closest<HTMLElement>(".row[data-key], .card[data-key]");
       const m = get().model;
-      if (!src || !m || get().view === "plans") return clear();
+      if (!src || !m || get().view === "plans") return leave();
       if (src === on) return;
-      clear();
+      clearTimeout(timer);
       on = src;
       timer = setTimeout(() => {
         const key = src.dataset.key as Key;
@@ -58,21 +66,22 @@ export function Tracks({ root }: { root: React.RefObject<HTMLElement | null> }) 
           });
         }
         setPaths(out);
-        if (el.querySelector(".near")) el.classList.add("tracing");
+        setLit(true);
+        el.classList.add("tracing");
       }, 140);
     };
     el.addEventListener("pointerover", over);
-    el.addEventListener("pointerleave", clear);
+    el.addEventListener("pointerleave", leave);
     el.addEventListener("click", clear);
     return () => {
       clear();
       el.removeEventListener("pointerover", over);
-      el.removeEventListener("pointerleave", clear);
+      el.removeEventListener("pointerleave", leave);
       el.removeEventListener("click", clear);
     };
   }, [root]);
   return (
-    <svg className="tracks" aria-hidden="true">
+    <svg className={lit ? "tracks lit" : "tracks"} aria-hidden="true">
       {paths.map((p) => (
         <g key={p.d} style={{ color: p.c }}>
           <path d={p.d} pathLength={1} />
@@ -114,6 +123,99 @@ export function useSteadyTaps() {
       document.removeEventListener("click", click, true);
     };
   }, []);
+}
+
+/** How far a finger may shake while it only taps. */
+const SHAKE = 6;
+/** How sheets come and go: off at once, and a long way to a stop. */
+export const SHEET = [0.32, 0.72, 0, 1] as const;
+/** What is under the finger can still scroll towards its start, so the finger is not pulling the sheet yet. */
+function scrolled(t: Element, box: Element, axis: "x" | "y") {
+  for (let e: Element | null = t; e; e = e === box ? null : e.parentElement) {
+    if (axis === "y" ? e.scrollTop > 0 : e.scrollLeft > 0) return true;
+    if (axis === "x" && e !== box && e.scrollWidth > e.clientWidth && /auto|scroll/.test(getComputedStyle(e).overflowX)) return true;
+  }
+  return false;
+}
+/**
+ * A sheet follows the finger and closes when it's let go far enough down, or with a flick. It only starts where nothing is
+ * left to scroll, or on `[data-grip]`. The listeners are the browser's own, because React's can't stop a scroll. iOS may
+ * have started one before the finger went far enough to tell, so what is inside also needs `overscroll-behavior: none`.
+ */
+export function useSwipeAway(
+  box: React.RefObject<HTMLElement | null>,
+  axis: "x" | "y" | null,
+  on: { move: (px: number, size: number) => void; back: () => void; away: () => void },
+) {
+  const now = useRef(on);
+  now.current = on;
+  useEffect(() => {
+    const el = box.current;
+    if (!el || !axis) return;
+    let from: { x: number; y: number } | null = null;
+    let pulling = false;
+    let px = 0;
+    /** Where the sheet was when the finger took it. It may still have been moving. */
+    let base = 0;
+    let speed = 0;
+    let last = 0;
+    const start = (e: TouchEvent) => {
+      const t = e.touches[0];
+      const what = e.target as Element;
+      const free = !what.closest("input, textarea") && (!!what.closest("[data-grip]") || !scrolled(what, el, axis));
+      if (pulling) now.current.back();
+      from = t && e.touches.length === 1 && free ? { x: t.clientX, y: t.clientY } : null;
+      pulling = false;
+      px = speed = 0;
+      last = e.timeStamp;
+    };
+    const move = (e: TouchEvent) => {
+      const t = e.touches[0];
+      if (!from || !t) return;
+      const dx = t.clientX - from.x;
+      const dy = t.clientY - from.y;
+      const [along, across] = axis === "y" ? [dy, dx] : [dx, dy];
+      if (!pulling) {
+        if (Math.hypot(along, across) < SHAKE) return;
+        // Now it's clear where it goes. Any other way it's a scroll, and stays one.
+        if (along <= Math.abs(across)) {
+          from = null;
+          return;
+        }
+        pulling = true;
+        const at = new DOMMatrix(getComputedStyle(el).transform);
+        base = (axis === "y" ? at.m42 : at.m41) - along;
+        px = base + along;
+      }
+      if (e.cancelable) e.preventDefault();
+      const next = Math.max(0, base + along);
+      const dt = e.timeStamp - last;
+      if (dt > 0) speed = 0.6 * speed + 0.4 * ((next - px) / dt);
+      last = e.timeStamp;
+      px = next;
+      now.current.move(px, axis === "y" ? el.offsetHeight : el.offsetWidth);
+    };
+    const end = (e: TouchEvent) => {
+      if (!pulling) return;
+      pulling = false;
+      from = null;
+      // A finger that rests before it lets go doesn't flick.
+      const flick = e.timeStamp - last < 80 ? speed : 0;
+      const size = axis === "y" ? el.offsetHeight : el.offsetWidth;
+      if (e.type === "touchend" && flick > -0.2 && (px > size * 0.3 || (px > 24 && flick > 0.45))) now.current.away();
+      else now.current.back();
+    };
+    el.addEventListener("touchstart", start, { passive: true });
+    el.addEventListener("touchmove", move, { passive: false });
+    el.addEventListener("touchend", end);
+    el.addEventListener("touchcancel", end);
+    return () => {
+      el.removeEventListener("touchstart", start);
+      el.removeEventListener("touchmove", move);
+      el.removeEventListener("touchend", end);
+      el.removeEventListener("touchcancel", end);
+    };
+  }, [box, axis]);
 }
 
 let shoot: (x: number, y: number, color: string) => void = () => {};

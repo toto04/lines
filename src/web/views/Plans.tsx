@@ -2,7 +2,7 @@ import { motion } from "motion/react";
 import { age, plural, refText } from "../../shared/logic";
 import type { Action } from "../../shared/types";
 import { calm, set, toPlan, useModel, useUI } from "../state";
-import { cx, Face, Flaps, Go, planStyle, Ring, Row, Section, Strip } from "../ui/bits";
+import { cx, Face, Flaps, Flow, flow, Go, Item, planStyle, Ring, Row, Section, Strip, Swap } from "../ui/bits";
 import { PlanMap } from "../ui/Map";
 
 const LEGEND: [string, React.ReactNode][] = [
@@ -10,6 +10,7 @@ const LEGEND: [string, React.ReactNode][] = [
   ["Has an open PR", <circle key="b" cx="14" cy="14" r="8" fill="var(--ink)" stroke="var(--c)" strokeWidth="4" />],
   ["Can start", <circle key="c" cx="14" cy="14" r="8" fill="var(--panel)" stroke="var(--c)" strokeWidth="4" />],
   ["Blocked", <circle key="d" cx="14" cy="14" r="6" fill="var(--panel)" stroke="var(--stream)" strokeWidth="3" />],
+  ["Agent on it", <circle key="g" className="agent" cx="14" cy="14" r="11" />],
   ["Outside GitHub", <path key="e" d="M14 4l10 10-10 10L4 14z" fill="url(#g-decide)" />],
   ["From another plan", <rect key="f" x="3" y="3" width="22" height="22" rx="7" fill="none" stroke="var(--stream)" strokeWidth="2.5" />],
 ];
@@ -18,18 +19,83 @@ const LEGEND: [string, React.ReactNode][] = [
 function show(id: string) {
   toPlan(id);
   if (innerWidth <= 720)
-    setTimeout(
-      () => document.querySelector(".plan-hero")?.scrollIntoView({ block: "start", behavior: calm.matches ? "auto" : "smooth" }),
-      60,
-    );
+    setTimeout(() => document.querySelector(".plan")?.scrollIntoView({ block: "start", behavior: calm.matches ? "auto" : "smooth" }), 60);
 }
 
 export function Plans() {
   const m = useModel();
   const id = useUI((s) => s.plan) ?? "";
+  if (!m.plans.has(id)) return <p className="empty">No plans yet.</p>;
+  return (
+    <>
+      <div className="tickets">
+        <Flow>
+          {m.w.plans
+            .filter((p) => p.road)
+            .map((p) => {
+              const l = m.line(p.id);
+              const n = (s: string) => l.filter((x) => x.state === s).length;
+              return (
+                <motion.button
+                  key={p.id}
+                  {...flow}
+                  type="button"
+                  className="ticket"
+                  style={planStyle(p)}
+                  aria-pressed={p.id === id}
+                  onClick={() => show(p.id)}
+                >
+                  <span className="h">
+                    <Ring id={p.id} size="m" />
+                    {p.name}
+                  </span>
+                  <Strip id={p.id} max={10} />
+                  <span className="n">
+                    {n("done") === l.length ? (
+                      <span>All done</span>
+                    ) : (
+                      <>
+                        <span>
+                          <b>{n("ready") + n("pr")}</b> can move
+                        </span>
+                        <span>
+                          <b>{n("blocked")}</b> blocked
+                        </span>
+                      </>
+                    )}
+                  </span>
+                </motion.button>
+              );
+            })}
+        </Flow>
+      </div>
+      <motion.div layout="position" transition={flow.transition} className="streams">
+        <Flow>
+          {m.w.plans
+            .filter((p) => !p.road)
+            .map((p) => (
+              <motion.button key={p.id} {...flow} type="button" aria-pressed={p.id === id} onClick={() => show(p.id)}>
+                <Ring id={p.id} />
+                {p.name}
+              </motion.button>
+            ))}
+        </Flow>
+      </motion.div>
+      <motion.div layout="position" transition={flow.transition} className="plan">
+        <Swap id={id}>
+          <PlanPage id={id} />
+        </Swap>
+      </motion.div>
+    </>
+  );
+}
+
+/** Takes its plan from above and not from the store: while it fades out, another one is picked already. */
+function PlanPage({ id }: { id: string }) {
+  const m = useModel();
   const showDone = useUI((s) => s.showDone);
   const plan = m.plans.get(id);
-  if (!plan) return <p className="empty">No plans yet.</p>;
+  if (!plan) return null;
   const line = m.line(id);
   const count = (s: string) => line.filter((x) => x.state === s).length;
   const pulls = m.pulls.filter((p) => p.plan === id);
@@ -39,69 +105,8 @@ export function Plans() {
   const waits = m.waitsOn(id);
   const pct = line.length ? Math.round((count("done") / line.length) * 100) : 0;
   return (
-    <>
-      <div className="tickets">
-        {m.w.plans
-          .filter((p) => p.road)
-          .map((p, i) => {
-            const l = m.line(p.id);
-            const n = (s: string) => l.filter((x) => x.state === s).length;
-            return (
-              <motion.button
-                key={p.id}
-                type="button"
-                className="ticket"
-                style={planStyle(p)}
-                aria-pressed={p.id === id}
-                onClick={() => show(p.id)}
-                initial={{ opacity: 0, y: 18 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ delay: i * 0.035, type: "spring", stiffness: 300, damping: 26 }}
-              >
-                {p.id === id && (
-                  <motion.span className="lit" layoutId="ticket" transition={{ type: "spring", stiffness: 380, damping: 34 }} />
-                )}
-                <span className="h">
-                  <Ring id={p.id} size="m" />
-                  {p.name}
-                </span>
-                <Strip id={p.id} max={10} />
-                <span className="n">
-                  {n("done") === l.length ? (
-                    <span>All done</span>
-                  ) : (
-                    <>
-                      <span>
-                        <b>{n("ready") + n("pr")}</b> can move
-                      </span>
-                      <span>
-                        <b>{n("blocked")}</b> blocked
-                      </span>
-                    </>
-                  )}
-                </span>
-              </motion.button>
-            );
-          })}
-      </div>
-      <div className="streams">
-        {m.w.plans
-          .filter((p) => !p.road)
-          .map((p) => (
-            <button key={p.id} type="button" aria-pressed={p.id === id} onClick={() => show(p.id)}>
-              <Ring id={p.id} />
-              {p.name}
-            </button>
-          ))}
-      </div>
-      <motion.header
-        key={id}
-        className="plan-hero"
-        style={planStyle(plan)}
-        initial={{ opacity: 0, clipPath: "inset(0 100% 0 0 round 20px)" }}
-        animate={{ opacity: 1, clipPath: "inset(0 0% 0 0 round 20px)" }}
-        transition={{ duration: 0.6, ease: [0.2, 0.8, 0.2, 1] }}
-      >
+    <Flow>
+      <motion.header key="hero" {...flow} className="plan-hero" style={planStyle(plan)}>
         <svg className="speed" viewBox="0 0 900 160" preserveAspectRatio="xMaxYMid slice" aria-hidden="true">
           {[0, 1, 2, 3, 4, 5, 6].map((n) => (
             <path key={n} d={`M${430 + n * 58} 170l${120 - n * 14}-${120 - n * 14}H920`} style={{ animationDelay: `${-n * 0.7}s` }} />
@@ -147,85 +152,91 @@ export function Plans() {
           </span>
         )}
       </motion.header>
+      {/* Without the finished ones it's another map. */}
       {plan.road && (
-        <>
-          <PlanMap id={id} />
-          <div className="legend" style={planStyle(plan)}>
-            {LEGEND.map(([l, s]) => (
-              <span key={l}>
-                <svg viewBox="0 0 28 28" aria-hidden="true">
-                  {s}
-                </svg>
-                {l}
-              </span>
-            ))}
-            {count("done") > 0 && count("done") < line.length && (
-              <button type="button" className={cx("btn", showDone && "on")} onClick={() => set({ showDone: !showDone })}>
-                {showDone ? "Hide" : "Show"} {count("done")} done
-              </button>
-            )}
-          </div>
-        </>
+        <Item key={`map ${showDone}`}>
+          <PlanMap id={id} all={showDone} />
+        </Item>
+      )}
+      {plan.road && (
+        <Item key="legend" className="legend" style={planStyle(plan)}>
+          {LEGEND.map(([l, s]) => (
+            <span key={l}>
+              <svg viewBox="0 0 28 28" aria-hidden="true">
+                {s}
+              </svg>
+              {l}
+            </span>
+          ))}
+          {count("done") > 0 && count("done") < line.length && (
+            <button type="button" className={cx("btn", showDone && "on")} onClick={() => set({ showDone: !showDone })}>
+              {showDone ? "Hide" : "Show"} {count("done")} done
+            </button>
+          )}
+        </Item>
       )}
       {open.length > 0 && (
-        <Section title="Open pull requests">
+        <Section key="open" title="Open pull requests">
           <div className="rows">
-            {open.map((p, i) => {
-              const n = m.need(p);
-              return (
-                n && (
-                  <Row
-                    key={p.key}
-                    min
-                    index={i}
-                    d={{
-                      key: p.key,
-                      ...n,
-                      weight: 0,
-                      why: `${n.verb}${n.by[0] && n.by[0] !== p.author ? `, ${n.by.join(", ")}` : ""}: ${n.why}`,
-                    }}
-                  />
-                )
-              );
-            })}
+            <Flow>
+              {open.map((p) => {
+                const n = m.need(p);
+                return (
+                  n && (
+                    <Row
+                      key={p.key}
+                      min
+                      d={{
+                        key: p.key,
+                        ...n,
+                        weight: 0,
+                        why: `${n.verb}${n.by[0] && n.by[0] !== p.author ? `, ${n.by.join(", ")}` : ""}: ${n.why}`,
+                      }}
+                    />
+                  )
+                );
+              })}
+            </Flow>
           </div>
         </Section>
       )}
       {loose.length > 0 && (
-        <Section title="Open issues">
+        <Section key="loose" title="Open issues">
           <div className="rows">
-            {loose.map((i, n) => (
-              <Row
-                key={i.key}
-                min
-                index={n}
-                d={{
-                  key: i.key,
-                  act: "start",
-                  verb: "",
-                  by: [],
-                  weight: 0,
-                  why: `${refText(i.key)}, ${i.assignees.join(", ") || "unassigned"}`,
-                }}
-              />
-            ))}
+            <Flow>
+              {loose.map((i) => (
+                <Row
+                  key={i.key}
+                  min
+                  d={{
+                    key: i.key,
+                    act: "start",
+                    verb: "",
+                    by: [],
+                    weight: 0,
+                    why: `${refText(i.key)}, ${i.assignees.join(", ") || "unassigned"}`,
+                  }}
+                />
+              ))}
+            </Flow>
           </div>
         </Section>
       )}
       {merged.length > 0 && (
-        <Section title="Merged lately">
+        <Section key="merged" title="Merged lately">
           <div className="rows">
-            {merged.slice(0, 8).map((p, n) => (
-              <Row
-                key={p.key}
-                min
-                index={n}
-                d={{ key: p.key, act: "done" as Action, verb: "", by: [], weight: 0, why: `${refText(p.key)}, ${age(p.merged, m.now)}` }}
-              />
-            ))}
+            <Flow>
+              {merged.slice(0, 8).map((p) => (
+                <Row
+                  key={p.key}
+                  min
+                  d={{ key: p.key, act: "done" as Action, verb: "", by: [], weight: 0, why: `${refText(p.key)}, ${age(p.merged, m.now)}` }}
+                />
+              ))}
+            </Flow>
           </div>
         </Section>
       )}
-    </>
+    </Flow>
   );
 }

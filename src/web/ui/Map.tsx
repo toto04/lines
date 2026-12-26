@@ -1,7 +1,6 @@
 /** A plan as a metro map: repos are bands, time runs to the right, a line means "has to come first". */
-import { motion } from "motion/react";
 import { useEffect, useMemo, useRef } from "react";
-import { type Model, uniq } from "../../shared/logic";
+import { doing, type Model, uniq } from "../../shared/logic";
 import type { Key } from "../../shared/types";
 import { calm, select, useModel, useUI } from "../state";
 import { Glyph, planStyle } from "./bits";
@@ -85,10 +84,9 @@ function layout(m: Model, plan: string, all: boolean) {
   return { nodes, D, pos, bands, edges, own, keys, W: X0 + (Math.max(0, ...D.values()) + 1) * CW, H: y };
 }
 
-export function PlanMap({ id }: { id: string }) {
+export function PlanMap({ id, all }: { id: string; all: boolean }) {
   const m = useModel();
   const sel = useUI((s) => s.sel);
-  const all = useUI((s) => s.showDone);
   const box = useRef<HTMLDivElement>(null);
   const L = useMemo(() => layout(m, id, all), [m, id, all]);
   const on = sel && L.keys.has(sel) ? m.path(sel, L.keys) : null;
@@ -128,7 +126,7 @@ export function PlanMap({ id }: { id: string }) {
             </text>
           </g>
         ))}
-        {L.edges.map((e, i) => {
+        {L.edges.map((e) => {
           const lit = on?.has(e[0]) && on.has(e[1]);
           const d = road(e);
           return (
@@ -136,13 +134,7 @@ export function PlanMap({ id }: { id: string }) {
               key={`${id}${e[0]}${e[1]}`}
               className={`edge${lit ? " on" : ""}${m.isOpen(e[0]) || e[0].startsWith("task:") ? "" : " open"}`}
             >
-              <motion.path
-                className="rail"
-                d={d}
-                initial={{ pathLength: 0 }}
-                animate={{ pathLength: 1 }}
-                transition={{ duration: 0.8, delay: (L.D.get(e[0]) ?? 0) * 0.22 + (i % 6) * 0.03, ease: "easeInOut" }}
-              />
+              <path className="rail" d={d} />
               {lit && !calm.matches && (
                 <circle className="train" r="4.5">
                   <animateMotion dur="1.9s" repeatCount="indefinite" path={d} />
@@ -151,28 +143,27 @@ export function PlanMap({ id }: { id: string }) {
             </g>
           );
         })}
-        {L.nodes.map((k, i) => {
+        {L.nodes.map((k) => {
           const [x, y] = L.pos.get(k) as [number, number];
           const issue = m.issue(k);
           const [a, b] = wrap(m.title(k) ?? k, 27);
           const st = issue ? m.state(issue) : null;
+          const agent = m.agentsOn(k)[0];
           const w = !issue || st === "ready" ? m.behind(k) : 0;
           return (
-            <motion.g
+            <g
               key={id + k}
               className={`node${on?.has(k) ? " on" : ""}${sel === k ? " sel" : ""}`}
               data-key={k}
               tabIndex={0}
               role="button"
-              aria-label={m.title(k)}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: on && !on.has(k) ? 0.26 : 1 }}
-              transition={{ duration: 0.3, delay: on ? 0 : 0.12 + (L.D.get(k) ?? 0) * 0.2 + (i % 8) * 0.03 }}
+              aria-label={agent ? `${m.title(k)}, ${doing(agent).text}` : m.title(k)}
               onClick={() => select(k)}
               onKeyDown={(e) => e.key === "Enter" && select(k)}
             >
               <rect className="hitbox" x={x - 18} y={y - 20} width={CW - 24} height={RH - 8} rx="10" />
-              {st === "ready" && <circle className="halo" cx={x} cy={y} r="17" />}
+              {agent && <circle className="agent" cx={x} cy={y} r="15" />}
+              {st === "ready" && !agent && <circle className="halo" cx={x} cy={y} r="17" />}
               {sel === k ? (
                 <circle className="pick" cx={x} cy={y} r="17" />
               ) : (
@@ -192,7 +183,7 @@ export function PlanMap({ id }: { id: string }) {
                   {w === 1 ? "1 waits" : `${w} wait`} on it
                 </text>
               )}
-            </motion.g>
+            </g>
           );
         })}
       </svg>

@@ -1,4 +1,4 @@
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, LayoutGroup, MotionConfig, motion } from "motion/react";
 import { useEffect, useRef } from "react";
 import { age } from "../shared/logic";
 import { back, close, get, github, go, select, set, start, useModel, useUI, VIEWS, type View, wide } from "./state";
@@ -67,7 +67,6 @@ function Status() {
 function Shell() {
   const m = useModel();
   const view = useUI((s) => s.view);
-  const sheet = useUI((s) => s.sheet);
   const sel = useUI((s) => s.sel);
   const find = useUI((s) => s.find);
   const compose = useUI((s) => s.compose);
@@ -76,25 +75,16 @@ function Shell() {
   const need = m.duties(m.w.me).todo.length;
   const wait = m.widget().agents.waiting;
   useSteadyTaps();
-  // biome-ignore lint/correctness/useExhaustiveDependencies: every view starts from the top
-  useEffect(() => {
-    main.current?.scrollTo(0, 0);
-  }, [view]);
   useEffect(() => {
     document.title = need ? `(${need}) Lines` : "Lines";
   }, [need]);
-  // First look: open the most useful thing, so the panel is never empty on a big screen.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: only once
   useEffect(() => {
-    const top = m.duties(m.w.me).todo[0];
-    if (!get().sel && top && wide() && !location.hash.includes("/"))
-      select(get().view === "plans" && get().plan ? `plan:${get().plan}` : top.key, { quiet: true });
     addEventListener("keydown", keys);
     return () => removeEventListener("keydown", keys);
   }, []);
   const V = VIEW[view];
   return (
-    <div id="shell" className={sheet ? "sheet" : ""} data-panel={!!sel}>
+    <div id="shell" data-panel={!!sel}>
       <header id="top">
         <a className="brand" href="#now">
           <svg viewBox="0 0 46 26" aria-hidden="true">
@@ -132,25 +122,30 @@ function Shell() {
           <kbd>/</kbd>
         </button>
       </header>
-      <main ref={main} tabIndex={-1}>
-        <AnimatePresence mode="wait" initial={false}>
-          <motion.div
-            key={view}
-            className="view"
-            initial={{ opacity: 0, x: 44, filter: "blur(7px)" }}
-            animate={{ opacity: 1, x: 0, filter: "blur(0px)", transitionEnd: { filter: "none", transform: "none" } }}
-            exit={{ opacity: 0, x: -34, filter: "blur(7px)", transition: { duration: 0.12 } }}
-            transition={{ duration: 0.28, ease: [0.2, 0.8, 0.2, 1] }}
-          >
-            <V />
-          </motion.div>
-        </AnimatePresence>
+      <motion.main ref={main} tabIndex={-1} layoutScroll>
+        {/* The group: when one thing on a page changes its size, all the others know that they may have to move. */}
+        <LayoutGroup>
+          {/* Every view starts from the top, but only once the last one is out of sight. */}
+          <AnimatePresence mode="wait" initial={false} onExitComplete={() => main.current?.scrollTo(0, 0)}>
+            <motion.div
+              key={view}
+              className="view"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0, transition: { duration: 0.12, ease: "easeInOut" } }}
+              transition={{ duration: 0.24, ease: "easeInOut" }}
+            >
+              <V />
+            </motion.div>
+          </AnimatePresence>
+        </LayoutGroup>
         <Tracks root={main} />
-      </main>
+      </motion.main>
       <Panel />
-      <button type="button" id="scrim" aria-label="Close details" onClick={close} tabIndex={-1} />
-      {find && <Finder />}
-      {compose && <Compose key={`${compose.key}${compose.kind}`} c={compose} />}
+      <AnimatePresence>
+        {find && <Finder key="find" />}
+        {compose && <Compose key={`${compose.key}${compose.kind}`} c={compose} />}
+      </AnimatePresence>
       <AnimatePresence>
         {toast && (
           <motion.div
@@ -177,7 +172,7 @@ export function App() {
   const error = useUI((s) => s.model?.w.sync.error);
   useEffect(start, []);
   return (
-    <>
+    <MotionConfig reducedMotion="user">
       <svg width="0" height="0" style={{ position: "absolute" }} aria-hidden="true">
         <defs>
           <linearGradient id="g-decide" x1="0" y1="0" x2="1" y2="1">
@@ -209,6 +204,6 @@ export function App() {
           </p>
         </div>
       )}
-    </>
+    </MotionConfig>
   );
 }

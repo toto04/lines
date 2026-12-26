@@ -1,14 +1,98 @@
 /** Small pieces every view uses. A solid sign is an action, a ring is a plan, a stop is an issue, a capsule is a PR. */
-import { AnimatePresence, motion } from "motion/react";
-import { type CSSProperties, lazy, type ReactNode, Suspense, useEffect, useState } from "react";
-import { type Duty, isActive, plural, refText } from "../../shared/logic";
-import type { Action, Key, Plan, Pull, Rabbit } from "../../shared/types";
+import { AnimatePresence, type HTMLMotionProps, motion } from "motion/react";
+import { type CSSProperties, lazy, type ReactNode, type Ref, Suspense, useEffect, useState } from "react";
+import { AGENT, asks, type Duty, doing, plural, refText } from "../../shared/logic";
+import type { Action, Key, Plan, Pull, Rabbit, Run } from "../../shared/types";
 import { github, select, send, set, toast, toPlan, useModel, useUI } from "../state";
 import { sparksFrom } from "./effects";
 import { Icon } from "./icons";
 import { Pattern } from "./Pattern";
 
 export const planStyle = (p?: Plan) => ({ "--c": `var(--${p?.color ?? "stream"})` }) as CSSProperties;
+/**
+ * How rows, cards and sections come, go and make room. Everything on a page has to use it: what doesn't would jump to its
+ * new place while the rest slides there. The rest starts at once and together. What is new waits until there is room.
+ * Motion writes `opacity` and `transform` on these. A CSS transition on one of the two would play the same change again as
+ * soon as Motion is done, so the stylesheet dims them with `filter` instead.
+ */
+export const flow = {
+  layout: "position",
+  initial: { opacity: 0 },
+  animate: { opacity: 1 },
+  exit: { opacity: 0, transition: { duration: 0.18, ease: "easeInOut" } },
+  transition: { duration: 0.28, ease: "easeInOut", delay: 0.1, layout: { duration: 0.36, ease: [0.4, 0, 0.1, 1], delay: 0 } },
+} as const;
+/** Children that come and go. What is there from the start doesn't fade in, because the page does that already. */
+export const Flow = ({ children }: { children: ReactNode }) => (
+  <AnimatePresence mode="popLayout" initial={false}>
+    {children}
+  </AnimatePresence>
+);
+/** Something in a `Flow` that has no element of its own to animate. */
+export const Item = (p: HTMLMotionProps<"div">) => <motion.div {...flow} {...p} />;
+/**
+ * One thing in place of another. The old one fades where it was while the new one comes, each as a whole: what comes and
+ * goes inside belongs in a `Flow`, or it would fade a second time.
+ */
+export const Swap = ({ id, className, children }: { id: string; className?: string; children: ReactNode }) => (
+  <AnimatePresence mode="popLayout" initial={false}>
+    <motion.div
+      key={id}
+      className={className}
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0, transition: { duration: 0.14, ease: "easeInOut" } }}
+      transition={{ duration: 0.24, ease: "easeInOut", delay: 0.05 }}
+    >
+      {children}
+    </motion.div>
+  </AnimatePresence>
+);
+
+/** What an agent does with something right now. */
+export function AgentTag({ r }: { r: Run }) {
+  const { tone, text } = doing(r);
+  return (
+    <span className={cx("agent-tag", tone)}>
+      <Icon n="agent" />
+      {text}
+    </span>
+  );
+}
+/** One tap answers an agent. */
+export function Answers({ r }: { r: Run }) {
+  const q = useModel().question(r.id);
+  const [text, setText] = useState("");
+  if (!q) return null;
+  const answer = async (a: string, el: Element) => {
+    const sparks = sparksFrom(el, "--agent");
+    if (a.trim() && (await send(`questions/${q.id}/answer`, { text: a.trim() }))) {
+      sparks();
+      toast(r.thread ? "Answer sent to the agent" : "Answer saved. The agent will ask for it.");
+    }
+  };
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: only keeps clicks on the answer from opening the card
+    <div className="answers" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+      {q.options.map((o, i) => (
+        <button key={o} type="button" className={cx("btn", !i && "p a-agent")} onClick={(e) => void answer(o, e.currentTarget)}>
+          {o}
+        </button>
+      ))}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void answer(text, e.currentTarget);
+        }}
+      >
+        <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Or write an answer" aria-label="Your answer" />
+        <button type="submit" className="square" aria-label="Send the answer" disabled={!text.trim()}>
+          <Icon n="send" />
+        </button>
+      </form>
+    </div>
+  );
+}
 export const cx = (...a: (string | false | null | undefined)[]) => a.filter(Boolean).join(" ");
 
 export function Ring({ id, size = "" }: { id: string; size?: "" | "m" | "l" }) {
@@ -42,7 +126,10 @@ export const Chip = ({ a, children }: { a: Action; children?: ReactNode }) => (
   <span className={`chip a-${a}`}>{children ?? <Icon n={a} />}</span>
 );
 
-const Markdown = lazy(() => import("./Markdown"));
+const parser = () => import("./Markdown");
+const Markdown = lazy(parser);
+// Already there when the first text opens, which would change its size otherwise.
+setTimeout(() => void parser().catch(() => {}), 1200);
 /** Text by an agent or by you, as Markdown. It reads fine as plain text until the parser is there. */
 export const Md = ({ text, className }: { text: string; className?: string }) => (
   <div className={cx("md", className)}>
@@ -60,7 +147,8 @@ export function AskReview({ p, max = 4 }: { p: Pull; max?: number }) {
   const people = m.candidates(p).filter((u) => !p.requested.includes(u));
   if (!people.length) return null;
   return (
-    <div className="ask-row">
+    // It gets taller. As a part of the layout it tells the rows below, so they slide too.
+    <motion.div layout="position" transition={flow.transition} className="ask-row">
       {people.slice(0, all ? 40 : max).map((u) => {
         const on = asking.includes(u);
         return (
@@ -96,7 +184,7 @@ export function AskReview({ p, max = 4 }: { p: Pull; max?: number }) {
           {all ? "Fewer" : `${people.length - max} more`}
         </button>
       )}
-    </div>
+    </motion.div>
   );
 }
 
@@ -152,12 +240,14 @@ export function Chain({ k, weight = 0 }: { k: Key; weight?: number }) {
   const t = m.task(k);
   const p = m.pull(k);
   const plan = m.plans.get(m.planOf(k) ?? "");
+  const r = m.run(k);
+  const from = r ? [r.pr, r.on].find((x) => x && m.byKey.has(x)) : t?.from;
   return (
     <div className="chain" style={planStyle(plan)}>
-      {t ? (
-        t.from && (
+      {t || r ? (
+        from && (
           <span>
-            <Go k={t.from}>{refText(t.from)}</Go>
+            <Go k={from}>{refText(from)}</Go>
           </span>
         )
       ) : (
@@ -347,21 +437,23 @@ export function Flaps({ n, pad = 1 }: { n: number; pad?: number }) {
   );
 }
 
-export function Row({ d, min, index = 0 }: { d: Duty; min?: boolean; index?: number }) {
+export function Row({ d, min, side, ref }: { d: Duty; min?: boolean; side?: ReactNode; ref?: Ref<HTMLElement> }) {
   const m = useModel();
   const on = useUI((s) => s.sel === d.key);
   const p = m.pull(d.key);
-  const run = m.runsOn(d.key).find(isActive);
+  const run = m.agentsOn(d.key)[0];
+  // A question says itself who asks, and in the row of its own run nobody else does.
+  const tag = run && !(d.act === "agent" && d.key.startsWith("run:"));
+  // The label says already that it's with an agent. The rest of the line says what.
+  const byAgent = tag && d.on === AGENT;
+  const about = [!d.key.includes(":") && refText(d.key), d.verb.toLowerCase()].filter(Boolean).join(", ");
   return (
     <motion.article
-      layout="position"
-      className={cx("row", `a-${d.act}`, min && "min", on && "sel")}
+      {...flow}
+      ref={ref}
+      className={cx("row", `a-${d.act}`, min && "min", on && "sel", tag && doing(run).tone === "works" && "live")}
       data-key={d.key}
       tabIndex={0}
-      initial={{ opacity: 0, y: 16 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, x: 90, transition: { duration: 0.24 } }}
-      transition={{ duration: 0.36, delay: Math.min(index, 12) * 0.032, ease: [0.2, 0.8, 0.2, 1] }}
       onClick={(e) => select(d.key, { from: e.currentTarget })}
       onKeyDown={(e) => {
         if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
@@ -374,19 +466,32 @@ export function Row({ d, min, index = 0 }: { d: Duty; min?: boolean; index?: num
       <div className="bd">
         <div className="t">{m.title(d.key)}</div>
         <div className="why">
-          {min && d.on && <b>{d.on} </b>}
-          {d.why}
-          {!min && p?.lines ? `, ${p.lines.toLocaleString("en")} lines` : ""}
+          {tag && <AgentTag r={run} />}
+          <span>
+            {min && d.on && !byAgent && <b>{d.on} </b>}
+            {byAgent && ["works", "waits"].includes(doing(run).tone) ? about : d.why}
+            {!min && p?.lines ? `, ${p.lines.toLocaleString("en")} lines` : ""}
+          </span>
         </div>
         {!min && <Chain k={d.key} weight={d.weight} />}
         {!min && d.act === "ask" && p && <AskReview p={p} max={3} />}
+        {!min && d.act === "decide" && m.issue(d.key) && <GaveBack k={d.key} />}
+        {!min && run && asks(run) && d.act === "agent" && (
+          <>
+            <Answers r={run} />
+            {run.waiting && run.link && (
+              <div className="btns">
+                <a className="btn p a-agent" href={run.link} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}>
+                  <Icon n="agent" />
+                  Answer in T3 Code
+                </a>
+              </div>
+            )}
+          </>
+        )}
       </div>
       <div className="e">
-        {run && (
-          <span className="busy" title={run.state === "watching" ? "An agent looks after it" : "An agent is on it"}>
-            <Icon n="agent" />
-          </span>
-        )}
+        {side}
         {p?.rabbit && <RabbitBadge r={p.rabbit} />}
         {p && (
           <Go k={`person:${p.author}`} title={p.author}>
@@ -396,6 +501,28 @@ export function Row({ d, min, index = 0 }: { d: Duty; min?: boolean; index?: num
         <GitHubLink k={d.key} />
       </div>
     </motion.article>
+  );
+}
+/** An issue whose agent is gone is still assigned to the user. They go on with it, or let go of it on GitHub. */
+export function GaveBack({ k }: { k: Key }) {
+  const r = useModel().gaveBack(k);
+  if (!r) return null;
+  return (
+    <div className="btns">
+      <HandOff k={k} label="Send another agent" />
+      <button
+        type="button"
+        className="btn"
+        onClick={async (e) => {
+          e.stopPropagation();
+          if (await send(`runs/${r.id}/keep`)) toast("It’s under “Assigned to you”. Lines asks again in a week.");
+        }}
+      >
+        <Icon n="start" />
+        I’m on it
+      </button>
+      <GitHubLink k={k}>Unassign on GitHub</GitHubLink>
+    </div>
   );
 }
 /** One line: a mark, a name, a way there. */
@@ -423,14 +550,24 @@ export function HandOff({ k, label = "Hand to an agent", quiet }: { k: Key; labe
     </button>
   );
 }
-export const Section = ({ title, side, children }: { title: string; side?: ReactNode; children: ReactNode }) => (
-  <section className="sec">
+export const Section = ({
+  title,
+  side,
+  children,
+  ref,
+}: {
+  title: string;
+  side?: ReactNode;
+  children: ReactNode;
+  ref?: Ref<HTMLElement>;
+}) => (
+  <motion.section {...flow} ref={ref} className="sec">
     <header>
       <h2>{title}</h2>
       {side}
     </header>
     {children}
-  </section>
+  </motion.section>
 );
 export function Seg<T extends string | number>({
   value,
