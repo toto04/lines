@@ -11,6 +11,7 @@ import { canSettle, follow, followTick, fullBrief, roleOf, stillAsks } from "./f
 import { handleMcp } from "./mcp";
 import {
   Conflict,
+  DELIVERY_WAIT,
   DISPATCHER,
   DISPATCHER_ATTEMPTS,
   DISPATCHER_REVIEW_EVIDENCE,
@@ -44,6 +45,8 @@ export interface Watched {
   /** What Lines knows already, so the dispatcher only reports changes. */
   waiting: boolean;
   link: boolean;
+  /** There is a message to deliver or confirm before idle status can end the run. */
+  delivering?: boolean;
 }
 
 /** Settling is slow and never urgent, so it doesn't hold up the agents that wait to start. */
@@ -129,6 +132,8 @@ export interface AppOptions {
 export function createApp(o: AppOptions) {
   const { store } = o;
   const read = async <T>(req: Request, s: z.ZodType<T>): Promise<T> => s.parse(await req.json());
+  const heldMessage = (version: number, x: ReturnType<Store["outbox"]>[number]) =>
+    (x.type === "wake" && version < DISPATCHER) || (version < DISPATCHER_ATTEMPTS && !!x.tried && x.asks !== undefined);
 
   /**
    * What the dispatcher should do now. What must not happen twice is only given out again with the time of the last attempt,
@@ -149,23 +154,31 @@ export function createApp(o: AppOptions) {
     const now = new Date().toISOString();
     const out: Job[] = [];
     const last: Job[] = [];
+    const threads = new Set<string>();
     for (const x of store.outbox()) {
-      if (x.type === "wake" && old) continue;
       // Older servers left answers in the outbox when a run was cancelled.
       if (x.type === "say" && store.getRun(x.run).state === "cancelled") {
         store.sent(x.id);
         continue;
       }
-      if (x.notBefore && x.notBefore > now) continue;
       const job: Job = { type: x.type, id: x.id, run: x.run, thread: x.thread, text: x.text };
       if (x.type === "say" || x.type === "wake") {
+        if (threads.has(x.thread)) continue;
+        const held = heldMessage(version, x);
+        if (held && x.tried && Date.now() - +new Date(x.tried) >= DELIVERY_WAIT) {
+          store.lost(x.id);
+          continue;
+        }
+        threads.add(x.thread);
+        if (held || (x.notBefore && x.notBefore > now)) continue;
         const r = store.getRun(x.run);
         const round = x.type === "wake" && reviewEvidence && reviewsChanges(r) ? { ...place(r.pr), reviewRound: true } : {};
         // The dispatcher recognizes the message by its id when it has to look if it arrived.
-        out.push({ ...job, ...round, text: `${x.text}\n\nMessage id: ${x.id}`, tried: x.tried, tries: x.tries, asks: x.asks });
+        // An older dispatcher may have answered a question, which won't be in the history.
+        out.push({ ...job, ...round, text: `${x.text}\n\nMessage id: ${x.id}`, tried: x.tried, tries: x.tries, asks: x.asks ?? !!x.tried });
         if (blind && !x.tried) store.attempt(x.id);
       } else if (x.type === "stop") out.push(job);
-      else if (behind) continue;
+      else if (behind || (x.notBefore && x.notBefore > now)) continue;
       else if (x.type === "settle") {
         if (last.length >= SETTLES) continue;
         const runs = store.onThread(x.thread);
@@ -233,21 +246,23 @@ export function createApp(o: AppOptions) {
       if (signal.aborted) return { jobs: [], watch: [] };
       list = jobs(clientVersion);
     }
-    // A held wake hasn't started its round yet, so the idle checks would see the previous round.
-    const heldWakes = new Set(
-      clientVersion < DISPATCHER
-        ? store
-            .outbox()
-            .filter((x) => x.type === "wake")
-            .map((x) => x.run)
-        : [],
-    );
+    const messages = store.outbox().filter((x) => x.type === "say" || x.type === "wake");
+    const delivering = new Set(messages.map((x) => x.thread));
+    const held = new Set(messages.filter((x) => heldMessage(clientVersion, x)).map((x) => x.thread));
     return {
       jobs: list,
       watch: store
         .activeRuns()
-        .filter((r) => r.thread && r.state === "working" && !heldWakes.has(r.id))
-        .map((r): Watched => ({ run: r.id, thread: r.thread as string, waiting: r.waiting, link: !!r.link })),
+        .filter((r) => r.thread && r.state === "working" && !held.has(r.thread))
+        .map(
+          (r): Watched => ({
+            run: r.id,
+            thread: r.thread as string,
+            waiting: r.waiting,
+            link: !!r.link,
+            ...(r.thread && delivering.has(r.thread) ? { delivering: true } : {}),
+          }),
+        ),
     };
   }
 
@@ -429,7 +444,7 @@ export function createApp(o: AppOptions) {
       if (at === "GET /api/dispatch/poll") return json(await poll(req.signal, url.searchParams.get("v") ?? "1"));
       if (at === "POST /api/dispatch/attempt") {
         const { id, asks } = await read(req, Body.attempt);
-        return json({ go: store.attempt(id, asks) });
+        return json({ go: store.attempt(id, asks ?? false) });
       }
       if (at === "POST /api/dispatch/sent") {
         const s = await read(req, Body.sent);
