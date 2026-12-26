@@ -385,6 +385,63 @@ describe("what is only out of sight stays", () => {
   });
 });
 
+describe("a field that the token may not see", () => {
+  type Pages = { repository: { pullRequests: { nodes: ({ reviewRequests: { nodes: unknown[] } } | null)[] } } };
+  const team = (a: Answer, type = "FORBIDDEN"): Answer => {
+    const { nodes } = (a.data as Pages).repository.pullRequests;
+    const errors = nodes.map((n, i) => {
+      (n as NonNullable<typeof n>).reviewRequests.nodes = [{ requestedReviewer: null }];
+      const path = ["repository", "pullRequests", "nodes", i, "reviewRequests", "nodes", 0, "requestedReviewer"];
+      return { type, path, message: "Resource not accessible by personal access token" };
+    });
+    return { ...a, errors };
+  };
+  test("a team that was asked for a review doesn't stop the full read", async () => {
+    base();
+    gh.spoil = (kind, a) => (kind === "open" ? team(a) : a);
+    const x = await lines();
+    expect(x.s.sync.error).toBeNull();
+    expect(x.s.get("fullAt")).toBeTruthy();
+    expect(x.keys()).toEqual(ALL);
+    without("web", "web#1");
+    await x.nextDay();
+    expect(x.s.sync.error).toBeNull();
+    expect(x.keys()).toEqual(ALL.filter((k) => k !== "web#1"));
+  });
+  test.each([
+    ["another kind of error at the same place", (a: Answer) => team(a, "INTERNAL")],
+    [
+      "a refusal in a different field of a visible pull request",
+      (a: Answer) => {
+        const { nodes } = (a.data as { repository: { pullRequests: { nodes: { body: string | null }[] } } }).repository.pullRequests;
+        const errors = nodes.map((r, i) => {
+          r.body = null;
+          return { type: "FORBIDDEN", path: ["repository", "pullRequests", "nodes", i, "body"], message: "No" };
+        });
+        return { ...a, errors };
+      },
+    ],
+    [
+      "a whole pull request that is refused",
+      (a: Answer) => {
+        const { nodes } = (a.data as Pages).repository.pullRequests;
+        const errors = nodes.map((_, i) => ({ type: "FORBIDDEN", path: ["repository", "pullRequests", "nodes", i], message: "No" }));
+        nodes.fill(null);
+        return { ...a, errors };
+      },
+    ],
+    ["a refusal without a place", (a: Answer) => ({ ...a, errors: [{ type: "FORBIDDEN", message: "No" }] })],
+  ])("%s still does", async (_, how) => {
+    base();
+    const x = await lines();
+    without("web", "web#1");
+    gh.spoil = (kind, a) => (kind === "open" && (a.data as Pages).repository.pullRequests.nodes.length ? how(a) : a);
+    await x.nextDay();
+    expect(x.s.sync.error).toContain("part of the answer is missing");
+    expect(x.keys()).toEqual(ALL);
+  });
+});
+
 describe("a full read that isn't complete changes nothing", () => {
   const partial = (a: Answer): Answer => ({ ...a, errors: [{ message: "Something went wrong", type: "INTERNAL" }] });
   const empty = (a: Answer): Answer => ({

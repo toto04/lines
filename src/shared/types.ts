@@ -218,10 +218,13 @@ export interface Run {
   /** When its last turn started, if Lines woke it, and when it ended. Commits in between can be anybody's: see `pushed`. */
   woken?: string;
   ended?: string;
-  /** A command for GitHub: when Naydra last began it, how often it did, and when it said that it was done. */
+  /** When Naydra last began a launch or a command for GitHub, and how often it tried or looked for it. */
   tried?: string | null;
   tries?: number;
+  /** When Naydra said it posted the CodeRabbit command. */
   posted?: string | null;
+  /** Matching GitHub comments already present before this CodeRabbit command. */
+  priorComments?: string[];
   /** It ended as `failed`, but it may have worked: nobody could tell Lines. */
   unsure?: boolean;
   /** The PR head read by the dispatcher before it delivered the round, and when delivery was acknowledged. */

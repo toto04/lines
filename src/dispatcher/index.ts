@@ -42,7 +42,7 @@ const lines: Lines = {
   // the PR head for automatic review requests. 5 says when it begins something, so Lines doesn't have to guess what
   // happened to it.
   poll: () => api("poll?v=5"),
-  attempt: async (id, asks) => (await api<{ go: boolean }>("attempt", { id, asks })).go,
+  attempt: async (id, asks, previous, observed) => (await api<{ go: boolean }>("attempt", { id, asks, previous, ...observed })).go,
   unclear: async (id, how) => void (await api("sent", { id, unclear: how })),
   update: async (u) => void (await api("update", u)),
   sent: async (id, busy, error, reviewBase) => void (await api("sent", { id, busy, error, reviewBase })),

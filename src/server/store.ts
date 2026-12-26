@@ -2,6 +2,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import type { Observation } from "../dispatcher/dispatch";
 import { ACTIVE, connected, isActive, Model, pushedBy } from "../shared/logic";
 import type { Follow, Key, Note, PlanSetup, Question, Run, RunKind, Task, World } from "../shared/types";
 import { derive, reviewers } from "./derive";
@@ -24,6 +25,8 @@ const BUSY_WAIT = 5 * 60_000;
 const LONGEST_WAIT = 6 * 36e5;
 /** An attempt whose outcome isn't known yet is worth another look after this. */
 const LOOK_AGAIN = 30_000;
+/** So many looks for the thread of an agent that has a message to get, over a quarter of an hour. */
+const FINDS = 5;
 /** An assignment is worth a day of trying: GitHub can be down, or out of points for this hour. */
 const TRIES = 8;
 const AWAY_AFTER = 45 * 60_000;
@@ -79,7 +82,8 @@ interface SyncWrite {
 export interface Outgoing {
   id: string;
   run: string;
-  thread: string;
+  /** Empty for `assign`. null: the agent runs, but Lines doesn't know its thread yet. The message waits until it does. */
+  thread: string | null;
   /**
    * wake: only if the agent isn't doing something else. The user may be talking to it. settle: the same, when its work is
    * over. assign: gives the user the issue on GitHub, and needs no thread.
@@ -90,6 +94,7 @@ export interface Outgoing {
   tried?: string;
   tries?: number;
   asks?: boolean;
+  threadRun?: string | null;
   /** For `assign` and `settle`, which are tried again later and later, and for messages that may have arrived. */
   notBefore?: string;
   waits?: number;
@@ -409,6 +414,10 @@ export class Store {
 
   /* Runs */
   getRun = (i: string) => this.one<Run>("runs", i);
+  private maybeRun(i: string): Run | undefined {
+    const r = this.db.query("SELECT json FROM runs WHERE id=?").get(i) as { json: string } | null;
+    return r ? (JSON.parse(r.json) as Run) : undefined;
+  }
   addRun(r: { kind: RunKind; on: Key | null; title: string; brief: string } & Partial<Run>): Run {
     // "Something else" on a pull request can be asked for twice. Two agents on one issue would open two pull requests.
     const free = r.kind === "custom" || (r.kind === "work" && !!r.pr);
@@ -438,9 +447,15 @@ export class Store {
     return run;
   }
   updateRun(i: string, p: Partial<Run>): Run {
-    const r = { ...this.getRun(i), ...p, updated: now() };
+    const was = this.getRun(i);
+    // The looks for its thread are over, and so is what they waited for.
+    const found = p.thread && !was.thread ? { tried: null, tries: 0, notBefore: null } : {};
+    const r = { ...was, ...found, ...p, updated: now() };
     if (r.state !== "working") r.waiting = false;
-    this.put("runs", r);
+    this.db.transaction(() => {
+      if (p.thread) for (const x of this.waitingFor(i)) this.put("outbox", { ...x, thread: p.thread } as Outgoing);
+      this.put("runs", r);
+    })();
     this.changed();
     return r;
   }
@@ -453,20 +468,32 @@ export class Store {
    * Naydra begins a message or a command for GitHub now. From here on it counts as possibly done, until somebody knows
    * better. False: nobody wants it any more.
    */
-  attempt(i: string, asks?: boolean): boolean {
+  attempt(i: string, asks?: boolean, previous?: string, observed: Observation = {}): boolean {
+    // Another poll may have handed out the same job. Only the dispatcher that advances its attempt can send it.
+    const tried = new Date(Math.max(Date.now(), previous ? Date.parse(previous) + 1 : 0)).toISOString();
     const x = this.outbox().find((o) => o.id === i);
     if (x) {
+      if (x.tried !== previous) return false;
       const { notBefore: _, ...rest } = x;
-      this.put("outbox", { ...rest, tried: now(), tries: (x.tries ?? 0) + 1, asks } as Outgoing);
+      this.put("outbox", { ...rest, tried, tries: (x.tries ?? 0) + 1, asks, threadRun: observed.threadRun } as Outgoing);
       return true;
     }
-    const r = this.runs().find((x) => x.id === i);
-    if (!r || !isCommand(r) || (r.state !== "queued" && r.state !== "working")) return false;
+    const r = this.maybeRun(i);
+    if (!r) return false;
+    if (!isCommand(r)) {
+      if (r.state !== "queued" || r.thread || (r.tried ?? undefined) !== previous) return false;
+      this.mark(i, { tried, tries: (r.tries ?? 0) + 1, notBefore: null });
+      return true;
+    }
+    if (r.state !== "queued" && r.state !== "working") return false;
+    const last = r.state === "working" ? (r.tried ?? r.updated) : undefined;
+    if (r.posted || last !== previous) return false;
     if (r.on && this.model().pull(r.on)?.state !== "open") {
       this.updateRun(i, { state: "reported", summary: "The pull request was closed in the meantime." });
       return false;
     }
-    this.updateRun(i, { state: "working", tried: now(), tries: (r.tries ?? 0) + 1, notBefore: null });
+    const prior = r.kind === "rabbit-trigger" && r.state === "queued" ? { priorComments: observed.priorComments } : {};
+    this.updateRun(i, { state: "working", tried, tries: (r.tries ?? 0) + 1, notBefore: null, ...prior });
     return true;
   }
   /** Naydra can't tell yet if it worked. It gets the job again in a moment, to look. */
@@ -474,28 +501,93 @@ export class Store {
     const notBefore = new Date(Date.now() + LOOK_AGAIN).toISOString();
     const x = this.outbox().find((o) => o.id === i);
     if (x) return this.put("outbox", { ...x, notBefore } as Outgoing);
-    const r = this.runs().find((q) => q.id === i);
+    const r = this.maybeRun(i);
     // Nothing happened, so the time it may take keeps running.
-    if (r && isCommand(r)) this.mark(i, { notBefore });
+    if (r && (r.state === "queued" || isCommand(r) || this.lostThread(r))) {
+      const next = r.state === "failed" && r.unsure ? new Date(Date.now() + BUSY_WAIT).toISOString() : notBefore;
+      this.mark(i, { notBefore: next });
+    }
   }
   /** Nobody will find out any more if this message arrived. A second one could do harm, so the user has to look. */
   lost(i: string) {
     const x = this.outbox().find((o) => o.id === i);
-    if (!x) return;
-    this.sent(i);
+    if (!x) return this.notFound(i);
     const what = x.type === "say" ? "your answer" : "the last message";
-    this.addNote({
-      run: x.run,
-      on: this.getRun(x.run).on,
-      kind: "warning",
-      text: `Naydra couldn't tell if ${what} reached the agent, so it wasn't sent again. Look in its thread in T3 Code.`,
-    });
+    this.db.transaction(() => {
+      this.sent(i);
+      this.addNote({
+        run: x.run,
+        on: this.getRun(x.run).on,
+        kind: "warning",
+        text: `Naydra couldn't tell if ${what} reached the agent, so it wasn't sent again. Look in its thread in T3 Code.`,
+      });
+    })();
+  }
+  /** A confirmed refusal and the removal of its message take effect together. */
+  refusedMessage(i: string, error: string) {
+    const x = this.outbox().find((o) => o.id === i);
+    if (!x || (x.type !== "say" && x.type !== "wake" && x.type !== "stop")) return;
+    const r = this.getRun(x.run);
+    this.db.transaction(() => {
+      this.sent(i);
+      if (r.state === "working" || r.state === "question") this.updateRun(r.id, { state: "failed", error, seen: false });
+      else this.addNote({ run: r.id, on: r.on, kind: "warning", text: error });
+    })();
+  }
+  /** Messages for an agent whose thread Lines doesn't know yet. */
+  private waitingFor = (run: string) => this.outbox().filter((x) => x.run === run && !x.thread && (x.type === "say" || x.type === "wake"));
+  /**
+   * An agent has started, because it has asked or reported, but Naydra could never tell Lines in which thread. Only what
+   * still needs the thread counts: a run that may go on, or a message that waits for it.
+   */
+  lostThread(r: Run): boolean {
+    if (r.thread || isCommand(r) || r.state === "queued") return false;
+    if (r.tried) return true;
+    if (r.state === "cancelled") return false;
+    return r.state === "working" || r.state === "question" || (r.state === "watching" && !!r.ended) || this.waitingFor(r.id).length > 0;
+  }
+  withoutThread(): Run[] {
+    const waiting = JSON.stringify(this.outbox().flatMap((x) => (!x.thread ? x.run : [])));
+    const lost = `${field("thread")} IS NULL AND (${isOpen("runs")} OR ${field("tried")} IS NOT NULL OR id IN (SELECT value FROM json_each(?)))`;
+    return this.where<Run>("runs", lost, waiting).filter((r) => this.lostThread(r));
+  }
+  /** T3 Code has no thread for this run. It's worth another look, but not forever if a message waits. */
+  private notFound(i: string) {
+    const r = this.getRun(i);
+    if (!this.lostThread(r)) return;
+    const tries = (r.tries ?? 0) + 1;
+    const waiting = this.waitingFor(i);
+    if (tries < FINDS || (!waiting.length && !r.tried))
+      return this.mark(i, { tries, notBefore: new Date(Date.now() + Math.min(36e5, LOOK_AGAIN * 2 ** (tries - 1))).toISOString() });
+    if (!waiting.length) {
+      const error = "Naydra couldn't find this agent's thread in T3 Code.";
+      if (r.state === "working") this.updateRun(i, { tried: null, state: "failed", error, seen: false, notBefore: null });
+      else this.mark(i, { tried: null, tries, notBefore: new Date(Date.now() + 36e5).toISOString() });
+      return;
+    }
+    this.drop(i);
+    const what = waiting.some((x) => x.type === "say") ? "your answer" : "the last message";
+    const text = `Naydra can't find this agent's thread in T3 Code, so ${what} didn't reach it.`;
+    if (r.state === "working") this.updateRun(i, { tried: null, state: "failed", error: text, seen: false, notBefore: null });
+    else {
+      this.mark(i, { tried: null, tries: 0, notBefore: null });
+      this.addNote({ run: i, on: r.on, kind: "warning", text });
+    }
   }
   /** CodeRabbit's command is on the pull request. */
   posted(i: string) {
-    const r = this.runs().find((x) => x.id === i);
-    if (r?.kind === "rabbit-trigger" && r.state === "working") this.updateRun(i, { posted: now() });
+    const r = this.maybeRun(i);
+    if (r?.kind !== "rabbit-trigger") return;
+    if (r.state === "working") this.updateRun(i, { posted: now() });
+    if (r.state === "failed" && r.unsure)
+      this.updateRun(i, { posted: now(), unsure: false, error: "CodeRabbit didn't answer the comment within 20 minutes." });
   }
+  uncertainCommands = () =>
+    this.where<Run>(
+      "runs",
+      `${field("state")} = 'failed' AND ${field("unsure")} = 1 AND ${field("kind")} IN ('ask-review', 'rabbit-trigger') AND ${field("tried")} > ?`,
+      new Date(Date.now() - DELIVERY_WAIT).toISOString(),
+    );
   /** What the reviewer knows about being asked again. */
   markAsked = (r: Run, asked: boolean) => r.follow && this.mark(r.id, { follow: { ...r.follow, asked } });
   /** The user goes on with an issue that this run gave back. Lines asks again later if nothing comes of it. */
@@ -526,19 +618,28 @@ export class Store {
   }
   /** It was cancelled or became pointless while Naydra started it, so nobody has told the agent. */
   tooLate(i: string, thread: string, link: string | null) {
-    const r = this.updateRun(i, { thread, link });
-    this.send(r, "stop", "");
-    return r;
+    return this.db.transaction(() => {
+      this.drop(i);
+      const r = this.updateRun(i, { thread, link });
+      this.send(r, "stop", "");
+      return r;
+    })();
   }
   cancelRun(i: string) {
     const r = this.getRun(i);
     if (!isActive(r)) throw new Conflict("This run is already over");
+    return this.db.transaction(() => {
+      this.drop(i);
+      if (r.thread && r.state !== "watching") this.send(r, "stop", "");
+      for (const q of this.unanswered(i)) this.put("questions", { ...q, answer: "(cancelled)" } as Question);
+      return this.updateRun(i, { state: "cancelled" });
+    })();
+  }
+  /** Nothing in the queue for this run is wanted any more, except what ends it. */
+  private drop(i: string) {
     this.db
       .query("DELETE FROM outbox WHERE json_extract(json, '$.run') = ? AND json_extract(json, '$.type') IN ('say', 'wake', 'assign')")
       .run(i);
-    if (r.thread && r.state !== "watching") this.send(r, "stop", "");
-    for (const q of this.unanswered(i)) this.put("questions", { ...q, answer: "(cancelled)" } as Question);
-    return this.updateRun(i, { state: "cancelled" });
   }
   runs = () => this.all<Run>("runs");
   activeRuns = () => this.where<Run>("runs", isOpen("runs"));
@@ -592,14 +693,19 @@ export class Store {
   /** Gives an agent its next round. */
   wake(i: string, follow: Follow, text: string) {
     const r = this.getRun(i);
-    if (r.thread) this.send(r, "wake", text, r.follow);
-    this.updateRun(i, {
-      notBefore: null,
-      follow,
-      woken: now(),
-      reviewRound: undefined,
-      ...(r.thread ? { state: "working" as const } : { state: "queued" as const, brief: text }),
-    });
+    // One that has reported has a thread, also if Lines doesn't know it. A second agent would start from nothing.
+    const started = !!r.thread || !!r.ended;
+    this.db.transaction(() => {
+      if (started) this.send(r, "wake", text, r.follow);
+      this.updateRun(i, {
+        notBefore: null,
+        ...(r.thread ? {} : { tries: 0 }),
+        follow,
+        woken: now(),
+        reviewRound: undefined,
+        ...(started ? { state: "working" as const } : { state: "queued" as const, brief: text }),
+      });
+    })();
   }
   /** The agent was busy with something else, or it didn't work and is worth another try. */
   notNow(o: string, at = Date.now(), error?: string) {
@@ -645,12 +751,16 @@ export class Store {
     const q = this.getQuestion(i);
     if (q.answer) throw new Conflict("This question already has an answer");
     const done = { ...q, answer: text };
-    this.put("questions", done);
     const r = this.getRun(q.run);
-    if (r.thread && r.state !== "cancelled")
-      this.send(r, "say", `Answer to your question in Lines.\n\nYou asked: ${q.text}\nAnswer: ${text}\n\nCarry on with the task.`);
-    if (r.state === "question" && !this.hasQuestion(r.id)) this.updateRun(r.id, { state: "working" });
-    else this.changed();
+    this.db.transaction(() => {
+      this.put("questions", done);
+      if (r.state !== "cancelled")
+        this.send(r, "say", `Answer to your question in Lines.\n\nYou asked: ${q.text}\nAnswer: ${text}\n\nCarry on with the task.`);
+      // Somebody waits for the thread now, so Naydra looks for it again at once.
+      if (!r.thread) this.mark(r.id, { tries: 0, notBefore: null });
+      if (r.state === "question" && !this.hasQuestion(r.id)) this.updateRun(r.id, { state: "working" });
+      else this.changed();
+    })();
     return done;
   }
   addNote(n: Pick<Note, "run" | "on" | "kind" | "text">): Note {
@@ -662,11 +772,11 @@ export class Store {
 
   private send(r: Run, type: Outgoing["type"], text: string, was?: Follow | null) {
     // A new message brings a settled thread back, so it has to be settled again when its work is over.
-    if (type === "say" || type === "wake") {
+    if (r.thread && (type === "say" || type === "wake")) {
       for (const x of this.outbox()) if (x.type === "settle" && x.thread === r.thread) this.sent(x.id);
-      for (const x of this.onThread(r.thread as string)) if (x.settled) this.mark(x.id, { settled: null });
+      for (const x of this.onThread(r.thread)) if (x.settled) this.mark(x.id, { settled: null });
     }
-    this.put("outbox", { id: id("o"), run: r.id, thread: r.thread as string, type, text, was } as Outgoing);
+    this.put("outbox", { id: id("o"), run: r.id, thread: r.thread, type, text, was } as Outgoing);
   }
   outbox = () => this.all<Outgoing>("outbox").reverse();
   sent(i: string) {

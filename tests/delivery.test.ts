@@ -47,7 +47,8 @@ class Rig {
       poll: () => this.call("GET", `poll?v=${this.version}`) as never,
       update: async (u) => void (await this.call("POST", "update", u)),
       sent: async (id, busy, error) => void (await this.call("POST", "sent", { id, busy, error })),
-      attempt: async (id, asks) => ((await this.call("POST", "attempt", { id, asks })) as { go: boolean }).go,
+      attempt: async (id, asks, previous, observed) =>
+        ((await this.call("POST", "attempt", { id, asks, previous, ...observed })) as { go: boolean }).go,
       unclear: async (id, how) => void (await this.call("POST", "sent", { id, unclear: how })),
     };
     this.d = this.restart();
@@ -82,6 +83,7 @@ class Rig {
   restart() {
     const t3 = {
       launch: async () => "th",
+      find: async () => null,
       say: (_: string, text: string) => this.act("say", () => void this.heard.push(text)),
       status: async () => ({
         waiting: this.thread.waiting,
@@ -106,9 +108,13 @@ class Rig {
       undefined,
       undefined,
       {
-        commented: async (repo, n, body, since) => {
+        priorComments: async (repo, n, body, since) =>
+          this.comments.flatMap((c, i) =>
+            c.what === `${repo}#${n} ${body}` && Date.parse(c.at) >= Date.parse(since) - 30_000 ? [String(i)] : [],
+          ),
+        commented: async (repo, n, body, since, prior = []) => {
           await this.act("look", () => {});
-          return this.comments.some((c) => c.what === `${repo}#${n} ${body}` && c.at >= since);
+          return this.comments.some((c, i) => c.what === `${repo}#${n} ${body}` && c.at >= since && !prior.includes(String(i)));
         },
         asked: async (repo, n, login, since) => {
           await this.act("look", () => {});
@@ -173,6 +179,34 @@ describe("a command for GitHub", () => {
     for (const id of ids) expect(x.run(id)).toMatchObject({ state: "queued" });
     await x.turn(3600);
     expect([x.asked.length, x.comments.length]).toEqual([1, 1]);
+  });
+  test("two polls can't authorize the same delivery twice", async () => {
+    const x = new Rig();
+    await x.answer();
+    await order(x, COMMANDS[0]);
+    await order(x, COMMANDS[1], "web#2");
+    const first = await x.lines.poll();
+    const second = await x.lines.poll();
+    const { sent, update } = x.lines;
+    x.lines.sent = x.lines.update = async () => {
+      throw new Error("Lines answered 502");
+    };
+    await expect(x.d.batch(first.jobs)).rejects.toThrow("502");
+    Object.assign(x.lines, { sent, update });
+    await x.restart().batch(second.jobs);
+    expect([x.heard.length, x.asked.length, x.comments.length]).toEqual([1, 1, 1]);
+  });
+  test("an identical CodeRabbit comment already on the pull request can't confirm a new attempt", async () => {
+    const x = new Rig();
+    const id = await order(x, COMMANDS[1]);
+    x.comments.push({ what: "web#1 @coderabbitai review", at: now() });
+    x.before.comment = new Error("HTTP 502: Bad Gateway");
+    await x.turn(0);
+    x.before = {};
+    x.restart();
+    await x.turn(70);
+    expect(x.comments).toHaveLength(2);
+    expect(x.run(id).posted).toBeString();
   });
   describe.each(COMMANDS)("$type", (c) => {
     test("is only acknowledged again when that is what failed", async () => {
@@ -297,6 +331,22 @@ describe("a command for GitHub", () => {
     x.s.saveRaw([pull("web#1", { author: "me", requested: ["anna"] })]);
     followTick(x.s);
     expect(x.run(id)).toMatchObject({ state: "reported", error: null, unsure: false });
+  });
+  test.each(COMMANDS)("$type can still be confirmed after Naydra was away past the timeout", async (c) => {
+    const x = new Rig();
+    const id = await order(x, c);
+    x.missed = [c.done];
+    await x.turn();
+    x.version = 4;
+    await x.turn(21 * 60);
+    expect(x.run(id)).toMatchObject({ state: "failed", unsure: true });
+    x.version = 5;
+    x.restart();
+    await x.turn();
+    expect(c.out(x)).toHaveLength(1);
+    expect(x.run(id).unsure).toBe(false);
+    if (c.type === "ask-review") expect(x.run(id)).toMatchObject(c.end);
+    else expect(x.run(id)).toMatchObject({ state: "failed", posted: expect.any(String), error: expect.stringContaining("didn't answer") });
   });
 });
 
@@ -473,6 +523,42 @@ describe("a message for a thread", () => {
     expect(x.s.world().notes).toMatchObject([{ run: id, kind: "warning", text: expect.stringContaining("your answer") }]);
     expect(x.run(id).state).toBe("working");
   });
+  test("an answer may have satisfied a T3 Code question that appeared after the status check", async () => {
+    const x = new Rig();
+    const id = await x.answer();
+    x.thread = { running: true, waiting: false, shows: false };
+    x.missed = ["sent"];
+    await x.turn();
+    x.restart();
+    x.thread.running = false;
+    for (let i = 0; i < 4; i++) await x.turn();
+    expect([x.heard.length, x.s.outbox().length]).toEqual([1, 0]);
+    expect(x.s.world().notes).toMatchObject([{ run: id, kind: "warning", text: expect.stringContaining("your answer") }]);
+  });
+  test("a thread deleted after a possible delivery leaves the message outcome unknown", async () => {
+    const x = new Rig();
+    const id = await x.answer();
+    x.missed = ["sent"];
+    await x.turn();
+    x.restart();
+    x.before.look = new Error("Thread th is no longer available");
+    for (let i = 0; i < 6; i++) await x.turn();
+    expect(x.heard).toHaveLength(1);
+    expect(x.s.outbox()).toEqual([]);
+    expect(x.s.world().notes).toMatchObject([{ run: id, kind: "warning", text: expect.stringContaining("couldn't tell") }]);
+  });
+  test("a confirmed refusal is recorded even if the acknowledgement's reply is lost", async () => {
+    const x = new Rig();
+    const id = await x.answer();
+    x.before.say = new Refused("The thread was not found.");
+    for (let i = 0; i < 4; i++) await x.turn();
+    x.lost = ["sent"];
+    await x.turn();
+    x.restart();
+    await x.turn();
+    expect(x.s.outbox()).toEqual([]);
+    expect(x.run(id)).toMatchObject({ state: "failed", error: expect.stringContaining("was not found") });
+  });
   test("isn't sent any more when the user cancels while nobody knows", async () => {
     const x = new Rig();
     const id = await x.answer();
@@ -533,11 +619,11 @@ test("a wake passes on the first commit of its round only if it's from right bef
 });
 
 describe("the T3 Code commands", () => {
-  const t3 = (o: { status?: string; messages?: { role: string; text: string }[]; error?: string }) =>
+  const t3 = (o: { status?: string; run?: string; messages?: { role: string; text: string }[]; error?: string }) =>
     new T3({
       exec: async () => {
         if (o.error) throw new Error(o.error);
-        const thread = { status: o.status ?? "completed", activeRunId: null, pendingRequestCount: 0 };
+        const thread = { status: o.status ?? "completed", activeRunId: null, latestRunId: o.run, pendingRequestCount: 0 };
         return JSON.stringify({ thread, messages: o.messages ?? [] });
       },
     });
@@ -555,9 +641,13 @@ describe("the T3 Code commands", () => {
     const mine = { role: "user", text: "Answer: Blue\n\nMessage id: o1" };
     expect(await t3({ messages: [mine], status: "running" }).heard("th", "o1")).toBe("yes");
     expect(await t3({ messages: [{ ...mine, role: "assistant" }] }).heard("th", "o1")).toBe("no");
+    expect(await t3({ messages: [{ role: "user", text: "Did you get o1?\n\nMessage id: o123" }] }).heard("th", "o1")).toBe("no");
     expect(await t3({ status: "running" }).heard("th", "o1")).toBe("later");
     // Longer than what was read.
     expect(await t3({ messages: Array(500).fill({ role: "assistant", text: "Hm." }) }).heard("th", "o1")).toBe("never");
+  });
+  test("a newer run can have had a hidden question, even when the thread is free again", async () => {
+    expect(await t3({ run: "second" }).heard("th", "o1", "first")).toBe("never");
   });
 });
 
@@ -649,9 +739,17 @@ describe("the GitHub commands", () => {
     expect(then.calls[1]).toContain('.created_at >= "2026-01-01T10:00:00Z"');
     expect(await gh(() => "").gh.asked("web", 1, "anna", since)).toBe(false);
   });
+  test("read pull request evidence without asking GraphQL for team review requests", async () => {
+    const updatedAt = "2026-01-01T10:00:30.000Z";
+    const pullRequest = { headRefOid: "a".repeat(40), updatedAt, state: "OPEN", isDraft: false, mergeable: "MERGEABLE" };
+    const client = gh((c) => (c.includes("requested_reviewers") ? "Anna\n" : JSON.stringify({ data: { repository: { pullRequest } } })));
+    expect(await client.gh.readReviewPull("web", 1, "anna")).toMatchObject({ open: true, requested: true, head: pullRequest.headRefOid });
+    expect(client.calls[0]).not.toContain("requestedReviewer");
+    expect(client.calls[1]).toContain("requested_reviewers");
+  });
   test("find a comment only if the user's account wrote it", async () => {
     const by = (login: string) =>
-      gh((c) => (c.includes("api user") ? "me\n" : `${JSON.stringify([login, "@coderabbitai review"])}\n`)).gh.commented(
+      gh((c) => (c.includes("api user") ? "me\n" : `${JSON.stringify(["1", login, "@coderabbitai review"])}\n`)).gh.commented(
         "web",
         1,
         "@coderabbitai review",

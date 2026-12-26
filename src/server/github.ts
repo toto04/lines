@@ -81,6 +81,27 @@ interface Page<T> {
 }
 /** For a read that decides what is gone: nothing may be missing from the answer. */
 const complete = (errors: Problem[]) => !errors.length;
+/**
+ * GitHub can hide a single requested team. Require the pull request and the rest of its review requests to be present.
+ */
+const readable = <T>(errors: Problem[], data: T) =>
+  errors.every(({ type, path = [] }) => {
+    const from = path[0] === "repository" && path[1] === "pullRequests" ? 2 : 0;
+    const [nodes, item, requests, entries, entry, reviewer] = path.slice(from);
+    if (
+      type !== "FORBIDDEN" ||
+      path.length !== from + 6 ||
+      nodes !== "nodes" ||
+      typeof item !== "number" ||
+      requests !== "reviewRequests" ||
+      entries !== "nodes" ||
+      typeof entry !== "number" ||
+      reviewer !== "requestedReviewer"
+    )
+      return false;
+    const list = path.slice(0, from + 4).reduce<unknown>((at, p) => (at as Record<string | number, unknown> | null)?.[p], data);
+    return Array.isArray(list) && list[entry]?.requestedReviewer === null;
+  });
 const wanted = (r: { name: string; isPrivate?: boolean }) => !env.skipRepos.includes(r.name) && (env.privateRepos || !r.isPrivate);
 const keep = (r: Raw | null): r is Raw => !!r?.repository && wanted(r.repository);
 interface RepoScope {
@@ -140,7 +161,7 @@ async function pages(
     const d: { repository: (RepoScope & { id: string; issues?: Page<Raw>; pullRequests?: Page<Raw> }) | null } = await gql(
       `query($o:String!,$r:String!,$c:String){rateLimit{remaining resetAt} repository(owner:$o,name:$r){${scope}${field}(first:${size},after:$c,${args}){nodes{...${name}} pageInfo{hasNextPage endCursor}}}} ${frag}`,
       { o: env.org, r: repo, c },
-      repoId ? complete : undefined,
+      repoId ? readable : undefined,
     );
     const r = d.repository;
     const p = r?.[field];
@@ -237,7 +258,7 @@ export async function lookUp(missing: string[]): Promise<Raw[]> {
     const d = await gql<{ nodes: ((Raw & { repository: Address["repository"] }) | null)[] }>(
       `query($ids:[ID!]!){rateLimit{remaining resetAt} nodes(ids:$ids){...I ...P ... on Issue{${owner}} ... on PullRequest{${owner}}}} ${ISSUE} ${PULL}`,
       { ids: some },
-      complete,
+      readable,
     );
     if (d.nodes.length !== some.length) throw new GitHubError("GitHub didn't answer for every record");
     for (const [j, id] of some.entries()) {

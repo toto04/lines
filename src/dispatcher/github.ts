@@ -7,6 +7,7 @@ import type { Exec } from "./t3.ts";
 const SLACK = 30_000;
 const from = (since: string) => `${new Date(+new Date(since) - SLACK).toISOString().slice(0, 19)}Z`;
 const lines = (s: string) => s.split("\n").filter(Boolean);
+const names = (out: string, login: string) => lines(out).some((l) => l.toLowerCase() === login.toLowerCase());
 
 export class GitHub {
   private login = "";
@@ -32,17 +33,19 @@ export class GitHub {
   comment = async (repo: string, number: number, body: string) => {
     await this.write(["gh", "pr", "comment", String(number), "--repo", `${this.org}/${repo}`, "--body", body]);
   };
-  /** Whether the user's account has posted this since then. Anybody else could write the same words. */
-  commented = async (repo: string, number: number, body: string, since: string): Promise<boolean> => {
+  /** Matching comments by the user's account. An older copy in the clock-skew window is kept out of the next lookup. */
+  priorComments = async (repo: string, number: number, body: string, since: string): Promise<string[]> => {
     const me = await this.me();
     const at = from(since);
     const path = `repos/${this.org}/${repo}/issues/${number}/comments?per_page=100&since=${at}`;
-    const jq = `.[] | select(.created_at >= "${at}") | [.user.login, .body] | @json`;
-    return lines(await this.exec(["gh", "api", "--paginate", path, "--jq", jq])).some((l) => {
-      const [by, text] = JSON.parse(l) as [string, string];
-      return by === me && text.trim() === body;
+    const jq = `.[] | select(.created_at >= "${at}") | [(.id | tostring), .user.login, .body] | @json`;
+    return lines(await this.exec(["gh", "api", "--paginate", path, "--jq", jq])).flatMap((l) => {
+      const [id, by, text] = JSON.parse(l) as [string, string, string];
+      return by === me && text.trim() === body ? [id] : [];
     });
   };
+  commented = async (repo: string, number: number, body: string, since: string, prior: string[] = []) =>
+    (await this.priorComments(repo, number, body, since)).some((id) => !prior.includes(id));
 
   askReview = async (repo: string, number: number, login: string) => {
     const path = `repos/${this.org}/${repo}/pulls/${number}/requested_reviewers`;
@@ -50,13 +53,16 @@ export class GitHub {
   };
   /** Whether they are asked now, or were since then: a review takes the request off again. */
   asked = async (repo: string, number: number, login: string, since: string): Promise<boolean> => {
-    const has = (out: string) => lines(out).some((l) => l.toLowerCase() === login.toLowerCase());
-    const pull = `repos/${this.org}/${repo}/pulls/${number}/requested_reviewers`;
-    if (has(await this.exec(["gh", "api", pull, "--jq", ".users[].login"]))) return true;
+    if (await this.requested(repo, number, login)) return true;
     const path = `repos/${this.org}/${repo}/issues/${number}/events?per_page=100`;
     const jq = `.[] | select(.event == "review_requested" and .created_at >= "${from(since)}") | .requested_reviewer.login // empty`;
-    return has(await this.exec(["gh", "api", "--paginate", path, "--jq", jq]));
+    return names(await this.exec(["gh", "api", "--paginate", path, "--jq", jq]), login);
   };
+  /** Not with GraphQL: it answers with an error if a team is asked too and the token can't see teams. */
+  private async requested(repo: string, number: number, login: string): Promise<boolean> {
+    const path = `repos/${this.org}/${repo}/pulls/${number}/requested_reviewers`;
+    return names(await this.exec(["gh", "api", path, "--jq", ".users[].login"]), login);
+  }
 
   /** What an automatic request and an author's round rest on, as it is right now. */
   readReviewPull: ReadReviewPull = async (repo, number, reviewer) => {
@@ -66,7 +72,6 @@ export class GitHub {
         mergeable @include(if:$check)
         statusCheckRollup @include(if:$check) { state }
         latestReviews(first:15) @include(if:$check) { nodes { author { login } submittedAt } }
-        reviewRequests(first:10) @include(if:$check) { nodes { requestedReviewer { ... on User { login } } } }
       } }
     }`;
     const result = JSON.parse(
@@ -96,7 +101,6 @@ export class GitHub {
             mergeable?: string;
             statusCheckRollup?: { state: string } | null;
             latestReviews?: { nodes: { author: { login: string } | null; submittedAt?: string }[] };
-            reviewRequests?: { nodes: { requestedReviewer: { login?: string } | null }[] };
           };
         };
       };
@@ -109,7 +113,7 @@ export class GitHub {
       updated: pull.updatedAt,
       blocked: !!reviewer && (pull.mergeable !== "MERGEABLE" || ["FAILURE", "ERROR"].includes(pull.statusCheckRollup?.state ?? "")),
       reviewedAt: pull.latestReviews?.nodes.find((r) => r.author?.login === reviewer)?.submittedAt,
-      requested: pull.reviewRequests?.nodes.some((r) => r.requestedReviewer?.login === reviewer),
+      requested: reviewer ? await this.requested(repo, number, reviewer) : undefined,
     };
   };
 
