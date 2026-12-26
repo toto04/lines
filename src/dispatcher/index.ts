@@ -38,16 +38,17 @@ async function api<T>(path: string, body?: unknown): Promise<T> {
   return (await res.json()) as T;
 }
 const lines: Lines = {
-  // Lines keeps back what a version can't do yet: 2 can wake agents and ask for reviews, 3 can assign and settle. 4 says
-  // when it begins something, so Lines doesn't have to guess what happened to it.
-  poll: () => api("poll?v=4"),
+  // Lines keeps back what a version can't do yet: 2 can wake agents and ask for reviews, 3 can assign and settle. 4 checks
+  // the PR head for automatic review requests. 5 says when it begins something, so Lines doesn't have to guess what
+  // happened to it.
+  poll: () => api("poll?v=5"),
   attempt: async (id, asks) => (await api<{ go: boolean }>("attempt", { id, asks })).go,
   unclear: async (id, how) => void (await api("sent", { id, unclear: how })),
   update: async (u) => void (await api("update", u)),
-  sent: async (id, busy, error) => void (await api("sent", { id, busy, error })),
+  sent: async (id, busy, error, reviewBase) => void (await api("sent", { id, busy, error, reviewBase })),
 };
 const gh = new GitHub(org, exec);
-const d = new Dispatcher(lines, new T3(), gh.comment, gh.defaultBranch, gh.askReview, gh.assign, gh);
+const d = new Dispatcher(lines, new T3(), gh.comment, gh.defaultBranch, gh.askReview, gh.assign, gh.readReviewPull, gh);
 console.log(`Dispatcher: ${base} → T3 Code`);
 // Optional: the Lines MCP server for the agents on this machine, at http://127.0.0.1:<port>/mcp.
 const port = process.env.LINES_MCP_PORT;

@@ -59,6 +59,22 @@ const hasAgent = (r: Run) => r.kind !== "ask-review" && r.kind !== "rabbit-trigg
 /** Agents that push to a pull request. */
 const writes = (r: Run) => ["work", "look-after", "rabbit-fix", "custom"].includes(r.kind);
 
+export const COMMIT_SHA = /^[0-9a-f]{40}$/i;
+export const reviewsChanges = (r: Run) => !!r.pr && (r.kind === "look-after" || (r.follow?.as === "author" && r.follow.rounds > 0));
+
+/**
+ * What a run keeps about its commits when a turn ends. Everybody pushes with the user's account, so only the agent can tell
+ * which ones are its own. A turn that pushed nothing leaves the last commit it pushed before. What was there when Lines woke
+ * it isn't its work, and neither counts what it does outside a turn, or when it was sent for something else.
+ */
+export function pushedBy(r: Run, until: string, sha?: string): Run["pushed"] {
+  const round = r.reviewRound;
+  if (!sha || !COMMIT_SHA.test(sha) || !round || (r.state !== "working" && r.state !== "question")) return r.pushed;
+  return round.head === sha.toLowerCase() ? r.pushed : { sha: sha.toLowerCase(), from: round.from, until };
+}
+
+const unanswered = (p: Pull, v: Review, t: Talk) => t.kind === "thread" && t.last !== p.author && (v.by === t.from || v.by === t.last);
+
 /** What an agent on something does right now, in a few words. */
 export function doing(r: Run): { tone: "asks" | "works" | "waits" | "watches"; text: string } {
   if (asks(r)) return { tone: "asks", text: "Agent needs your answer" };
@@ -221,16 +237,20 @@ export class Model {
     if ((this.now - +new Date(last)) / HOUR > 720) return A("stop", "Parked", `${p.conflicts ? "has conflicts, " : ""}${lastAge}`);
     const cr = this.wanting(p);
     // GitHub takes a reviewer off the list when they answer, so one who is on it was asked again.
-    const standing = cr.find((r) => last <= r.at && !p.requested.includes(r.by));
+    const standing = cr.find((r) => last <= r.decided && !p.requested.includes(r.by));
     if (standing) return A("fix", "Make changes", `${standing.by} asked for changes`);
     const open = p.threads + (p.rabbit?.open ?? 0);
     if (p.conflicts) return A("fix", "Fix conflicts", open ? `and ${plural(open, "open comment")}` : "it can’t be merged until then");
     if (p.checks === "FAILURE") return A("fix", "Fix checks", "checks are failing");
+    // They commented after the fix, and nobody asks for another look before that has an answer.
+    const said = p.talk.filter((t) => t.at >= last && cr.some((r) => !p.requested.includes(r.by) && unanswered(p, r, t)));
+    if (said.length)
+      return A("fix", "Answer", `${plural(said.length, "open comment")} from ${uniq(said.map((t) => t.last)).join(" and ")}`);
     if (cr.length)
       return A(
         "review",
         "Look again",
-        cr.some((r) => last > r.at) ? "new commits since the changes were requested" : "asked for another look",
+        cr.some((r) => last > r.decided) ? "new commits since the changes were requested" : "asked for another look",
         uniq([...cr.map((r) => r.by), ...p.requested]),
       );
     if (this.approved(p)) {
@@ -313,41 +333,57 @@ export class Model {
 
   /**
    * The agent that has made the changes a reviewer asked for, so that Lines can ask them to look again. Only one that looks
-   * after the pull request and has had a turn since: any other was sent for something else. Only for its own commits, only
-   * when it has left them no thread without an answer, and only once for each of their reviews.
+   * after the pull request and has had a turn since: any other was sent for something else. Only when the newest commit is
+   * the one it says it pushed in that turn, only when it has left them no thread without an answer, and only once for each
+   * of their reviews. When in doubt it's nobody, and the user decides: the request goes to a real person.
    */
-  changedBy(p: Pull, v: Review): Run | undefined {
-    const last = p.lastCommit ?? "";
-    if (p.state !== "open" || p.draft || p.outside || p.author !== this.w.me || this.w.dispatcher.old) return;
-    if (!this.wanting(p).includes(v) || last <= v.at || p.requested.includes(v.by)) return;
-    if (this.askedFor(p, v) || p.talk.some((t) => t.kind === "thread" && t.last === v.by)) return;
+  changedBy(p: Pull, v: Review, request?: Run): Run | undefined {
+    const last = +new Date(p.lastCommit ?? "");
+    if (p.state !== "open" || p.draft || p.outside || p.author !== this.w.me || !this.w.dispatcher.reviewEvidence) return;
+    if (!this.wanting(p).includes(v) || !p.head || v.commit === p.head || p.requested.includes(v.by)) return;
+    if (this.askedFor(p, v, request) || p.talk.some((t) => unanswered(p, v, t))) return;
     return this.w.runs.find(
       (r) =>
         r.pr === p.key &&
         writes(r) &&
         (r.state === "watching" || r.state === "reported") &&
-        ((r.woken ?? "") > v.at || (r.kind === "look-after" && r.created > v.at)) &&
-        !!r.ended &&
-        +new Date(last) <= +new Date(r.ended) + MIN,
+        !!r.pushed &&
+        r.pushed.sha === p.head &&
+        +new Date(r.pushed.from) > +new Date(v.at) &&
+        +new Date(p.updated) >= +new Date(r.pushed.from) &&
+        last >= +new Date(r.pushed.from) &&
+        last <= +new Date(r.pushed.until),
     );
   }
-  /** The request for another look that has gone out since this review. */
-  private askedFor = (p: Pull, v: Review) =>
-    this.w.runs.find((r) => r.kind === "ask-review" && r.on === p.key && r.brief === v.by && r.created > v.at);
+  /** An in-flight request, or one that already went out for this review. */
+  private askedFor = (p: Pull, v: Review, skip?: Run) =>
+    this.w.runs.find(
+      (r) =>
+        r.id !== skip?.id &&
+        r.kind === "ask-review" &&
+        r.on === p.key &&
+        r.brief === v.by &&
+        (isActive(r) || +new Date(r.created) > +new Date(v.at)) &&
+        r.reviewRequest !== "discarded",
+    );
 
   /** The user's own pull request has new commits for the people who asked for changes. Does anybody tell them? */
   private again(p: Pull): Partial<Duty> {
     const busy = this.agentsOn(p.key).find((r) => r.pr === p.key && writes(r) && isBusy(r));
     if (busy) return { on: AGENT, why: asks(busy) ? "needs your answer first" : "is still working on it" };
-    if (p.requested.length) return { on: p.requested.join(", ") };
-    const theirs = this.wanting(p);
-    const under = theirs.filter((v) => {
+    const theirs = this.wanting(p).filter((v) => !p.requested.includes(v.by));
+    if (!theirs.length) return { on: p.requested.join(", ") };
+    const f = this.agentsOn(p.key).find((r) => r.pr === p.key && writes(r))?.follow;
+    if (f && !this.w.dispatcher.old && p.talk.some((t) => t.last !== p.author && t.at > f.since))
+      return { on: AGENT, why: "will take care of it" };
+    const manual = theirs.filter((v) => {
       const r = this.askedFor(p, v);
       // Right after it went out, the copy of GitHub doesn't have it yet.
-      return r ? isActive(r) || (r.state === "reported" && r.updated > (this.w.sync.at ?? "")) : this.changedBy(p, v);
+      return r ? !isActive(r) && !(r.state === "reported" && r.updated > (this.w.sync.at ?? "")) : !this.changedBy(p, v);
     });
-    if (under.length) return { on: under.map((v) => v.by).join(", "), why: "will be asked to look again" };
-    return { act: "ask", verb: "Ask again", why: `new commits since ${theirs.map((v) => v.by).join(" and ")} asked for changes` };
+    if (manual.length)
+      return { act: "ask", verb: "Ask again", why: `new commits since ${manual.map((v) => v.by).join(" and ")} asked for changes` };
+    return { on: theirs.map((v) => v.by).join(", "), why: "will be asked to look again" };
   }
 
   duties(u: string): { todo: Duty[]; wait: Duty[]; parked: Duty[] } {

@@ -2,7 +2,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { isActive, Model } from "../shared/logic";
+import { isActive, Model, pushedBy } from "../shared/logic";
 import type { Follow, Key, Note, Question, Run, RunKind, Task, World } from "../shared/types";
 import { derive, reviewers } from "./derive";
 import { type Raw, rawKey, tidy } from "./raw";
@@ -11,11 +11,13 @@ import { type Raw, rawKey, tidy } from "./raw";
 export const DISPATCHER = 2;
 /** The first one that can assign issues and settle threads says 3. Both wait for it, everything else goes on. */
 export const DISPATCHER_TIDY = 3;
+/** Reads the PR head at the start of an author round and before sending an automatic review request. */
+export const DISPATCHER_REVIEW_EVIDENCE = 4;
 /**
- * The first one that says when it begins a command for GitHub says 4. Older ones have it as soon as they are given it, so
- * for them Lines has to assume that every command they got was begun.
+ * The first one that says when it begins something, and can look if it happened, says 5. Older ones have a command for
+ * GitHub as soon as they are given it, so for them Lines has to assume that every one they got was begun.
  */
-export const DISPATCHER_ATTEMPTS = 4;
+export const DISPATCHER_ATTEMPTS = 5;
 const BUSY_WAIT = 5 * 60_000;
 const LONGEST_WAIT = 6 * 36e5;
 /** An attempt whose outcome isn't known yet is worth another look after this. */
@@ -169,6 +171,7 @@ export class Store {
         at: this.get("dispatcherAt"),
         old: Number(this.get("dispatcherV") ?? 1) < DISPATCHER,
         behind: Number(this.get("dispatcherV") ?? 1) < DISPATCHER_TIDY,
+        reviewEvidence: Number(this.get("dispatcherV") ?? 1) >= DISPATCHER_REVIEW_EVIDENCE,
       },
       awaySince: this.get("awaySince") ?? new Date(Date.now() - 864e5).toISOString(),
       plans,
@@ -343,9 +346,13 @@ export class Store {
   activeRuns = () => this.runs().filter(isActive);
 
   /** An agent has finished, for good or for now: with a pull request to follow, Lines keeps watching. */
-  report(i: string, p: { summary: string; links?: Run["links"]; failed?: boolean; finished?: boolean; pr?: Key | null }): Run {
+  report(
+    i: string,
+    p: { summary: string; links?: Run["links"]; failed?: boolean; finished?: boolean; pr?: Key | null; pushed?: string },
+  ): Run {
     const r = this.getRun(i);
     const on = !!r.follow && !p.failed && !p.finished;
+    const ended = now();
     const done = this.updateRun(i, {
       state: p.failed ? "failed" : on ? "watching" : "reported",
       summary: p.summary,
@@ -353,7 +360,9 @@ export class Store {
       links: p.links ?? r.links,
       pr: r.pr ?? p.pr ?? null,
       seen: false,
-      ended: now(),
+      ended,
+      reviewRound: undefined,
+      pushed: p.failed ? r.pushed : pushedBy(r, ended, p.pushed),
     });
     // Agents write with the user's name. Without this, the one that fixes wouldn't notice what the one that reviews wrote.
     if (on && done.pr)
@@ -370,6 +379,7 @@ export class Store {
       notBefore: null,
       follow,
       woken: now(),
+      reviewRound: undefined,
       ...(r.thread ? { state: "working" as const } : { state: "queued" as const, brief: text }),
     });
   }

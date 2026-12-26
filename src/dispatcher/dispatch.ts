@@ -20,14 +20,20 @@ export interface Lines {
     error?: string;
     waiting?: boolean;
     link?: string;
+    reviewBase?: string;
   }): Promise<void>;
   /** `busy`: not sent, because the agent is doing something else. Lines tries again later. */
-  sent(id: string, busy?: boolean, error?: string): Promise<void>;
+  sent(id: string, busy?: boolean, error?: string, reviewBase?: string): Promise<void>;
 }
 /** Lines doesn't answer at all, so there is no use in going on with the next job. */
 export class Unreachable extends Error {}
 export type Comment = (repo: string, number: number, body: string) => Promise<void>;
 export type AskReview = (repo: string, number: number, login: string) => Promise<void>;
+export type ReadReviewPull = (
+  repo: string,
+  number: number,
+  reviewer?: string,
+) => Promise<{ head: string; open: boolean; draft: boolean; updated: string; reviewedAt?: string; requested?: boolean; blocked?: boolean }>;
 /** Gives an issue to the account that `gh` is signed in with, which has to be `me`. Nobody else can be assigned this way. */
 export type AssignMe = (repo: string, number: number, me: string) => Promise<void>;
 
@@ -42,6 +48,10 @@ interface Attempt {
   state: "none" | "done" | "unknown";
   since: string;
   asks: boolean;
+  /** The commit an author's round starts from, read right before this attempt. */
+  base?: string;
+  /** Nothing was tried before it. Otherwise a message that is found later can be from an earlier attempt. */
+  first: boolean;
   /** When it last mattered. An attempt that Lines has dropped isn't offered again, so it gets old. */
   seen: number;
 }
@@ -70,7 +80,7 @@ Use the lines MCP tools with this run id: lines_context for background, lines_to
 export class Dispatcher {
   private idle = new Map<string, number>();
   /** Threads already started, in case Lines couldn't be told at once and hands out the job again. */
-  private started = new Map<string, string>();
+  private started = new Map<string, { thread: string; reviewBase?: string }>();
   private failed = new Map<string, number>();
   private attempts = new Map<string, Attempt>();
   private lines: Lines;
@@ -79,6 +89,7 @@ export class Dispatcher {
   private defaultBranch: (repo: string) => Promise<string>;
   private askReview: AskReview;
   private assignMe: AssignMe;
+  private readReviewPull?: ReadReviewPull;
   private lookup: Lookup;
   constructor(
     lines: Lines,
@@ -87,6 +98,7 @@ export class Dispatcher {
     defaultBranch: (repo: string) => Promise<string> = async () => "main",
     askReview: AskReview = async () => {},
     assignMe: AssignMe = async () => {},
+    readReviewPull?: ReadReviewPull,
     lookup: Lookup = { commented: async () => false, asked: async () => false },
   ) {
     this.lines = lines;
@@ -95,6 +107,7 @@ export class Dispatcher {
     this.defaultBranch = defaultBranch;
     this.askReview = askReview;
     this.assignMe = assignMe;
+    this.readReviewPull = readReviewPull;
     this.lookup = lookup;
   }
 
@@ -125,15 +138,18 @@ export class Dispatcher {
     o: {
       send(): Promise<void>;
       look(a: Attempt): Promise<Seen>;
-      /** The last check before the attempt. False: not now, and Lines knows. `asks`: the thread shows a question. */
-      ready?(): Promise<false | { asks: boolean }>;
+      /**
+       * The last check before every attempt, also before a repeat. False: not now, and Lines knows. `asks`: the thread shows
+       * a question.
+       */
+      ready?(): Promise<false | { asks: boolean; base?: string }>;
     },
   ): Promise<boolean> {
     // Without an attempt on record at Lines, whatever is remembered here is about an earlier one.
     const known = j.tried ? this.attempts.get(j.id) : undefined;
     if (known?.state === "done") return true;
     if (j.tried && known?.state !== "none") {
-      const a: Attempt = known ?? { run: j.run, state: "unknown", since: j.tried, asks: !!j.asks, seen: 0 };
+      const a: Attempt = known ?? { run: j.run, state: "unknown", since: j.tried, asks: !!j.asks, first: false, seen: 0 };
       a.seen = Date.now();
       this.attempts.set(j.id, a);
       const seen = await o.look(a).catch((e: unknown): Seen => {
@@ -143,6 +159,8 @@ export class Dispatcher {
       });
       if (seen === "yes") {
         a.state = "done";
+        // The base has to be the one from right before this very message.
+        if (!a.first) a.base = undefined;
         return true;
       }
       const age = Date.now() - +new Date(a.since);
@@ -158,9 +176,16 @@ export class Dispatcher {
       // It didn't happen, so it can be done again. Not forever, though.
       if ((j.tries ?? 0) >= TRIES) throw new Refused(`It didn't arrive in ${j.tries} attempts.`);
     }
-    const ready = o.ready ? await o.ready() : { asks: false };
+    const ready: false | { asks: boolean; base?: string } = o.ready ? await o.ready() : { asks: false };
     if (!ready) return false;
-    const a: Attempt = { run: j.run, state: "none", since: new Date().toISOString(), asks: ready.asks, seen: Date.now() };
+    const a: Attempt = {
+      run: j.run,
+      state: "none",
+      since: new Date().toISOString(),
+      ...ready,
+      first: !j.tried,
+      seen: Date.now(),
+    };
     this.attempts.set(j.id, a);
     // If the answer gets lost, Lines has an attempt on record that was never made. `none` remembers that.
     if (!(await this.lines.attempt(j.id, ready.asks))) {
@@ -201,23 +226,26 @@ export class Dispatcher {
   async run(j: Job): Promise<void> {
     const text = j.text ?? "";
     if (j.type === "launch") {
-      let thread = this.started.get(j.run);
-      if (!thread) {
+      let started = this.started.get(j.run);
+      if (!started) {
         try {
-          thread = await this.t3.launch({
+          const base = j.repo && (await this.defaultBranch(j.repo));
+          const reviewBase = await this.readRoundBase(j);
+          const thread = await this.t3.launch({
             title: `Lines: ${j.title ?? "task"}`.slice(0, 120),
             message: message(j),
             repo: j.repo,
-            base: j.repo && (await this.defaultBranch(j.repo)),
+            base,
             run: j.run,
           });
+          started = { thread, reviewBase };
         } catch (e) {
           await this.lines.update({ run: j.run, state: "failed", error: `Naydra couldn't start the agent. ${say(e)}` });
           return;
         }
-        this.started.set(j.run, thread);
+        this.started.set(j.run, started);
       }
-      await this.lines.update({ run: j.run, state: "working", thread });
+      await this.lines.update({ run: j.run, state: "working", ...started });
     } else if (j.type === "comment") {
       const [repo, number] = [j.repo ?? "", j.number ?? 0];
       await this.command(
@@ -237,6 +265,12 @@ export class Dispatcher {
         `${text} wasn't asked.`,
         LOGIN.test(text) && !!repo && !!number,
         {
+          ready: async () => {
+            await this.unchanged(j).catch((e: unknown) => {
+              throw new Refused(say(e));
+            });
+            return { asks: false };
+          },
           send: () => this.askReview(repo, number, text),
           look: async (a) => ((await this.lookup.asked(repo, number, text, a.since)) ? "yes" : "no"),
         },
@@ -268,7 +302,7 @@ export class Dispatcher {
         await this.lines.update({ run: j.run, state: "failed", error: `The thread in T3 Code doesn't answer. ${say(e)}` });
         return;
       }
-      await this.lines.sent(j.id);
+      await this.lines.sent(j.id, false, undefined, this.attempts.get(j.id)?.base);
       this.forget(j.id);
     }
   }
@@ -309,7 +343,7 @@ export class Dispatcher {
           this.forget(j.id);
           return false;
         }
-        return { asks: waiting };
+        return { asks: waiting, base: await this.readRoundBase(j) };
       },
       send: () => this.t3.say(thread, text),
       look: async (a) => {
@@ -323,6 +357,28 @@ export class Dispatcher {
     });
   }
 
+  /** An automatic request is only right for the pull request that Lines saw. Throws if it isn't that any more. */
+  private async unchanged(j: Job): Promise<void> {
+    const want = j.reviewRequest;
+    if (!want || !j.repo || !j.number) return;
+    const current = await this.readReviewPull?.(j.repo, j.number, j.text);
+    if (
+      !current?.open ||
+      current.draft ||
+      current.blocked ||
+      current.head !== want.head ||
+      current.requested ||
+      +new Date(current.updated) !== +new Date(want.updated) ||
+      +new Date(current.reviewedAt ?? "") !== +new Date(want.at)
+    )
+      throw new Error("The pull request changed since Lines prepared the request.");
+  }
+
+  private async readRoundBase(j: Job): Promise<string | undefined> {
+    if (!j.reviewRound || !j.repo || !j.number || !this.readReviewPull) return;
+    const current = await this.readReviewPull(j.repo, j.number).catch(() => undefined);
+    if (current?.open && /^[0-9a-f]{40}$/i.test(current.head)) return current.head;
+  }
   /** Whether nobody knows yet if a message for this run arrived. Lines asks to look every half minute, until somebody does. */
   private unsettled = (run: string) =>
     [...this.attempts.values()].some((a) => a.run === run && a.state !== "done" && Date.now() - a.seen < 2 * 60_000);

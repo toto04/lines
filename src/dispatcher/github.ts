@@ -1,4 +1,5 @@
 /** The few things the dispatcher does on GitHub by itself, and how it finds out if it did them already. It uses `gh`. */
+import type { ReadReviewPull } from "./dispatch.ts";
 import { Refused, refused } from "./outcome.ts";
 import type { Exec } from "./t3.ts";
 
@@ -55,6 +56,61 @@ export class GitHub {
     const path = `repos/${this.org}/${repo}/issues/${number}/events?per_page=100`;
     const jq = `.[] | select(.event == "review_requested" and .created_at >= "${from(since)}") | .requested_reviewer.login // empty`;
     return has(await this.exec(["gh", "api", "--paginate", path, "--jq", jq]));
+  };
+
+  /** What an automatic request and an author's round rest on, as it is right now. */
+  readReviewPull: ReadReviewPull = async (repo, number, reviewer) => {
+    const query = `query($org:String!, $repo:String!, $number:Int!, $check:Boolean!) {
+      repository(owner:$org, name:$repo) { pullRequest(number:$number) {
+        headRefOid state isDraft updatedAt
+        mergeable @include(if:$check)
+        statusCheckRollup @include(if:$check) { state }
+        latestReviews(first:15) @include(if:$check) { nodes { author { login } submittedAt } }
+        reviewRequests(first:10) @include(if:$check) { nodes { requestedReviewer { ... on User { login } } } }
+      } }
+    }`;
+    const result = JSON.parse(
+      await this.exec([
+        "gh",
+        "api",
+        "graphql",
+        "-f",
+        `query=${query}`,
+        "-f",
+        `org=${this.org}`,
+        "-f",
+        `repo=${repo}`,
+        "-F",
+        `number=${number}`,
+        "-F",
+        `check=${!!reviewer}`,
+      ]),
+    ) as {
+      data: {
+        repository: {
+          pullRequest: {
+            headRefOid: string;
+            state: string;
+            isDraft: boolean;
+            updatedAt: string;
+            mergeable?: string;
+            statusCheckRollup?: { state: string } | null;
+            latestReviews?: { nodes: { author: { login: string } | null; submittedAt?: string }[] };
+            reviewRequests?: { nodes: { requestedReviewer: { login?: string } | null }[] };
+          };
+        };
+      };
+    };
+    const pull = result.data.repository.pullRequest;
+    return {
+      head: pull.headRefOid,
+      open: pull.state === "OPEN",
+      draft: pull.isDraft,
+      updated: pull.updatedAt,
+      blocked: !!reviewer && (pull.mergeable !== "MERGEABLE" || ["FAILURE", "ERROR"].includes(pull.statusCheckRollup?.state ?? "")),
+      reviewedAt: pull.latestReviews?.nodes.find((r) => r.author?.login === reviewer)?.submittedAt,
+      requested: pull.reviewRequests?.nodes.some((r) => r.requestedReviewer?.login === reviewer),
+    };
   };
 
   assign = async (repo: string, number: number, who: string) => {

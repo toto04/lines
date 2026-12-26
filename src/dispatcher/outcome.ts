@@ -15,8 +15,8 @@ export class Refused extends Error {}
 export type Seen = "yes" | "no" | "later" | "never";
 
 const CERTAIN = [
-  // The command didn't start, or stopped before it called anybody.
-  /\bENOENT\b|gh auth login|This isn't a /,
+  // The command didn't start, or stopped before it called anybody. The last one is the dispatcher's own check.
+  /\bENOENT\b|gh auth login|This isn't a |changed since Lines prepared/,
   // GitHub's answers. 408 and everything from 500 up can come after the work is done.
   /\bHTTP 4(?!08)\d\d\b/,
   /\bGraphQL: (?!Something went wrong|.*time(?:d )?-?out)/i,

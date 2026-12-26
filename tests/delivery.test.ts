@@ -14,7 +14,7 @@ const now = () => new Date().toISOString();
 /** The real server and dispatcher, with a GitHub and a T3 Code that can fail before or after they do something. */
 class Rig {
   s = store(pull("web#1", { author: "me" }), pull("web#2", { author: "me" }));
-  version = 4;
+  version = 5;
   asked: { what: string; at: string }[] = [];
   comments: { what: string; at: string }[] = [];
   heard: string[] = [];
@@ -41,7 +41,7 @@ class Rig {
   constructor() {
     setSystemTime(this.time);
     this.s.setTeam(["me", "anna", "bruno"]);
-    this.s.set("dispatcherV", "4");
+    this.s.set("dispatcherV", "5");
     this.lines = {
       poll: () => this.call("GET", `poll?v=${this.version}`) as never,
       update: async (u) => void (await this.call("POST", "update", u)),
@@ -102,6 +102,7 @@ class Rig {
       (repo, n, body) => this.act("comment", () => void this.comments.push({ what: `${repo}#${n} ${body}`, at: now() })),
       async () => "main",
       (repo, n, login) => this.act("ask", () => void this.asked.push({ what: `${repo}#${n} ${login}`, at: now() })),
+      undefined,
       undefined,
       {
         commented: async (repo, n, body, since) => {
@@ -394,7 +395,7 @@ describe("a message for a thread", () => {
       x.version = 3;
       const [job] = (await x.lines.poll()).jobs;
       x.heard.push(job?.text as string);
-      x.version = 4;
+      x.version = 5;
       await x.turn();
       expect([x.heard.length, x.s.outbox().length]).toEqual([1, 0]);
     });
@@ -436,6 +437,41 @@ describe("a message for a thread", () => {
   });
 });
 
+test("a wake passes on the first commit of its round only if it's from right before that message", async () => {
+  const wake = { type: "wake", id: "o1", run: "r", thread: "th", text: "News", repo: "web", number: 1, reviewRound: true } as const;
+  const [a, b] = ["a".repeat(40), "b".repeat(40)];
+  /** The first attempt fails without a word, and the message shows up in the thread by the time of the second or third look. */
+  async function confirmed(shows: (sends: number) => boolean) {
+    setSystemTime(Date.now());
+    const bases: unknown[] = [];
+    let sends = 0;
+    const lines = { attempt: async () => true, unclear: async () => {}, sent: async (...x: unknown[]) => void bases.push(x[3]) };
+    const t3 = {
+      status: async () => ({ running: false, waiting: false }),
+      say: async () => {
+        sends++;
+        throw new Error("t3 stopped with null");
+      },
+      heard: async () => (shows(sends) ? "yes" : "no"),
+    };
+    const d = new Dispatcher(lines as never, t3 as never, undefined as never, undefined, undefined, undefined, async () => ({
+      head: sends ? b : a,
+      open: true,
+      draft: false,
+      updated: "",
+    }));
+    await d.run(wake);
+    for (let i = 0; i < 3 && !bases.length; i++) {
+      setSystemTime(Date.now() + 61_000);
+      await d.run({ ...wake, tried: now(), tries: sends });
+    }
+    return { sends, bases };
+  }
+  expect(await confirmed((n) => n === 1)).toEqual({ sends: 1, bases: [a] });
+  // The first one may have arrived after all, so nobody can say which commit this round started from.
+  expect(await confirmed((n) => n === 2)).toEqual({ sends: 2, bases: [undefined] });
+});
+
 describe("the T3 Code commands", () => {
   const t3 = (o: { status?: string; messages?: { role: string; text: string }[]; error?: string }) =>
     new T3({
@@ -466,7 +502,7 @@ describe("the T3 Code commands", () => {
 });
 
 describe("a dispatcher from before attempts", () => {
-  /** What versions 1 to 3 do with a batch: one after the other, and nothing after the first error. */
+  /** What versions 1 to 4 do with a batch: one after the other, and nothing after the first error. */
   async function old(x: Rig, work: (j: Job) => Promise<void>) {
     try {
       for (const j of (await x.lines.poll()).jobs) await work(j);
@@ -513,7 +549,7 @@ describe("a dispatcher from before attempts", () => {
     const id = await x.order("ask-review", "web#1", { brief: "anna" });
     expect((await x.lines.poll()).jobs).toHaveLength(1);
     x.asked.push({ what: "web#1 anna", at: now() });
-    x.version = 4;
+    x.version = 5;
     await x.turn();
     expect(x.run(id).state).toBe("reported");
     expect(x.asked).toHaveLength(1);
