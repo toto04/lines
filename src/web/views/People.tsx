@@ -1,7 +1,7 @@
 import { motion } from "motion/react";
 import { DEPENDABOT, plural } from "../../shared/logic";
 import { select, useModel } from "../state";
-import { Face, Go, Mini, planStyle } from "../ui/bits";
+import { Face, Flow, flow, Go, Mini, planStyle } from "../ui/bits";
 
 export function People() {
   const m = useModel();
@@ -34,64 +34,64 @@ export function People() {
         <p className="soft">The ring shows where each person’s merges went this week. Below it, what they have to do now.</p>
       </header>
       <div className="persons">
-        {rows.map((x, i) => {
-          let at = 0;
-          const wheel = x.plans.map(([p, n]) => {
-            const a = at;
-            at += (n / x.merged.length) * 100;
-            return `var(--${m.plans.get(p)?.color ?? "stream"}) ${a + 1}% ${at - 1}%, transparent ${at - 1}% ${at + 1}%`;
-          });
-          return (
-            <motion.article
-              key={x.u}
-              className="person glass card"
-              data-key={`person:${x.u}`}
-              initial={{ opacity: 0, y: 24, scale: 0.97 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              transition={{ delay: i * 0.05, type: "spring", stiffness: 260, damping: 24 }}
-              onClick={() => select(`person:${x.u}`)}
-            >
-              <header>
-                <span className="wheel" style={{ background: wheel.length ? `conic-gradient(${wheel.join(",")})` : "var(--rule)" }}>
-                  <Face u={x.u} size={58} />
-                </span>
-                <span>
-                  <b>{x.u}</b>
-                  <small>
-                    {x.merged.length} merged, {x.open} open
-                  </small>
-                </span>
-              </header>
-              {x.plans.length > 0 && (
-                <div className="tags">
-                  {x.plans.slice(0, 4).map(([p, n]) => (
-                    <Go key={p} k={`plan:${p}`}>
-                      <i style={planStyle(m.plans.get(p))} />
-                      {m.plans.get(p)?.name} <b>{n}</b>
-                    </Go>
-                  ))}
-                </div>
-              )}
-              {x.owe.length > 0 && (
-                <div className="owe">
-                  <small>Waits on you</small>
-                  {x.owe.map((t) => (
+        <Flow>
+          {rows.map((x) => {
+            let at = 0;
+            const wheel = x.plans.map(([p, n]) => {
+              const a = at;
+              at += (n / x.merged.length) * 100;
+              return `var(--${m.plans.get(p)?.color ?? "stream"}) ${a + 1}% ${at - 1}%, transparent ${at - 1}% ${at + 1}%`;
+            });
+            return (
+              <motion.article
+                key={x.u}
+                {...flow}
+                className="person glass card"
+                data-key={`person:${x.u}`}
+                onClick={() => select(`person:${x.u}`)}
+              >
+                <header>
+                  <span className="wheel" style={{ background: wheel.length ? `conic-gradient(${wheel.join(",")})` : "var(--rule)" }}>
+                    <Face u={x.u} size={58} />
+                  </span>
+                  <span>
+                    <b>{x.u}</b>
+                    <small>
+                      {x.merged.length} merged, {x.open} open
+                    </small>
+                  </span>
+                </header>
+                {x.plans.length > 0 && (
+                  <div className="tags">
+                    {x.plans.slice(0, 4).map(([p, n]) => (
+                      <Go key={p} k={`plan:${p}`}>
+                        <i style={planStyle(m.plans.get(p))} />
+                        {m.plans.get(p)?.name} <b>{n}</b>
+                      </Go>
+                    ))}
+                  </div>
+                )}
+                {x.owe.length > 0 && (
+                  <div className="owe">
+                    <small>Waits on you</small>
+                    {x.owe.map((t) => (
+                      <Mini key={t.key} k={t.key} act={t.act} />
+                    ))}
+                  </div>
+                )}
+                <div>
+                  {x.d.todo.slice(0, 4).map((t) => (
                     <Mini key={t.key} k={t.key} act={t.act} />
                   ))}
+                  {!x.d.todo.length && !x.owe.length && (
+                    <span className="soft">{x.d.parked.length ? plural(x.d.parked.length, "parked PR") : "Nothing to do on open PRs"}</span>
+                  )}
+                  {x.d.todo.length > 4 && <span className="soft">and {x.d.todo.length - 4} more</span>}
                 </div>
-              )}
-              <div>
-                {x.d.todo.slice(0, 4).map((t) => (
-                  <Mini key={t.key} k={t.key} act={t.act} />
-                ))}
-                {!x.d.todo.length && !x.owe.length && (
-                  <span className="soft">{x.d.parked.length ? plural(x.d.parked.length, "parked PR") : "Nothing to do on open PRs"}</span>
-                )}
-                {x.d.todo.length > 4 && <span className="soft">and {x.d.todo.length - 4} more</span>}
-              </div>
-            </motion.article>
-          );
-        })}
+              </motion.article>
+            );
+          })}
+        </Flow>
       </div>
     </>
   );

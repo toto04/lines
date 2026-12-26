@@ -3,7 +3,7 @@ import type { MouseEvent, Ref } from "react";
 import { age, isActive, type Model, pullIn, refText } from "../../shared/logic";
 import type { Action, Run } from "../../shared/types";
 import { select, send, set, useModel } from "../state";
-import { Answers, Chain, countdown, cx, Flow, flow, Md, Mini, Section, Sign, useNow } from "../ui/bits";
+import { Answers, Chain, countdown, cx, Flow, flow, Item, Md, Mini, Section, Sign, useNow } from "../ui/bits";
 import { Icon } from "../ui/icons";
 import { ReadyRow } from "./Now";
 
@@ -226,9 +226,13 @@ export function Agents() {
         {by.length > 0 && (
           <Section key="todos" title="To-dos from agents">
             <div className="glass list">
-              {by.map((t) => (
-                <Mini key={t.id} k={`task:${t.id}`} act={t.kind} />
-              ))}
+              <Flow>
+                {by.map((t) => (
+                  <Item key={t.id}>
+                    <Mini k={`task:${t.id}`} act={t.kind} />
+                  </Item>
+                ))}
+              </Flow>
             </div>
           </Section>
         )}
@@ -247,34 +251,40 @@ export function Agents() {
         {m.w.notes.length > 0 && (
           <Section key="notes" title="Notes">
             <div className="glass list">
-              {m.w.notes.slice(0, 15).map((n) => (
-                <article key={n.id} className={`feed ${n.kind}`}>
-                  <Icon n={n.kind === "warning" ? "warn" : n.kind === "finding" ? "note" : "agent"} />
-                  <div>
-                    <Md text={n.text} />
-                    <small>
-                      {(n.on || n.run) && (
-                        <button type="button" className="go" onClick={() => select(n.on ?? `run:${n.run}`)}>
-                          {n.on ? refText(n.on) : "The agent’s run"}
-                        </button>
-                      )}
-                      {(n.on || n.run) && ", "}
-                      {age(n.created, m.now)}
-                    </small>
-                  </div>
-                </article>
-              ))}
+              <Flow>
+                {m.w.notes.slice(0, 15).map((n) => (
+                  <motion.article key={n.id} {...flow} className={`feed ${n.kind}`}>
+                    <Icon n={n.kind === "warning" ? "warn" : n.kind === "finding" ? "note" : "agent"} />
+                    <div>
+                      <Md text={n.text} />
+                      <small>
+                        {(n.on || n.run) && (
+                          <button type="button" className="go" onClick={() => select(n.on ?? `run:${n.run}`)}>
+                            {n.on ? refText(n.on) : "The agent’s run"}
+                          </button>
+                        )}
+                        {(n.on || n.run) && ", "}
+                        {age(n.created, m.now)}
+                      </small>
+                    </div>
+                  </motion.article>
+                ))}
+              </Flow>
             </div>
           </Section>
         )}
         {old.length > 0 && (
           <Section key="old" title="Before that">
             <div className="glass list">
-              {old.map((r) => (
-                <Mini key={r.id} k={`run:${r.id}`} act={face(r)[0]}>
-                  {KIND[r.kind]}: {r.title}
-                </Mini>
-              ))}
+              <Flow>
+                {old.map((r) => (
+                  <Item key={r.id}>
+                    <Mini k={`run:${r.id}`} act={face(r)[0]}>
+                      {KIND[r.kind]}: {r.title}
+                    </Mini>
+                  </Item>
+                ))}
+              </Flow>
             </div>
           </Section>
         )}

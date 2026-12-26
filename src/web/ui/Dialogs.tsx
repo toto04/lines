@@ -1,30 +1,59 @@
-import { motion } from "motion/react";
-import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { animate, motion, useIsPresent, useMotionValue } from "motion/react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { refText } from "../../shared/logic";
 import type { Key, RunKind } from "../../shared/types";
-import { type Composer, github, go, select, send, set, toast, useModel, useUI, VIEWS } from "../state";
+import { type Composer, calm, github, go, select, send, set, toast, useModel, useUI, VIEWS } from "../state";
 import { KIND, useDispatcher } from "../views/Agents";
 import { Chip, cx, Face, Mark, Ring } from "./bits";
-import { sparksFrom } from "./effects";
+import { SHEET, sparksFrom, useSwipeAway } from "./effects";
 import { Icon } from "./icons";
 import { Pattern } from "./Pattern";
 
 function Dialog({ label, className, onClose, children }: { label: string; className?: string; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    ref.current?.showModal();
+  const here = useIsPresent();
+  const place = useMotionValue("translateY(0px)");
+  useLayoutEffect(() => {
+    const el = ref.current;
+    el?.showModal();
+    // Gives the focus back to where it was.
+    return () => el?.close();
   }, []);
+  const dim = (v: number) => ref.current?.style.setProperty("--dim", String(v));
+  useSwipeAway(ref, "y", {
+    move: (px, size) => {
+      place.stop();
+      place.set(`translateY(${px}px)`);
+      dim(1 - px / size);
+    },
+    back: () => {
+      animate(place, "translateY(0px)", { duration: 0.28, ease: SHEET });
+      dim(1);
+    },
+    away: onClose,
+  });
+  const away = (y: string) => ({ opacity: 0, ...(calm.matches ? {} : { transform: `translateY(${y})` }) });
   return (
-    // biome-ignore lint/a11y/useKeyWithClickEvents: Escape already closes a dialog
-    <dialog
+    <motion.dialog
       ref={ref}
       aria-label={label}
-      className={className}
+      className={cx(className, !here && "away")}
+      inert={!here}
+      style={{ transform: place }}
+      initial={away("-18px")}
+      animate={{ opacity: 1, transform: "translateY(0px)" }}
+      exit={{ ...away("40px"), transition: { duration: 0.18, ease: "easeInOut" } }}
+      transition={{ duration: 0.3, ease: SHEET, opacity: { duration: 0.2, ease: "easeInOut" } }}
+      onCancel={(e) => {
+        // The browser would take it away at once.
+        e.preventDefault();
+        onClose();
+      }}
       onClose={onClose}
-      onClick={(e) => e.target === e.currentTarget && e.currentTarget.close()}
+      onClick={(e) => e.target === e.currentTarget && onClose()}
     >
       {children}
-    </dialog>
+    </motion.dialog>
   );
 }
 
@@ -96,7 +125,7 @@ export function Finder() {
   };
   return (
     <Dialog label="Find or do anything" className="finder" onClose={() => set({ find: false })}>
-      <label>
+      <label data-grip>
         <Icon n="find" />
         <input
           value={q}
@@ -182,7 +211,7 @@ export function Compose({ c }: { c: Composer }) {
           void submit(e.currentTarget.querySelector("[type=submit]") ?? e.currentTarget);
         }}
       >
-        <header className="a-agent">
+        <header className="a-agent" data-grip>
           <Pattern act="agent" />
           <Icon n="agent" />
           <div>

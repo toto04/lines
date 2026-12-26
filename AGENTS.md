@@ -37,6 +37,9 @@ Look at UI changes in dark, light and at 390 px wide before you call them done.
 - Every animation stops with `prefers-reduced-motion`.
 - Hover effects on cards go inside `@media (hover: hover)`. On a phone every touch would set them off.
 - Rows, cards and sections that come and go use `flow` and `Flow` from `bits.tsx`, all of them on a page. One that doesn't jumps while the others slide.
+- What Motion animates has no CSS transition on `opacity` or `transform`: the browser would play every change a second time. To dim such a thing, use `filter: opacity()`.
+- One fade per change. A page or a `Swap` fades as a whole, so nothing inside gets an entrance of its own.
+- Look at animations in Firefox and Safari too. The user has Zen on the Mac and Safari on the iPhone.
 - A new state or step in how work moves gets a journey in `tests/flows.test.ts`. For more random ones: `FROM=1000 FLOWS=80 bun test tests/flows`.
 - React effects must not return the result of `scrollTo` or `scrollIntoView`. New browsers return a promise there, and React then tries to call it.
 

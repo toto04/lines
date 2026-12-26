@@ -1,9 +1,9 @@
 /** Everything about one thing, and the way to everything next to it. */
-import { AnimatePresence, motion } from "motion/react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { AnimatePresence, animate, type MotionValue, motion, useMotionValue } from "motion/react";
+import { type ReactNode, type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { age, asks, doing, isActive, type Model, plural, refText, uniq } from "../../shared/logic";
 import type { Action, Issue, Key, Pull, RunKind, Task } from "../../shared/types";
-import { back, close, send, set, toast, useModel, useUI } from "../state";
+import { back, calm, close, send, set, toast, useModel, useUI } from "../state";
 import { face, KIND, PullLine, RunCard } from "../views/Agents";
 import {
   AgentTag,
@@ -24,9 +24,10 @@ import {
   Ring,
   rabbitText,
   Strip,
+  Swap,
   useNow,
 } from "./bits";
-import { sparksFrom } from "./effects";
+import { SHEET, sparksFrom, useSwipeAway } from "./effects";
 import { Icon } from "./icons";
 import { Pattern } from "./Pattern";
 
@@ -60,7 +61,7 @@ function Route({ steps }: { steps: Step[] }) {
   const m = useModel();
   return (
     <div className="route">
-      {steps.map((s, i) => {
+      {steps.map((s) => {
         const body = (
           <>
             <span className="mk">
@@ -73,16 +74,9 @@ function Route({ steps }: { steps: Step[] }) {
           </>
         );
         return (
-          <motion.div
-            key={s.k + s.rel}
-            className={cx("step", s.me && "me", s.dash && "dash")}
-            style={planStyle(m.plans.get(m.planOf(s.k) ?? ""))}
-            initial={{ opacity: 0, x: 18 }}
-            animate={{ opacity: 1, x: 0 }}
-            transition={{ delay: 0.05 + i * 0.045, duration: 0.3 }}
-          >
+          <div key={s.k + s.rel} className={cx("step", s.me && "me", s.dash && "dash")} style={planStyle(m.plans.get(m.planOf(s.k) ?? ""))}>
             {s.me ? <div className="go">{body}</div> : <Go k={s.k}>{body}</Go>}
-          </motion.div>
+          </div>
         );
       })}
     </div>
@@ -691,20 +685,93 @@ function Body({ k }: { k: Key }) {
   return i.type === "pull" ? <PullBody p={i} /> : <IssueBody i={i} />;
 }
 
+const WIDE = matchMedia("(min-width: 1181px)");
+const PHONE = matchMedia("(max-width: 720px)");
+const useMatch = (q: MediaQueryList) =>
+  useSyncExternalStore(
+    (f) => {
+      q.addEventListener("change", f);
+      return () => q.removeEventListener("change", f);
+    },
+    () => q.matches,
+  );
+
+/** Beside the page on a big screen, over it from the right on a smaller one, from below on a phone. */
 export function Panel() {
   const k = useUI((s) => s.sel);
+  const sheet = useUI((s) => s.sheet);
+  const wide = useMatch(WIDE);
+  const phone = useMatch(PHONE);
+  const dim = useMotionValue(0);
+  const open = !!k && (wide || sheet);
+  return (
+    <AnimatePresence initial={false} mode={wide ? "popLayout" : "sync"}>
+      {open && !wide && (
+        <motion.button
+          key="scrim"
+          type="button"
+          id="scrim"
+          aria-label="Close details"
+          tabIndex={-1}
+          onClick={close}
+          style={{ opacity: dim }}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.3, ease: "easeInOut" }}
+        />
+      )}
+      {open && <Details key={wide ? "side" : "sheet"} k={k} dim={dim} from={wide ? "side" : phone ? "below" : "right"} />}
+    </AnimatePresence>
+  );
+}
+
+const AWAY = { side: "translateX(28px)", right: "translateX(103%)", below: "translateY(103%)" };
+const HERE = { side: "translateX(0px)", right: "translateX(0px)", below: "translateY(0px)" };
+function Details({ k, from, dim, ref }: { k: Key; from: keyof typeof AWAY; dim: MotionValue<number>; ref?: Ref<HTMLElement> }) {
   const at = useUI((s) => s.at);
   const len = useUI((s) => s.trail.length);
   const m = useModel();
   const box = useRef<HTMLElement>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a new item starts from the top
-  useEffect(() => {
-    box.current?.scrollTo(0, 0);
+  useImperativeHandle(ref, () => box.current as HTMLElement);
+  // One string, not Motion's `x` and `y`: the browser can move that by itself while React is still busy with the content.
+  const place = useMotionValue(HERE[from]);
+  useSwipeAway(box, from === "below" ? "y" : from === "right" ? "x" : null, {
+    move: (px, size) => {
+      place.stop();
+      dim.stop();
+      place.set(`translate${from === "below" ? "Y" : "X"}(${px}px)`);
+      dim.set(1 - px / size);
+    },
+    back: () => {
+      const how = { duration: 0.28, ease: SHEET };
+      animate(place, HERE[from], how);
+      animate(dim, 1, how);
+    },
+    away: close,
+  });
+  // A new item starts from the top. The old one fades where the eye left it.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only for a new item
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el?.scrollTop) return;
+    for (const old of el.querySelectorAll<HTMLElement>("[inert] > .body")) old.style.translate = `0 ${-el.scrollTop}px`;
+    el.scrollTop = 0;
   }, [k]);
-  if (!k) return null;
+  const beside = from === "side";
+  const away = { ...(calm.matches ? {} : { transform: AWAY[from] }), ...(beside || calm.matches ? { opacity: 0 } : {}) };
   return (
-    <aside id="panel" ref={box} aria-label="Details" style={planStyle(m.plans.get(m.planOf(k) ?? ""))}>
-      <nav>
+    <motion.aside
+      id="panel"
+      ref={box}
+      aria-label="Details"
+      style={{ ...planStyle(m.plans.get(m.planOf(k) ?? "")), transform: place }}
+      initial={away}
+      animate={{ transform: HERE[from], opacity: 1 }}
+      exit={{ ...away, transition: { duration: beside ? 0.18 : 0.28, ease: beside ? "easeInOut" : SHEET } }}
+      transition={{ duration: beside ? 0.32 : 0.42, ease: SHEET, opacity: { duration: 0.26, ease: "easeInOut" } }}
+    >
+      <nav data-grip>
         <button type="button" className="square" disabled={at < 1} onClick={() => back(-1)} aria-label="Back">
           <Icon n="back" />
         </button>
@@ -717,11 +784,11 @@ export function Panel() {
           <Icon n="x" />
         </button>
       </nav>
-      <AnimatePresence mode="wait" initial={false}>
-        <motion.div key={k} className="body" initial={{ opacity: 0.4 }} animate={{ opacity: 1 }} transition={{ duration: 0.18 }}>
+      <Swap id={k}>
+        <div className="body">
           <Body k={k} />
-        </motion.div>
-      </AnimatePresence>
-    </aside>
+        </div>
+      </Swap>
+    </motion.aside>
   );
 }
