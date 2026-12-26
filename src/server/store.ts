@@ -18,6 +18,8 @@ export const DISPATCHER_REVIEW_EVIDENCE = 4;
  * GitHub as soon as they are given it, so for them Lines has to assume that every one they got was begun.
  */
 export const DISPATCHER_ATTEMPTS = 5;
+/** A dispatcher that can't check a recorded message may hold it for this long. */
+export const DELIVERY_WAIT = 6 * 36e5;
 const BUSY_WAIT = 5 * 60_000;
 const LONGEST_WAIT = 6 * 36e5;
 /** An attempt whose outcome isn't known yet is worth another look after this. */
@@ -265,7 +267,7 @@ export class Store {
    * Naydra begins a message or a command for GitHub now. From here on it counts as possibly done, until somebody knows
    * better. False: nobody wants it any more.
    */
-  attempt(i: string, asks = false): boolean {
+  attempt(i: string, asks?: boolean): boolean {
     const x = this.outbox().find((o) => o.id === i);
     if (x) {
       const { notBefore: _, ...rest } = x;
@@ -448,7 +450,10 @@ export class Store {
     }
     this.put("outbox", { id: id("o"), run: r.id, thread: r.thread as string, type, text, was } as Outgoing);
   }
-  outbox = () => this.all<Outgoing>("outbox").reverse();
+  outbox = () =>
+    (this.db.query("SELECT json FROM outbox ORDER BY created DESC, rowid DESC LIMIT 500").all() as { json: string }[])
+      .reverse()
+      .map((r) => JSON.parse(r.json) as Outgoing);
   sent(i: string) {
     this.db.query("DELETE FROM outbox WHERE id=?").run(i);
   }

@@ -314,6 +314,18 @@ describe("a message for a thread", () => {
     { type: "wake", make: woken },
   ];
   describe.each(KINDS)("$type", ({ make }) => {
+    test.each([3, 4])("an acknowledgement lost on version 5 is recovered after a downgrade to version %i", async (version) => {
+      const x = new Rig();
+      await make(x);
+      x.missed = ["sent"];
+      await x.turn();
+      x.version = version;
+      expect((await x.lines.poll()).jobs).toEqual([]);
+      x.version = 5;
+      x.restart();
+      await x.turn();
+      expect([x.heard.length, x.s.outbox().length]).toEqual([1, 0]);
+    });
     test("is only acknowledged again when that is what failed", async () => {
       const x = new Rig();
       const id = await make(x);
@@ -399,6 +411,53 @@ describe("a message for a thread", () => {
       await x.turn();
       expect([x.heard.length, x.s.outbox().length]).toEqual([1, 0]);
     });
+  });
+  test("a message being checked holds the next answer to that thread but leaves other threads free", async () => {
+    const x = new Rig();
+    const id = await x.answer();
+    const second = x.s.ask(x.run(id), "Which shape?", []);
+    x.s.answer(second.id, "Round");
+    const other = x.s.addRun({ kind: "custom", on: null, title: "Other", brief: "Do another task", thread: "other", state: "working" });
+    const there = x.s.ask(other, "Which size?", []);
+    x.s.answer(there.id, "Small");
+    x.before.say = new Error("Could not reach the T3 Code server");
+    const { jobs } = await x.lines.poll();
+    expect(jobs.map((j) => j.run)).toEqual([id, other.id]);
+    await x.d.run(jobs[0] as Job);
+    x.before = {};
+    x.restart();
+    const next = await x.lines.poll();
+    expect(next.jobs.map((j) => j.run)).toEqual([other.id]);
+    expect(next.watch).toContainEqual(expect.objectContaining({ run: id, delivering: true }));
+    for (let i = 0; i < 3; i++) await x.d.watch(next.watch.filter((r) => r.run === id));
+    expect(x.run(id).state).toBe("working");
+    await x.d.batch(next.jobs);
+    for (let i = 0; i < 4; i++) await x.turn();
+    expect(x.heard.map((h) => /Answer: (\w+)/.exec(h)?.[1])).toEqual(["Small", "Blue", "Round"]);
+  });
+  test("a downgraded dispatcher can move on after six hours without replaying a message", async () => {
+    const x = new Rig();
+    const id = await x.answer();
+    x.missed = ["sent"];
+    await x.turn();
+    x.version = 4;
+    await x.turn(6 * 3600 + 1);
+    expect(x.heard).toHaveLength(1);
+    expect(x.s.outbox()).toEqual([]);
+    expect(x.s.world().notes).toMatchObject([{ run: id, kind: "warning" }]);
+  });
+  test("an old dispatcher might have answered a hidden T3 Code question before upgrading", async () => {
+    const x = new Rig();
+    const id = await x.answer();
+    x.version = 3;
+    const [job] = (await x.lines.poll()).jobs;
+    x.heard.push(job?.text as string);
+    x.thread.shows = false;
+    x.version = 5;
+    await x.turn(70);
+    expect(x.heard).toHaveLength(1);
+    expect(x.s.outbox()).toEqual([]);
+    expect(x.s.world().notes).toMatchObject([{ run: id, kind: "warning" }]);
   });
   test("that answered a question of T3 Code can't be found after a restart: it isn't repeated, and the user is told", async () => {
     const x = new Rig();

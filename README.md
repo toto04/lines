@@ -75,7 +75,8 @@ GitHub comments and review requests reach people, and a message starts an agent'
 - If you delete a waiting message from T3 Code's queue in that same moment, it looks as if it never arrived, and is sent again.
 - "Stop" may arrive twice. It only says the same again, and waiting to find out would let the agent go on.
 - An automatic request for another look is compared with GitHub right before every attempt, also before a repeat. After an unknown outcome the dispatcher looks for the request first, because one that arrived has changed the pull request itself. A wake that is only found later passes the commit its round started from on only if there was no other attempt. Otherwise nobody is asked, and "Ask again" stays on your list.
-- Dispatchers before version 5 don't say when they begin. They get such commands once, one at a time and before everything else. If one can't say what happened, Lines waits for GitHub to show it, and calls it unknown after 5 minutes (review requests) or 20 (CodeRabbit). They repeat a message until they have told Lines that they sent it, as before.
+- Dispatchers before version 5 don't say when they begin. They get such commands once, one at a time and before everything else. If one can't say what happened, Lines waits for GitHub to show it, and calls it unknown after 5 minutes (review requests) or 20 (CodeRabbit). They repeat a message until they have told Lines that they sent it, as before. If the box goes back to one of them, a message that version 5 already began waits for version 5, for six hours at most, and then leaves the warning. When version 5 takes over a message from one of them and can't find it, it isn't sent again either.
+- Messages for one thread go out in order, one at a time. While Lines doesn't know if one arrived, the next one for that thread waits, and the agent isn't taken for finished.
 
 `tests/delivery.test.ts` breaks each step once.
 
