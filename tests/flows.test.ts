@@ -841,6 +841,30 @@ describe("the user's own work, and other people's", () => {
     expect(await widget()).toMatchObject({ counts: { merge: 1 }, next: [{ key: k, action: "merge" }] });
     expect(await x.mcp("lines_context", { key: k })).toMatchObject({ needs: { action: "Merge" } });
   });
+  test("a pull request that waits on a to-do is with the agent while one works on it", async () => {
+    const x = new Sim();
+    const k = x.addPull({ author: "me", decision: "APPROVED" });
+    x.read();
+    const { id } = await x.mcp<{ id: string }>("lines_todo", { title: "Verify the import", who: "You", why: "A check", on: k, gates: [k] });
+    const run = (await x.hand("work", k)).id;
+    expect(x.where(k)).toEqual(["agents"]);
+    expect(x.why(k).why).toBe("starts when Naydra takes it");
+    await x.tick();
+    expect(x.where(k)).toEqual(["agents"]);
+    expect(x.why(k).why).toBe("is still working on it");
+    expect(x.where(`task:${id}`)).toEqual(["todo"]);
+    // Its turn is over. The to-do isn't.
+    x.report(run);
+    await x.tick();
+    expect(x.where(k)).toEqual(["wait"]);
+    expect(x.why(k)).toMatchObject({ why: "waits on Verify the import" });
+    expect(x.why(k).on).toBeUndefined();
+    // A gate holds up the merge. What the pull request needs before that can go on.
+    x.pr(k).checks = "FAILURE";
+    await x.tick();
+    expect(x.where(k)).toEqual(["todo"]);
+    expect(x.why(k).verb).toBe("Fix checks");
+  });
   test("a draft that an agent works on is with the agents, not among what can wait", async () => {
     const x = new Sim();
     x.addIssue("web#1");

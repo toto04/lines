@@ -309,7 +309,7 @@ export class Model {
   }
   /** What the agent on a PR does about its need. Nothing: it's still yours. */
   private handled(p: Pull, n: Need): { on: string; why: string } | null {
-    if (!["fix", "review", "ask", "merge"].includes(n.act)) return null;
+    if (!["fix", "review", "ask", "merge", "wait"].includes(n.act)) return null;
     const r = this.agentsOn(p.key).find((x) => x.pr === p.key && (x.kind === "review") === (n.act === "review"));
     if (!r) return null;
     if (asks(r)) return { on: AGENT, why: "needs your answer first" };
@@ -400,7 +400,8 @@ export class Model {
         else if (p.requested.includes(u) && n.act === "draft")
           wait.push({ ...x, act: "wait", on: p.author, why: "has to finish the draft" });
       } else if (n.act === "wait") {
-        if (p.author === u || asked) wait.push(x);
+        // The to-do holds up the merge, not the agent that still works on it.
+        if (p.author === u || asked) wait.push({ ...x, ...(u === this.w.me ? this.handled(p, n) : null) });
       } else if (n.by.includes(u)) {
         // Somebody else wanted changes, but this one hasn't read it yet.
         if (n.verb === "Look again" && !p.reviews.some((r) => r.by === u))
