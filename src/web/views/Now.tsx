@@ -1,30 +1,32 @@
 import { AnimatePresence, motion } from "motion/react";
-import { age, DEPENDABOT, type Duty, plural } from "../../shared/logic";
+import type { Ref } from "react";
+import { age, asks, DEPENDABOT, type Duty, plural } from "../../shared/logic";
 import type { Action } from "../../shared/types";
 import { select, set, toPlan, useModel, useUI } from "../state";
-import { Chain, Flaps, HandOff, planStyle, Ring, Row, Section, Sign, Strip } from "../ui/bits";
+import { Chain, Flaps, Flow, flow, HandOff, planStyle, Ring, Row, Section, Sign, Strip } from "../ui/bits";
 import { Icon } from "../ui/icons";
 import { Network } from "../ui/Network";
 import { Pattern } from "../ui/Pattern";
 import { RunCard } from "./Agents";
 
 const LABEL: Partial<Record<Action, string>> = {
+  agent: "Answer an agent",
   merge: "Merge",
   review: "Review",
   ask: "Ask for review",
   fix: "Fix",
-  decide: "Outside GitHub",
+  decide: "Decide or do",
 };
 const group = (a: Action): Action => (a === "hand" ? "decide" : a);
 
 export function Now() {
   const m = useModel();
   const filter = useUI((s) => s.filter);
-  const d = m.duties(m.w.me);
+  const d = m.board();
   const n: Partial<Record<Action, number>> = {};
   for (const x of d.todo) n[group(x.act)] = (n[group(x.act)] ?? 0) + 1;
   const list = d.todo.filter((x) => !filter || group(x.act) === filter);
-  const back = m.waiting().filter((r) => r.kind !== "rabbit-trigger");
+  const back = m.waiting().filter((r) => r.kind !== "rabbit-trigger" && !asks(r));
   const away = m.since(m.w.awaySince);
   const human = away.merged.filter((p) => p.author !== DEPENDABOT);
   const moved = m.w.plans
@@ -50,79 +52,103 @@ export function Now() {
         </div>
       </header>
       <div className="tiles">
-        {(["merge", "review", "ask", "fix", "decide"] as const)
-          .filter((a) => n[a])
-          .map((a, i) => (
-            <motion.button
-              key={a}
-              type="button"
-              className={`tile a-${a}`}
-              aria-pressed={filter === a}
-              onClick={() => set({ filter: filter === a ? null : a })}
-              initial={{ opacity: 0, y: 26, rotateX: -35 }}
-              animate={{ opacity: 1, y: 0, rotateX: 0 }}
-              transition={{ delay: 0.16 + i * 0.06, type: "spring", stiffness: 260, damping: 22 }}
-              whileTap={{ scale: 0.96 }}
-            >
-              <Pattern act={a} />
-              <Icon n={a} />
-              <b>{n[a]}</b>
-              <span>{LABEL[a]}</span>
-            </motion.button>
-          ))}
-      </div>
-      {filter && (
-        <div className="only">
-          <span>
-            Only <b>{LABEL[filter]}</b>: {list.length} of {d.todo.length}
-          </span>
-          <button type="button" className="btn" onClick={() => set({ filter: null })}>
-            <Icon n="x" />
-            Show everything
-          </button>
-        </div>
-      )}
-      <div className="rows">
         <AnimatePresence mode="popLayout">
-          {list.map((x, i) => (
-            <Row key={x.key} d={x} index={i} />
-          ))}
+          {(["agent", "merge", "review", "ask", "fix", "decide"] as const)
+            .filter((a) => n[a])
+            .map((a, i) => (
+              <motion.button
+                key={a}
+                layout
+                type="button"
+                className={`tile a-${a}`}
+                aria-pressed={filter === a}
+                onClick={() => set({ filter: filter === a ? null : a })}
+                initial={{ opacity: 0, y: 26, rotateX: -35 }}
+                animate={{ opacity: 1, y: 0, rotateX: 0 }}
+                exit={flow.exit}
+                transition={{ delay: 0.16 + i * 0.06, type: "spring", stiffness: 260, damping: 22, layout: flow.transition.layout }}
+                whileTap={{ scale: 0.96 }}
+              >
+                <Pattern act={a} />
+                <motion.i layout="position">
+                  <Icon n={a} />
+                </motion.i>
+                <motion.b layout="position">{n[a]}</motion.b>
+                <motion.span layout="position">{LABEL[a]}</motion.span>
+              </motion.button>
+            ))}
         </AnimatePresence>
-        {!list.length && (
-          <p className="empty">{filter ? "Nothing left here." : "Nothing here. Take something from “Ready to hand off”."}</p>
-        )}
       </div>
-      {!filter && (
-        <>
-          {back.length > 0 && (
-            <Section title="Back from your agents">
-              <div className="cards">
+      <Flow>
+        {filter && (
+          <motion.div key="only" {...flow} className="only">
+            <span>
+              Only <b>{LABEL[filter]}</b>: {list.length} of {d.todo.length}
+            </span>
+            <button type="button" className="btn" onClick={() => set({ filter: null })}>
+              <Icon n="x" />
+              Show everything
+            </button>
+          </motion.div>
+        )}
+        <motion.div key="todo" {...flow} className="rows">
+          <Flow>
+            {list.map((x) => (
+              <Row key={x.key} d={x} />
+            ))}
+            {!list.length && (
+              <motion.p key="empty" {...flow} className="empty">
+                {filter ? "Nothing left here." : "Nothing here. Take something from “Ready to hand off”."}
+              </motion.p>
+            )}
+          </Flow>
+        </motion.div>
+        {!filter && back.length > 0 && (
+          <Section key="back" title="Back from your agents">
+            <div className="cards">
+              <Flow>
                 {back.map((r) => (
                   <RunCard key={r.id} r={r} />
                 ))}
-              </div>
-            </Section>
-          )}
-          <Section title="Ready to hand off" side={<span className="soft">nobody on it, nothing in the way</span>}>
-            <div className="rows">
-              {m
-                .ready()
-                .slice(0, 4)
-                .map((x) => (
-                  <ReadyRow key={x.key} k={x.key} weight={x.weight} />
-                ))}
+              </Flow>
             </div>
           </Section>
-          {d.wait.length > 0 && (
-            <Section title="You’re waiting on">
-              <div className="rows">
-                {d.wait.map((x, i) => (
-                  <Row key={x.key} d={x} min index={i} />
+        )}
+        {!filter && d.agents.length > 0 && (
+          <Section key="agents" title="With your agents" side={<span className="soft">nothing for you to do yet</span>}>
+            <Rows l={d.agents} />
+          </Section>
+        )}
+        {!filter && d.mine.length > 0 && (
+          <Section key="mine" title="Assigned to you" side={<span className="soft">no pull request yet</span>}>
+            <div className="rows">
+              <Flow>
+                {d.mine.map((x) => (
+                  <ReadyRow key={x.key} k={x.key} weight={x.weight} act={x.act} why={x.why} />
                 ))}
-              </div>
-            </Section>
-          )}
+              </Flow>
+            </div>
+          </Section>
+        )}
+        {!filter && d.ready.length > 0 && (
+          <Section key="ready" title="Ready to hand off" side={<span className="soft">nobody on it, nothing in the way</span>}>
+            <div className="rows">
+              <Flow>
+                {d.ready.slice(0, 4).map((x) => (
+                  <ReadyRow key={x.key} k={x.key} weight={x.weight} />
+                ))}
+              </Flow>
+            </div>
+          </Section>
+        )}
+        {!filter && d.wait.length > 0 && (
+          <Section key="wait" title="You’re waiting on">
+            <Rows l={d.wait} />
+          </Section>
+        )}
+        {!filter && (
           <Section
+            key="moved"
             title="Merged while you were away"
             side={
               <span className="soft">
@@ -163,30 +189,29 @@ export function Now() {
               <p className="empty">Nothing was merged.</p>
             )}
           </Section>
-          <Section title="Can wait">
-            <div className="rows">
-              {d.parked.map((x, i) => (
-                <Row key={x.key} d={x} min index={i} />
-              ))}
-              {deps.length > 0 && (
-                <Row
-                  min
-                  d={
-                    {
-                      key: "plan:deps",
-                      act: failing ? "fix" : "done",
-                      verb: "",
-                      why: `${deps.length} open, ${failing} failing their checks`,
-                      by: [],
-                      weight: 0,
-                    } satisfies Duty
-                  }
-                />
-              )}
-            </div>
+        )}
+        {!filter && (d.parked.length > 0 || deps.length > 0) && (
+          <Section key="parked" title="Can wait">
+            <Rows
+              l={[
+                ...d.parked,
+                ...(deps.length
+                  ? [
+                      {
+                        key: "plan:deps",
+                        act: failing ? "fix" : "done",
+                        verb: "",
+                        why: `${deps.length} open, ${failing} failing their checks`,
+                        by: [],
+                        weight: 0,
+                      } satisfies Duty,
+                    ]
+                  : []),
+              ]}
+            />
           </Section>
-        </>
-      )}
+        )}
+      </Flow>
       <p className="foot">
         <kbd>j</kbd>
         <kbd>k</kbd> move <kbd>o</kbd> open on GitHub <kbd>a</kbd> hand to an agent <kbd>[</kbd>
@@ -196,25 +221,51 @@ export function Now() {
   );
 }
 
-export function ReadyRow({ k, weight }: { k: string; weight: number }) {
+const Rows = ({ l }: { l: Duty[] }) => (
+  <div className="rows">
+    <Flow>
+      {l.map((x) => (
+        <Row key={x.key} d={x} min />
+      ))}
+    </Flow>
+  </div>
+);
+
+/** An issue that an agent could take. */
+export function ReadyRow({
+  k,
+  weight,
+  act = "start",
+  why,
+  ref,
+}: {
+  k: string;
+  weight: number;
+  act?: Action;
+  why?: string;
+  ref?: Ref<HTMLElement>;
+}) {
   const m = useModel();
   const on = useUI((s) => s.sel === k);
   return (
-    <article
-      className={`row min a-start${on ? " sel" : ""}`}
+    <motion.article
+      {...flow}
+      ref={ref}
+      className={`row min a-${act}${on ? " sel" : ""}`}
       data-key={k}
       tabIndex={0}
       onClick={(e) => select(k, { from: e.currentTarget })}
       onKeyDown={(e) => e.key === "Enter" && e.target === e.currentTarget && select(k, { from: e.currentTarget })}
     >
-      <Sign act="start" />
+      <Sign act={act} />
       <div className="bd">
         <div className="t">{m.title(k)}</div>
+        {why && <div className="why">{why}</div>}
         <Chain k={k} weight={weight} />
       </div>
       <div className="e">
         <HandOff k={k} label="Hand off" />
       </div>
-    </article>
+    </motion.article>
   );
 }

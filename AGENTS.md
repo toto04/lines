@@ -31,17 +31,19 @@ Look at UI changes in dark, light and at 390 px wide before you call them done.
 - GitHub allows 5,000 points an hour for everything the user's account does, the agents' `gh` included. Count what a query costs (`rateLimit { cost }`) before you add a field to one that runs every minute. GitHub keeps more than one counter and each answer shows one of them, so don't measure by comparing `remaining`.
 - Don't use GitHub's search to find changes: with `type: ISSUE` it answers with an empty list unless the query says `is:pr` or `is:issue`.
 - When the fragments in `src/server/github.ts` ask for something new, raise `SHAPE` in `sync.ts`.
-- A job type the running dispatcher doesn't know has to wait for its version (`DISPATCHER` in `store.ts`). The server updates first, the box later.
+- A job type the running dispatcher doesn't know has to wait for its version (`DISPATCHER` and `DISPATCHER_TIDY` in `store.ts`). The server updates first, the box later, and what the old one can do must go on.
 - `src/server/derive.ts` is pure: GitHub's data in, items out.
 - Colour has meaning. Action colours (`--merge`, `--review`, …) are only for actions, plan colours only for plans.
 - Every animation stops with `prefers-reduced-motion`.
 - Hover effects on cards go inside `@media (hover: hover)`. On a phone every touch would set them off.
+- Rows, cards and sections that come and go use `flow` and `Flow` from `bits.tsx`, all of them on a page. One that doesn't jumps while the others slide.
+- A new state or step in how work moves gets a journey in `tests/flows.test.ts`. For more random ones: `FROM=1000 FLOWS=80 bun test tests/flows`.
 - React effects must not return the result of `scrollTo` or `scrollIntoView`. New browsers return a promise there, and React then tries to call it.
 
 ## Never
 
 - Write to GitHub from the server. Merging may come later.
-- Let the dispatcher do anything on GitHub except post the two CodeRabbit commands and ask a team member for a review that the user picked.
+- Let the dispatcher do anything on GitHub except post the two CodeRabbit commands, ask a team member for a review (one the user picked, or one who asked for changes that the user's agent has made), and assign the user (nobody else) to an issue they handed over.
 - Let anybody outside the team or CodeRabbit wake an agent, or put what people wrote on GitHub into a message for one. The repos are public. See `src/server/follow.ts`.
 - Match a pull request to a run by its branch name alone. The author has to be the user, because a fork can use any name.
 - Set `LINES_AUTH=off` anywhere but on a development machine.

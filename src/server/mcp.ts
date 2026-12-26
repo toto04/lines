@@ -111,6 +111,7 @@ function build(store: Store, poke: () => unknown): McpServer {
           .ready()
           .slice(0, 15)
           .map((x) => ({ key: x.key, title: m.title(x.key), opens: x.weight })),
+        assignedToTheUser: m.board().mine.map(line),
         openTodos: m.w.tasks.filter((t) => t.state !== "done").map((t) => ({ id: t.id, title: t.title, who: t.who, state: t.state })),
       };
     }),

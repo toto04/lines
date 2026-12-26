@@ -161,6 +161,9 @@ export function Compose({ c }: { c: Composer }) {
         : c.kind === "work" && c.key && m.issue(c.key)
           ? "Then look after the pull request until it’s merged"
           : null;
+  const cautions = c.key ? m.cautions(c.key) : [];
+  const issue = c.kind === "work" && c.key ? m.issue(c.key) : undefined;
+  const assigns = issue && !issue.assignees.includes(m.w.me) && !link.behind;
   const submit = async (el: Element) => {
     const sparks = sparksFrom(el, "--agent");
     setBusy(true);
@@ -187,6 +190,12 @@ export function Compose({ c }: { c: Composer }) {
             {c.key && <span>{m.title(c.key)}</span>}
           </div>
         </header>
+        {cautions.length > 0 && (
+          <div className="caution">
+            <b>Before you send it</b>
+            {cautions.join(" ")}
+          </div>
+        )}
         <label>
           What it should do
           <textarea
@@ -217,6 +226,9 @@ export function Compose({ c }: { c: Composer }) {
         )}
         {p?.outside && c.kind === "review" && (
           <p className="soft">The author isn’t on the team: the agent only reads the code and never approves it.</p>
+        )}
+        {assigns && (
+          <p className="soft">When the agent starts, the issue is assigned to you on GitHub, so the others see that it’s taken.</p>
         )}
         {NOTE[c.kind] && <p className="soft">{NOTE[c.kind]}</p>}
         <footer>
