@@ -186,7 +186,7 @@ export class T3 implements Threads {
    */
   async heard(thread: string, mark: string): Promise<Seen> {
     const d = await this.show(thread, LOOK_BACK);
-    if (d.messages.some((m) => m.role === "user" && m.text.includes(mark))) return "yes";
+    if (d.messages.some((m) => m.role === "user" && m.text.trimEnd().endsWith(`\n\nMessage id: ${mark}`))) return "yes";
     if (busy(d)) return "later";
     return d.messages.length < LOOK_BACK ? "no" : "never";
   }

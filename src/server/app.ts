@@ -488,7 +488,8 @@ export function createApp(o: AppOptions) {
         const s = await read(req, Body.sent);
         if (s.unclear === "later") store.lookLater(s.id);
         else if (s.unclear) store.lost(s.id);
-        else if (s.busy || s.error) store.notNow(s.id, Date.now(), s.error);
+        else if (s.busy) store.notNow(s.id, Date.now(), s.error);
+        else if (s.error) store.refusedMessage(s.id, s.error);
         else {
           const job = store.outbox().find((x) => x.id === s.id);
           if (job?.type === "wake" && s.reviewBase) {

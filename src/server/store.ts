@@ -496,6 +496,17 @@ export class Store {
       });
     })();
   }
+  /** A confirmed refusal and the removal of its message take effect together. */
+  refusedMessage(i: string, error: string) {
+    const x = this.outbox().find((o) => o.id === i);
+    if (!x || (x.type !== "say" && x.type !== "wake" && x.type !== "stop")) return;
+    const r = this.getRun(x.run);
+    this.db.transaction(() => {
+      this.sent(i);
+      if (r.state === "working" || r.state === "question") this.updateRun(r.id, { state: "failed", error, seen: false });
+      else this.addNote({ run: r.id, on: r.on, kind: "warning", text: error });
+    })();
+  }
   /** Messages for an agent whose thread Lines doesn't know yet. */
   private waitingFor = (run: string) => this.outbox().filter((x) => x.run === run && !x.thread && (x.type === "say" || x.type === "wake"));
   /**

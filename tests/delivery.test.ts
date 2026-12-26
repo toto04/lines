@@ -534,6 +534,18 @@ describe("a message for a thread", () => {
     expect(x.s.outbox()).toEqual([]);
     expect(x.s.world().notes).toMatchObject([{ run: id, kind: "warning", text: expect.stringContaining("couldn't tell") }]);
   });
+  test("a confirmed refusal is recorded even if the acknowledgement's reply is lost", async () => {
+    const x = new Rig();
+    const id = await x.answer();
+    x.before.say = new Refused("The thread was not found.");
+    for (let i = 0; i < 4; i++) await x.turn();
+    x.lost = ["sent"];
+    await x.turn();
+    x.restart();
+    await x.turn();
+    expect(x.s.outbox()).toEqual([]);
+    expect(x.run(id)).toMatchObject({ state: "failed", error: expect.stringContaining("was not found") });
+  });
   test("isn't sent any more when the user cancels while nobody knows", async () => {
     const x = new Rig();
     const id = await x.answer();
@@ -616,6 +628,7 @@ describe("the T3 Code commands", () => {
     const mine = { role: "user", text: "Answer: Blue\n\nMessage id: o1" };
     expect(await t3({ messages: [mine], status: "running" }).heard("th", "o1")).toBe("yes");
     expect(await t3({ messages: [{ ...mine, role: "assistant" }] }).heard("th", "o1")).toBe("no");
+    expect(await t3({ messages: [{ role: "user", text: "Did you get o1?\n\nMessage id: o123" }] }).heard("th", "o1")).toBe("no");
     expect(await t3({ status: "running" }).heard("th", "o1")).toBe("later");
     // Longer than what was read.
     expect(await t3({ messages: Array(500).fill({ role: "assistant", text: "Hm." }) }).heard("th", "o1")).toBe("never");

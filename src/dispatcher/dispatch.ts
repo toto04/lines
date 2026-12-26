@@ -22,7 +22,7 @@ export interface Lines {
     link?: string;
     reviewBase?: string;
   }): Promise<void>;
-  /** `busy`: not sent, because the agent is doing something else. Lines tries again later. */
+  /** `busy`: try again later. An error without `busy` is a confirmed refusal. */
   sent(id: string, busy?: boolean, error?: string, reviewBase?: string): Promise<void>;
 }
 /** Lines doesn't answer at all, so there is no use in going on with the next job. */
@@ -360,9 +360,8 @@ export class Dispatcher {
         const n = (this.failed.get(j.id) ?? 0) + 1;
         this.failed.set(j.id, n);
         if (n < TRIES) throw e;
-        await this.lines.sent(j.id);
+        await this.lines.sent(j.id, false, `The thread in T3 Code doesn't answer. ${say(e)}`);
         this.forget(j.id);
-        await this.lines.update({ run: j.run, state: "failed", error: `The thread in T3 Code doesn't answer. ${say(e)}` });
         return;
       }
       await this.lines.sent(j.id, false, undefined, this.attempts.get(j.id)?.base);
