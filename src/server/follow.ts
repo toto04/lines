@@ -142,7 +142,8 @@ export function followTick(store: Store, at = Date.now()) {
   for (const x of store.outbox()) {
     if (x.type !== "wake") continue;
     const r = store.getRun(x.run);
-    if (closed(r.pr) === "open") continue;
+    // An agent can also finish while its wake waits, for example because the user wrote in its thread.
+    if (closed(r.pr) === "open" && isActive(r)) continue;
     store.sent(x.id);
     if (isActive(r)) store.updateRun(r.id, { state: "reported", follow: null });
   }

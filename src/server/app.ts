@@ -368,7 +368,9 @@ export function createApp(o: AppOptions) {
           const i = store.model().issue(r.on);
           if (i?.open && !i.assignees.includes(store.me)) store.assign(r);
         }
-        if (r.state === "cancelled" && !r.thread && p.thread) return json(store.tooLate(run, p.thread, p.link ?? null));
+        // The user cancelled it, or Lines took it back because its issue or pull request was closed. Only a report sets `ended`.
+        const unwanted = r.state === "cancelled" || (!isActive(r) && !r.ended);
+        if (unwanted && !r.thread && p.thread) return json(store.tooLate(run, p.thread, p.link ?? null));
         // The agent can ask or report before Naydra has registered its thread.
         if (!isActive(r) || r.state === "watching" || (r.state === "question" && p.state === "working"))
           return json(store.updateRun(run, { thread: p.thread ?? r.thread, link: p.link ?? r.link }));

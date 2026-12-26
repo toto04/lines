@@ -50,6 +50,7 @@ An agent ends its turn when its work is posted. From then on Lines watches the p
 - **When an agent has made the changes a reviewer asked for**, Lines asks that reviewer to look again, once for each of their reviews. It waits for checks and CodeRabbit, up to 20 minutes, and asks nobody while checks fail. If you pushed the changes yourself, sent an agent for something else, the agent left a thread without an answer, or the request failed, "Ask again" is on your list instead.
 - An issue takes one agent at a time. Before you send one, Lines says if somebody else is assigned or has a pull request open.
 - An agent can ask or report before Naydra has registered its thread. Lines keeps the question or report when the thread arrives.
+- An agent that is cancelled, or whose issue or pull request is closed, while Naydra starts it is told to stop.
 - Cancelling a run keeps its question history and drops answers that Naydra hasn't picked up yet.
 - **Threads in T3 Code are settled** when their pull request is merged or closed, or, without one, when their issue is closed. A thread that is busy is left alone until it's free, and a new message brings it back. This needs T3 Code 0.1.18 on Naydra. Until then the threads wait in line.
 - What waited while Naydra was off and has become pointless isn't sent any more.

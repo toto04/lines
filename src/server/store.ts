@@ -262,7 +262,7 @@ export class Store {
     this.send(runs[0], "settle", "");
     for (const r of runs) this.mark(r.id, { settled: now() });
   }
-  /** It was cancelled while Naydra started it, so nobody has told the agent. */
+  /** It was cancelled or became pointless while Naydra started it, so nobody has told the agent. */
   tooLate(i: string, thread: string, link: string | null) {
     const r = this.updateRun(i, { thread, link });
     this.send(r, "stop", "");

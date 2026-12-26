@@ -520,6 +520,23 @@ describe("threads in T3 Code", () => {
     expect(x.thread(run).heard).toHaveLength(heard + 1);
     expect((await x.lines.poll()).watch.map((w) => w.run)).toContain(run);
   });
+  test("a wake-up held for an old dispatcher is dropped when its agent has finished", async () => {
+    const { x, run, k } = await merged();
+    x.online = false;
+    x.pr(k).checks = "FAILURE";
+    await x.tick(10);
+    x.version = 1;
+    expect((await x.lines.poll()).jobs).toEqual([]);
+    // The user asked for it in the thread itself.
+    await x.mcp("lines_report", { run, summary: "Everything is done.", finished: true });
+    const heard = x.thread(run).heard.length;
+    x.version = 3;
+    x.online = true;
+    await x.tick();
+    expect(x.s.getRun(run)).toMatchObject({ state: "reported", summary: "Everything is done." });
+    expect(x.thread(run).heard).toHaveLength(heard);
+    expect(x.s.outbox()).toEqual([]);
+  });
   test("a wake-up held for an old dispatcher is dropped when its pull request is merged", async () => {
     const { x, run, k } = await merged();
     x.online = false;
@@ -629,6 +646,22 @@ describe("when Naydra and Lines cross", () => {
     expect(x.thread(run).heard.at(-1)).toContain("The user cancelled this");
     expect(x.assigned).toEqual([]);
     expect(x.s.outbox()).toEqual([]);
+  });
+  test("an agent whose issue is closed while it starts is told to stop", async () => {
+    const x = new Sim();
+    x.addIssue("web#1");
+    x.read();
+    x.meanwhile = async () => {
+      x.addIssue("web#1", { open: false });
+      x.read();
+    };
+    const run = (await x.hand("work", "web#1")).id;
+    const { jobs } = await x.lines.poll();
+    for (const j of jobs) await x.d.run(j);
+    expect(x.s.getRun(run)).toMatchObject({ state: "reported", thread: `th-${run}` });
+    expect(x.s.outbox()).toMatchObject([{ type: "stop", run }]);
+    for (const j of (await x.lines.poll()).jobs) await x.d.run(j);
+    expect(x.thread(run).heard.at(-1)).toContain("Stop here");
   });
   describe("answers queued for Naydra", () => {
     async function answered() {
