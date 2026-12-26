@@ -41,7 +41,11 @@ export interface Outgoing {
    */
   type: "say" | "stop" | "wake" | "assign" | "settle";
   text: string;
-  /** For `assign` and `settle`, which are tried again later and later. */
+  /** When Naydra last began a `say` or a `wake`, how often it did, and if the thread showed a question of T3 Code then. */
+  tried?: string;
+  tries?: number;
+  asks?: boolean;
+  /** For `assign` and `settle`, which are tried again later and later, and for messages that may have arrived. */
   notBefore?: string;
   waits?: number;
   errors?: number;
@@ -255,10 +259,16 @@ export class Store {
     this.changed();
   }
   /**
-   * Naydra begins a command for GitHub now. From here on it counts as possibly done, until somebody knows better.
-   * False: nobody wants it any more.
+   * Naydra begins a message or a command for GitHub now. From here on it counts as possibly done, until somebody knows
+   * better. False: nobody wants it any more.
    */
-  attempt(i: string): boolean {
+  attempt(i: string, asks = false): boolean {
+    const x = this.outbox().find((o) => o.id === i);
+    if (x) {
+      const { notBefore: _, ...rest } = x;
+      this.put("outbox", { ...rest, tried: now(), tries: (x.tries ?? 0) + 1, asks } as Outgoing);
+      return true;
+    }
     const r = this.runs().find((x) => x.id === i);
     if (!r || !isCommand(r) || (r.state !== "queued" && r.state !== "working")) return false;
     if (r.on && this.model().pull(r.on)?.state !== "open") {
@@ -270,9 +280,25 @@ export class Store {
   }
   /** Naydra can't tell yet if it worked. It gets the job again in a moment, to look. */
   lookLater(i: string) {
-    const r = this.runs().find((x) => x.id === i);
+    const notBefore = new Date(Date.now() + LOOK_AGAIN).toISOString();
+    const x = this.outbox().find((o) => o.id === i);
+    if (x) return this.put("outbox", { ...x, notBefore } as Outgoing);
+    const r = this.runs().find((q) => q.id === i);
     // Nothing happened, so the time it may take keeps running.
-    if (r && isCommand(r)) this.mark(i, { notBefore: new Date(Date.now() + LOOK_AGAIN).toISOString() });
+    if (r && isCommand(r)) this.mark(i, { notBefore });
+  }
+  /** Nobody will find out any more if this message arrived. A second one could do harm, so the user has to look. */
+  lost(i: string) {
+    const x = this.outbox().find((o) => o.id === i);
+    if (!x) return;
+    this.sent(i);
+    const what = x.type === "say" ? "your answer" : "the last message";
+    this.addNote({
+      run: x.run,
+      on: this.getRun(x.run).on,
+      kind: "warning",
+      text: `Naydra couldn't tell if ${what} reached the agent, so it wasn't sent again. Look in its thread in T3 Code.`,
+    });
   }
   /** CodeRabbit's command is on the pull request. */
   posted(i: string) {

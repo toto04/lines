@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { Dispatcher, type Lines } from "../src/dispatcher/dispatch";
+import { Refused } from "../src/dispatcher/outcome";
 import type { Threads } from "../src/dispatcher/t3";
 import { createApp, type Job } from "../src/server/app";
 import { createAuth } from "../src/server/auth";
@@ -232,6 +233,7 @@ describe("dispatcher", () => {
       launch: async (l) => (log.push({ launch: [l.repo, l.base, l.run] }), "th9"),
       say: async (...a) => void log.push({ say: a }),
       status: async () => ({ running: false, waiting: false, link: null, failed: false, last: "All done" }),
+      heard: async () => "no",
       settle: async (thread) => (log.push({ settle: thread }), true),
       ...t,
     };
@@ -292,7 +294,7 @@ describe("dispatcher", () => {
   test("a deleted thread doesn't hold up the others forever", async () => {
     const { d, log } = make({
       say: async () => {
-        throw new Error("No such thread");
+        throw new Refused("No such thread");
       },
     });
     const job = { type: "say", id: "o1", run: "r", thread: "t", text: "Hi" } as const;

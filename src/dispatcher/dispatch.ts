@@ -125,7 +125,7 @@ export class Dispatcher {
     o: {
       send(): Promise<void>;
       look(a: Attempt): Promise<Seen>;
-      /** The last check before the attempt. False: not now, and Lines knows. */
+      /** The last check before the attempt. False: not now, and Lines knows. `asks`: the thread shows a question. */
       ready?(): Promise<false | { asks: boolean }>;
     },
   ): Promise<boolean> {
@@ -257,17 +257,24 @@ export class Dispatcher {
     } else if (j.thread) {
       this.idle.delete(j.run);
       try {
-        await this.tell(j, j.thread, text);
-        this.failed.delete(j.id);
+        if (!(await this.tell(j, j.thread, text))) return;
       } catch (e) {
+        if (!(e instanceof Refused)) throw e;
         const n = (this.failed.get(j.id) ?? 0) + 1;
         this.failed.set(j.id, n);
         if (n < TRIES) throw e;
-        this.failed.delete(j.id);
         await this.lines.sent(j.id);
+        this.forget(j.id);
         await this.lines.update({ run: j.run, state: "failed", error: `The thread in T3 Code doesn't answer. ${say(e)}` });
+        return;
       }
+      await this.lines.sent(j.id);
+      this.forget(j.id);
     }
+  }
+  private forget(id: string) {
+    this.failed.delete(id);
+    this.attempts.delete(id);
   }
 
   /** False: not now. The user may still be talking to it, or this T3 Code can't settle threads yet. */
@@ -276,21 +283,49 @@ export class Dispatcher {
     return !running && (await this.t3.settle(thread));
   }
 
-  private async tell(j: Job, thread: string, text: string) {
-    if (j.type === "say") await this.t3.say(thread, text);
-    else {
-      const { running } = await this.t3.status(thread);
-      // The user may be talking to it, and a message to a thread that shows a question would answer the question.
-      if (j.type === "wake") {
-        if (running) return this.lines.sent(j.id, true);
-        await this.t3.say(thread, text);
-      }
+  /** True: the message is there, or isn't needed. False: Lines knows what comes next. */
+  private async tell(j: Job, thread: string, text: string): Promise<boolean> {
+    const status = () =>
+      this.t3.status(thread).catch((e: unknown) => {
+        throw new Refused(say(e));
+      });
+    if (j.type === "stop") {
       // The command can't interrupt a turn, so a busy agent reads this next. The Lines tools also turn it away from now on.
-      else if (j.type === "stop" && running)
-        await this.t3.say(thread, "The user cancelled this in Lines. Stop here, change nothing more, and don't report.");
+      // It may arrive twice: that only says the same again, and a look would have to wait until the agent has stopped.
+      if ((await status()).running)
+        await this.t3
+          .say(thread, "The user cancelled this in Lines. Stop here, change nothing more, and don't report.")
+          .catch((e: unknown) => {
+            throw new Refused(say(e));
+          });
+      return true;
     }
-    await this.lines.sent(j.id);
+    return this.deliver(j, {
+      ready: async () => {
+        const { running, waiting } = await status();
+        // The user may be talking to it, and a message to a thread that shows a question would answer the question.
+        if (j.type === "wake" && running) {
+          await this.lines.sent(j.id, true);
+          this.forget(j.id);
+          return false;
+        }
+        return { asks: waiting };
+      },
+      send: () => this.t3.say(thread, text),
+      look: async (a) => {
+        // Lines puts the job's id into the text.
+        const seen = await this.t3.heard(thread, j.id).catch((e: unknown) => {
+          throw GONE.test(say(e)) ? new Refused(say(e)) : e;
+        });
+        // T3 Code took it as the answer to its own question, and doesn't show those among the messages.
+        return seen === "no" && a.asks ? "never" : seen;
+      },
+    });
   }
+
+  /** Whether nobody knows yet if a message for this run arrived. Lines asks to look every half minute, until somebody does. */
+  private unsettled = (run: string) =>
+    [...this.attempts.values()].some((a) => a.run === run && a.state !== "done" && Date.now() - a.seen < 2 * 60_000);
 
   /** An agent that stops without reporting shouldn't look busy forever. Two looks in a row, so an answer has time to arrive. */
   async watch(list: Watched[]): Promise<void> {
@@ -302,6 +337,8 @@ export class Dispatcher {
           this.idle.delete(run);
           continue;
         }
+        // It may look idle only because a message for it hasn't arrived.
+        if (this.unsettled(run)) continue;
         const n = (this.idle.get(run) ?? 0) + 1;
         this.idle.set(run, n);
         if (n < 2) continue;

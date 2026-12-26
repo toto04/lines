@@ -69,7 +69,11 @@ GitHub comments and review requests reach people, and a message starts an agent'
 | Nobody can find out                 | It isn't repeated. The run says "May have worked" and what to check                                     |
 
 - For commands, the dispatcher looks at the pull request's review requests, events and comments. Lines also sees a review request in its own copy of GitHub.
-- Dispatchers before version 4 don't say when they begin. They get such commands once, one at a time and before everything else. If one can't say what happened, Lines waits for GitHub to show it, and calls it unknown after 5 minutes (review requests) or 20 (CodeRabbit).
+- For messages, it looks in the T3 Code thread for the job's id, which Lines puts at the end of the text. T3 Code doesn't show a message that still waits behind another turn, so in a busy thread the dispatcher waits until the agent is done. An agent isn't taken for finished in the meantime.
+- What stays open: if the thread showed a question of T3 Code, the message became its answer, and T3 Code doesn't list those. When the dispatcher also restarts before it could tell Lines, nobody can find out. The same goes for a thread with 500 newer messages, or one that can't be read for six hours. Lines then doesn't repeat the message and leaves a warning on the run.
+- If you delete a waiting message from T3 Code's queue in that same moment, it looks as if it never arrived, and is sent again.
+- "Stop" may arrive twice. It only says the same again, and waiting to find out would let the agent go on.
+- Dispatchers before version 4 don't say when they begin. They get such commands once, one at a time and before everything else. If one can't say what happened, Lines waits for GitHub to show it, and calls it unknown after 5 minutes (review requests) or 20 (CodeRabbit). They repeat a message until they have told Lines that they sent it, as before.
 
 `tests/delivery.test.ts` breaks each step once.
 

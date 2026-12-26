@@ -117,8 +117,9 @@ export function createApp(o: AppOptions) {
   const read = async <T>(req: Request, s: z.ZodType<T>): Promise<T> => s.parse(await req.json());
 
   /**
-   * What the dispatcher should do now. What other people would see twice on GitHub is only given out again with the time of
-   * the last attempt, so that the dispatcher looks first. Older ones can't look: they get such a command once.
+   * What the dispatcher should do now. What must not happen twice is only given out again with the time of the last attempt,
+   * so that the dispatcher looks first. Older ones can't look: they get a command for GitHub once, and a message until they
+   * say that they sent it.
    */
   function jobs(version: number): Job[] {
     rabbitTick(store);
@@ -140,9 +141,14 @@ export function createApp(o: AppOptions) {
         store.sent(x.id);
         continue;
       }
+      if (x.notBefore && x.notBefore > now) continue;
       const job: Job = { type: x.type, id: x.id, run: x.run, thread: x.thread, text: x.text };
-      if (x.type !== "assign" && x.type !== "settle") out.push(job);
-      else if (behind || (x.notBefore && x.notBefore > now)) continue;
+      if (x.type === "say" || x.type === "wake") {
+        // The dispatcher recognizes the message by its id when it has to look if it arrived.
+        out.push({ ...job, text: `${x.text}\n\nMessage id: ${x.id}`, tried: x.tried, tries: x.tries, asks: x.asks });
+        if (blind && !x.tried) store.attempt(x.id);
+      } else if (x.type === "stop") out.push(job);
+      else if (behind) continue;
       else if (x.type === "settle") last.push(job);
       else {
         const r = store.getRun(x.run);
@@ -367,12 +373,13 @@ export function createApp(o: AppOptions) {
       only("agent");
       if (at === "GET /api/dispatch/poll") return json(await poll(req.signal, url.searchParams.get("v") ?? "1"));
       if (at === "POST /api/dispatch/attempt") {
-        const { id } = await read(req, Body.attempt);
-        return json({ go: store.attempt(id) });
+        const { id, asks } = await read(req, Body.attempt);
+        return json({ go: store.attempt(id, asks) });
       }
       if (at === "POST /api/dispatch/sent") {
         const s = await read(req, Body.sent);
-        if (s.unclear) store.lookLater(s.id);
+        if (s.unclear === "later") store.lookLater(s.id);
+        else if (s.unclear) store.lost(s.id);
         else if (s.busy || s.error) store.notNow(s.id, Date.now(), s.error);
         else {
           const assigned = store.outbox().some((x) => x.id === s.id && x.type === "assign");

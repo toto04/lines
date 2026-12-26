@@ -55,8 +55,14 @@ class Sim {
   private n = 10;
   private commits = 0;
   private app: ReturnType<typeof createApp>;
-  d: Dispatcher;
+  d!: Dispatcher;
+  /** The dispatcher starts again and has forgotten everything. */
+  restart: () => void;
   lines: Lines;
+  /** How often something that worked isn't confirmed: T3 Code or GitHub to the dispatcher, or the dispatcher to Lines. */
+  drops: () => boolean = () => false;
+  /** Whether the dispatcher ends when something goes wrong, and starts again without its memory. */
+  crashes: () => boolean = () => false;
   /** What T3 Code answers to everything while it's down. */
   down: string | null = null;
   /** Something that happens while a thread is being started. */
@@ -76,13 +82,19 @@ class Sim {
       webhookSecret: "",
       pollMs: 0,
     });
+    const told = async (path: string, body: unknown) => {
+      if (this.drops()) throw new Error("Lines answered 502");
+      const r = await this.press(path, body);
+      if (this.drops()) throw new Error("Lines answered 502");
+      return r;
+    };
     this.lines = {
       poll: async () => (await this.call("GET", `/api/dispatch/poll?v=${this.version}`)).body as never,
       // Like the real one, which throws at anything but a 200.
-      update: async (u) => void (await this.press("dispatch/update", u)),
-      sent: async (id, busy, error) => void (await this.press("dispatch/sent", { id, busy, error })),
-      attempt: async (id, asks) => ((await this.press("dispatch/attempt", { id, asks })) as unknown as { go: boolean }).go,
-      unclear: async (id, how) => void (await this.press("dispatch/sent", { id, unclear: how })),
+      update: async (u) => void (await told("dispatch/update", u)),
+      sent: async (id, busy, error) => void (await told("dispatch/sent", { id, busy, error })),
+      attempt: async (id, asks) => ((await told("dispatch/attempt", { id, asks })) as unknown as { go: boolean }).go,
+      unclear: async (id, how) => void (await told("dispatch/sent", { id, unclear: how })),
     };
     const at = (id: string) => {
       if (this.down) throw new Error(this.down);
@@ -101,6 +113,7 @@ class Sim {
         const t = at(id);
         t.heard.push(text);
         Object.assign(t, { running: true, waiting: false, settled: false });
+        if (this.drops()) throw new Error("Could not reach the T3 Code server");
       },
       status: async (id) => ({
         running: at(id).running || at(id).waiting,
@@ -109,6 +122,10 @@ class Sim {
         failed: false,
         last: "Bye.",
       }),
+      heard: async (id, mark) => {
+        if (at(id).heard.some((h) => h.includes(mark))) return "yes";
+        return at(id).running || at(id).waiting ? "later" : "no";
+      },
       settle: async (id) => {
         if (!this.canSettle) return false;
         if (at(id).running || at(id).waiting) throw new Error("Settled a thread that is busy");
@@ -116,29 +133,33 @@ class Sim {
         return true;
       },
     };
-    this.d = new Dispatcher(
-      this.lines,
-      t3,
-      async (repo, number, body) => void this.commands.push(`${repo}#${number} ${body}`),
-      async () => "main",
-      async (repo, number, login) => {
-        const p = this.pr(`${repo}#${number}`);
-        p.requested = [...new Set([...(p.requested ?? []), login])];
-        p.updated = now();
-        this.asked.push(`${repo}#${number} ${login} ${p.head}`);
-      },
-      async (repo, number, me) => {
-        expect(me).toBe("me");
-        const i = this.issues.get(`${repo}#${number}`);
-        if (!i) throw new Error("Not an issue");
-        i.assignees = [...new Set([...(i.assignees ?? []), "me"])];
-        this.assigned.push(`${repo}#${number}`);
-      },
-      {
-        commented: async (repo, number, body) => this.commands.includes(`${repo}#${number} ${body}`),
-        asked: async (repo, number, login) => !!this.pr(`${repo}#${number}`).requested?.includes(login),
-      },
-    );
+    this.restart = () => {
+      this.d = new Dispatcher(
+        this.lines,
+        t3,
+        async (repo, number, body) => void this.commands.push(`${repo}#${number} ${body}`),
+        async () => "main",
+        async (repo, number, login) => {
+          const p = this.pr(`${repo}#${number}`);
+          p.requested = [...new Set([...(p.requested ?? []), login])];
+          p.updated = now();
+          this.asked.push(`${repo}#${number} ${login} ${p.head}`);
+          if (this.drops()) throw new Error("HTTP 502: Bad Gateway");
+        },
+        async (repo, number, me) => {
+          expect(me).toBe("me");
+          const i = this.issues.get(`${repo}#${number}`);
+          if (!i) throw new Error("Not an issue");
+          i.assignees = [...new Set([...(i.assignees ?? []), "me"])];
+          this.assigned.push(`${repo}#${number}`);
+        },
+        {
+          commented: async (repo, number, body) => this.commands.includes(`${repo}#${number} ${body}`),
+          asked: async (repo, number, login) => !!this.pr(`${repo}#${number}`).requested?.includes(login),
+        },
+      );
+    };
+    this.restart();
   }
   async call(method: string, path: string, body?: unknown) {
     const res = await this.app(
@@ -193,6 +214,7 @@ class Sim {
           await this.d.watch(watch);
         } catch {
           // Like the loop of the dispatcher: what is left comes again with the next poll.
+          if (this.crashes()) this.restart();
         }
     this.read();
   }
@@ -607,6 +629,39 @@ describe("asking CodeRabbit for a review", () => {
 });
 
 describe("when Naydra and Lines cross", () => {
+  test("a wake that arrived starts one round, though Lines wasn't told and the dispatcher restarted", async () => {
+    const x = new Sim();
+    const k = x.addPull({ author: "me" });
+    x.read();
+    const run = (await x.hand("look-after", k)).id;
+    x.pr(k).checks = "FAILURE";
+    await x.tick();
+    x.report(run);
+    x.push(k);
+    await x.tick();
+    expect(x.s.getRun(run).state).toBe("watching");
+    x.pr(k).threads = [{ from: "anna", at: now() }];
+    x.online = false;
+    await x.tick(5);
+    const { jobs } = await x.lines.poll();
+    expect(jobs).toMatchObject([{ type: "wake", run }]);
+    const heard = x.thread(run).heard.length;
+    const sent = x.lines.sent;
+    x.lines.sent = async () => {
+      throw new Error("Lines answered 502");
+    };
+    await expect(x.d.batch(jobs)).rejects.toThrow("502");
+    x.lines.sent = sent;
+    x.restart();
+    // The agent is done before anybody notices.
+    x.pr(k).threads = [{ from: "anna", last: "me", at: now() }];
+    x.report(run);
+    x.online = true;
+    for (let i = 0; i < 4; i++) await x.tick(5);
+    expect(x.thread(run).heard).toHaveLength(heard + 1);
+    expect(x.s.outbox()).toEqual([]);
+    expect(x.s.getRun(run)).toMatchObject({ state: "watching", follow: { rounds: 2 } });
+  });
   test("commands behind an answer that T3 Code doesn't take go out at once, and the answer follows", async () => {
     const x = new Sim();
     const k = x.addPull({ author: "me" });
@@ -1162,6 +1217,11 @@ function check(x: Sim) {
     if (r.follow && r.pr) expect(active.filter((o) => o.pr === r.pr && o.follow?.as === r.follow?.as)).toHaveLength(1);
   // Nobody is asked twice about the same commit.
   expect(x.asked.filter((a, i) => x.asked.indexOf(a) !== i)).toEqual([]);
+  // No thread hears the same message twice, whatever got lost on the way.
+  for (const t of x.threads.values()) {
+    const ids = t.heard.flatMap((h) => /Message id: (\w+)/.exec(h)?.[1] ?? []);
+    expect(ids.filter((i, n) => ids.indexOf(i) !== n)).toEqual([]);
+  }
   // Every run that stands still because of the user is in front of the user.
   for (const r of active) if (r.state === "question" || r.waiting) expect(b.todo.map((d) => d.key)).toContain(`run:${r.id}`);
 }
@@ -1169,6 +1229,9 @@ function check(x: Sim) {
 async function live(seed: number, steps: number) {
   const x = new Sim();
   const r = random(seed);
+  // Every other life has a bad connection.
+  const luck = random(-seed);
+  if (seed % 2) Object.assign(x, { drops: () => luck.chance(0.3), crashes: () => luck.chance(0.5) });
   const said: string[] = [];
   for (let i = 1; i < 6; i++) x.addIssue(`web#${i}`, i === 5 ? { blockedBy: ["web#1"] } : {});
   x.read();
@@ -1283,6 +1346,7 @@ async function live(seed: number, steps: number) {
     },
     naydra: () => {
       x.online = !x.online || r.chance(0.5);
+      x.restart();
     },
     vanish: () => {
       const t = r.of([...x.threads.values()]);
@@ -1304,6 +1368,7 @@ async function live(seed: number, steps: number) {
     }
     // Everything comes to an end: then nothing may be left over.
     said.push("the end");
+    x.drops = x.crashes = () => false;
     x.online = true;
     for (const k of open()) x.end(k, "MERGED");
     for (const [k, i] of x.issues) x.issues.set(k, { ...i, open: false });
