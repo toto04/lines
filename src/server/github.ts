@@ -80,14 +80,27 @@ interface Page<T> {
 /** For a read that decides what is gone: nothing may be missing from the answer. */
 const complete = (errors: Problem[]) => !errors.length;
 /**
- * The same for issues and pull requests. The token may not see everything about them: GitHub refuses to name a team that
- * was asked for a review. That never changes, and the record itself is there. Any other error can hide something.
+ * GitHub can hide a single requested team. Require the pull request and the rest of its review requests to be present.
  */
 const readable = <T>(errors: Problem[], data: T) =>
   errors.every(({ type, path = [] }) => {
-    const record = path.indexOf("nodes") + 2;
-    if (type !== "FORBIDDEN" || record < 2 || path.length <= record) return false;
-    return path.slice(0, record).reduce<unknown>((at, p) => (at as Record<string | number, unknown> | null)?.[p], data) != null;
+    const from = path[0] === "repository" && path[1] === "pullRequests" ? 2 : 0;
+    const [nodes, item, requests, entries, entry, reviewer] = path.slice(from);
+    if (
+      type !== "FORBIDDEN" ||
+      path.length !== from + 6 ||
+      nodes !== "nodes" ||
+      typeof item !== "number" ||
+      requests !== "reviewRequests" ||
+      entries !== "nodes" ||
+      typeof entry !== "number" ||
+      reviewer !== "requestedReviewer"
+    )
+      return false;
+    const list = path
+      .slice(0, from + 4)
+      .reduce<unknown>((at, p) => (at as Record<string | number, unknown> | null)?.[p], data);
+    return Array.isArray(list) && list[entry]?.requestedReviewer === null;
   });
 const wanted = (r: { name: string; isPrivate?: boolean }) => !env.skipRepos.includes(r.name) && (env.privateRepos || !r.isPrivate);
 const keep = (r: Raw | null): r is Raw => !!r?.repository && wanted(r.repository);
