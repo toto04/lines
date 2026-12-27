@@ -151,7 +151,11 @@ const BLOCKED = /\b(?:blocked by|depends on)\b[^.\n]*/gi;
 /** Links that only exist as text. Nothing but issue numbers leaves the descriptions: anybody may have written the rest. */
 function missing(store: Store, m: Model, roots: Key[]): string[] {
   const out: string[] = [];
-  const issues = { has: (k: Key) => store.raw(k)?.__typename === "Issue" };
+  const find = store.finder();
+  const issues = (k: Key) => {
+    const x = find(k);
+    return x && store.raw(x)?.__typename === "Issue" ? x : undefined;
+  };
   const inside = new Set<Key>(roots);
   for (const k of roots) for (const s of m.line(rootedAt(m, k)?.id ?? "")) inside.add(s.issue.key);
   for (const k of roots) {

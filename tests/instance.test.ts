@@ -5,12 +5,13 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "../src/server/app";
-import { derive } from "../src/server/derive";
-import { fullBrief } from "../src/server/follow";
+import { afterIn, derive } from "../src/server/derive";
+import { follow, fullBrief, wakeText } from "../src/server/follow";
 import type { Raw } from "../src/server/raw";
 import { Store } from "../src/server/store";
 import { doing } from "../src/shared/logic";
-import { atStart, MACHINE, Org, orgOf } from "../src/shared/org";
+import { atStart, finder, MACHINE, Org, orgOf } from "../src/shared/org";
+import type { Pull, Run } from "../src/shared/types";
 import { issue, ORG, pull, SETTINGS } from "./helpers";
 
 const dir = mkdtempSync(join(tmpdir(), "lines-"));
@@ -58,6 +59,12 @@ describe("a new database", () => {
     // GitHub doesn't care about the case either.
     expect(new Store(path, { org: "acme" }).org.name).toBe("acme");
   });
+  test("keeps nothing of a start that failed", () => {
+    const path = file();
+    expect(() => new Store(path, { org: "Acne" })).toThrow("LINES_ME is not set");
+    expect(() => new Store(path, { org: "a/b", me: "me" })).toThrow("only be the name");
+    expect(new Store(path, SETTINGS).org.name).toBe("Acme");
+  });
   test("takes a name, not an address", () => {
     expect(() => new Store(":memory:", { ...SETTINGS, org: "https://github.com/acme" })).toThrow("only be the name");
   });
@@ -97,6 +104,22 @@ describe("a database from before", () => {
     expect(w).toMatchObject({ org: "Acme", me: "me", box: MACHINE });
     expect(w.plans.map((p) => p.id)).toEqual(["repo:web"]);
   });
+  test("isn't given to an organization that its records don't belong to", () => {
+    const from = (org: string) => {
+      const p = pull("web#1", { threads: [{ from: "anna" }] });
+      const comment = p.reviewThreads.nodes[0]?.comments.nodes[0];
+      if (comment) comment.url = `https://github.com/${org}/web/pull/1#discussion_r1`;
+      // What people write proves nothing.
+      p.body = `"url":"https://github.com/Umbrella/web/pull/2"`;
+      return old([p]);
+    };
+    const path = from("PoliNetworkOrg");
+    expect(() => new Store(path, { org: "Umbrella", me: "me" })).toThrow("This database is about polinetworkorg");
+    expect([version(path), existsSync(`${path}.v0`)]).toEqual([0, false]);
+    expect(new Store(path).org.name).toBe("PoliNetworkOrg");
+    expect(() => new Store(from("Acme"))).toThrow("This database is about acme");
+    expect(new Store(from("Acme"), SETTINGS).org.name).toBe("Acme");
+  });
   test("that can't be updated stays as it was, without a useless copy", () => {
     const path = old();
     const db = new Database(path);
@@ -112,8 +135,9 @@ describe("a database from before", () => {
     const db = new Database(path);
     db.run("PRAGMA user_version=99");
     db.close();
+    const before = readFileSync(path);
     expect(() => new Store(path)).toThrow("newer Lines");
-    expect(version(path)).toBe(99);
+    expect(readFileSync(path).equals(before)).toBe(true);
   });
 });
 
@@ -126,7 +150,33 @@ describe("addresses", () => {
     expect(ORG.pull("https://github.com/Acme/web/pull/1/files")).toBe("web#1");
     expect(ORG.pull("https://github.com/Umbrella/web/pull/1")).toBeNull();
     expect(ORG.plain("See Acme/web#1 and Umbrella/web#1")).toBe("See web#1 and Umbrella/web#1");
+    expect(ORG.plain("NotAcme/web#1 and https://github.com/Acme/web")).toBe("NotAcme/web#1 and https://github.com/Acme/web");
     expect(orgOf("Acme")).toBe(ORG);
+  });
+  test("in a text are found in every form, but only the organization's", () => {
+    const refs = (t: string) => [...ORG.refs(t)].map((r) => `${r.repo ?? ""}#${r.number}`);
+    expect(refs("#1, web#2, acme/web#3, _web#4_ and https://github.com/ACME/web/pull/5#issuecomment-6")).toEqual([
+      "#1",
+      "web#2",
+      "web#3",
+      "web#4",
+      "web#5",
+    ]);
+    expect(refs("web#1/web#2 or #3/#4")).toEqual(["web#1", "web#2", "#3", "#4"]);
+    expect(refs("Other/web#1, NotAcme/web#2, https://github.com/Other/web/issues/3")).toEqual([]);
+  });
+  test("find a repo however it is written, and put nobody else's work in a plan", () => {
+    const raws = [
+      issue("Api#1", { subs: 3 }),
+      issue("Api#2", { parent: "Api#1" }),
+      pull("web#1", { body: "Part of Other/Api#2" }),
+      pull("web#2", { body: "Part of https://github.com/ACME/api/issues/2" }),
+      pull("web#3", { body: "Part of Acme/api#2" }),
+    ];
+    const at = Object.fromEntries(derive(raws, { org: ORG }).items.map((i) => [i.key, i.plan]));
+    expect(at).toMatchObject({ "web#1": "repo:web", "web#2": "api-1", "web#3": "api-1" });
+    const task = { title: "Do it", why: "", detail: "After Acme/api#2 is merged, go", gates: [] };
+    expect(afterIn(ORG, task, finder(new Map([["Api#2", 1]])))).toEqual(["Api#2"]);
   });
   test("a name with a dash is only a name", () => {
     const o = new Org("my-org");
@@ -169,6 +219,23 @@ describe("CodeRabbit", () => {
     const m = lines(pull("web#1"), pull("web#2", { author: "anna" }));
     expect(m.pulls.map((p) => p.rabbit)).toEqual([null, null]);
     expect(m.brief("review", "web#2") + m.brief("look-after", "web#1")).not.toContain("CodeRabbit");
+  });
+  test("isn't in what an agent gets either, at the start or later", () => {
+    const text = (rabbit?: { title: string }) => {
+      const m = lines(pull("web#1", { author: "me", rabbit }));
+      const r = { id: "r1", kind: "look-after", on: "web#1", pr: "web#1", brief: "Go", follow: follow("author") } as Run;
+      return [fullBrief(m, r), wakeText(m, r, m.pull("web#1") as Pull, ["Checks fail"])];
+    };
+    for (const t of text()) {
+      expect(t).not.toContain("CodeRabbit");
+      expect(t).toContain("- Only comments by the team count.");
+    }
+    for (const t of text({ title: "Finished" })) expect(t).toContain("- Only comments by the team and CodeRabbit count.");
+  });
+  test("has been here if only a resolved thread is left of it", () => {
+    const p = pull("web#1", { rabbit: { resolved: 1 } });
+    p.latestReviews.nodes = [];
+    expect(lines(p).pull("web#1")?.rabbit).toMatchObject({ state: "none", total: 1 });
   });
   test("is there as soon as it has been seen once", () => {
     const m = lines(pull("web#1"), pull("web#2", { rabbit: { title: "Finished" } }));

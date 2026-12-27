@@ -70,7 +70,7 @@ test("texts", () => {
 
 describe("what a to-do comes after, when only its text says so", () => {
   const after = (o: Partial<Record<"title" | "why" | "detail", string>>, gates: string[] = []) =>
-    afterIn(ORG, { title: "Do it", why: "", detail: "", gates, ...o }, (k) => k !== "web#404");
+    afterIn(ORG, { title: "Do it", why: "", detail: "", gates, ...o }, (k) => (k === "web#404" ? undefined : k));
   test("the ways agents write it", () => {
     expect(after({ detail: "After backend#1 is deployed:\n\n1. Do this" })).toEqual(["backend#1"]);
     expect(after({ detail: "Once https://github.com/Acme/web/pull/2 is merged and deployed, tag it." })).toEqual(["web#2"]);

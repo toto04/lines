@@ -184,7 +184,7 @@ For live reload of the page, also run `LINES_DEV_API=<that address> bun run dev:
 
 ### The box
 
-The dispatcher needs `LINES_URL`, `LINES_AGENT_TOKEN`, `ACCESS_CLIENT_ID` and `ACCESS_CLIENT_SECRET`, plus a logged-in `gh` and `t3` on the same machine. Start it with `node src/dispatcher/index.ts` (Node 24 or newer) or `bun run dispatcher`. It has no dependencies. Lines tells it which organization this is about. It works in the clones that T3 Code knows as projects, in `~/code`, `~/projects`, `~/src`, `~/dev` or `~/repos`, one folder below those, or in `~`. Only a clone whose `origin` is the organization's repo counts.
+The dispatcher needs `LINES_URL`, `LINES_AGENT_TOKEN`, `ACCESS_CLIENT_ID` and `ACCESS_CLIENT_SECRET`, plus a logged-in `gh` and `t3` on the same machine. Start it with `node src/dispatcher/index.ts` (Node 24 or newer) or `bun run dispatcher`. It has no dependencies. Lines tells it which organization this is about. It works in the clones that T3 Code knows as projects, in `~/code`, `~/projects`, `~/src`, `~/dev` or `~/repos`, one folder below those, or in `~`. Only a clone whose `origin` is the organization's repo on GitHub counts.
 
 The page calls the box by its hostname, until you give it a name with `LINES_BOX`.
 

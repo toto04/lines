@@ -50,11 +50,12 @@ const lines: Lines = {
   update: async (u) => void (await api("update", u)),
   sent: async (id, busy, error, reviewBase) => void (await api("sent", { id, busy, error, reviewBase })),
 };
+/** The organization the jobs are about, and who does them. */
+let now: { org: string; d: Dispatcher } | undefined;
 function start(org: string) {
   const gh = new GitHub(org, exec);
   return new Dispatcher(lines, new T3({ org }), gh.comment, gh.defaultBranch, gh.askReview, gh.assign, gh.readReviewPull, gh);
 }
-let d: Dispatcher | undefined;
 console.log(`Dispatcher: ${base} → T3 Code`);
 // Optional: the Lines MCP server for the agents on this machine, at http://127.0.0.1:<port>/mcp.
 const port = process.env.LINES_MCP_PORT;
@@ -64,10 +65,12 @@ let wait = 0;
 for (;;) {
   try {
     const { jobs, watch, org } = await lines.poll();
-    if (!d) {
+    // Another organization means another database, and what is remembered about jobs from the last one is worth nothing there.
+    if (!now || (org && now.org.toLowerCase() !== org.toLowerCase())) {
       if (!org) throw new Error("Lines doesn't say which organization it is about, so it's older than this dispatcher. Update the server");
-      d = start(org);
+      now = { org, d: start(org) };
     }
+    const { d } = now;
     await d.batch(jobs);
     // Only now: a job that fails is tried again after longer and longer waits, which gives T3 Code time to restart.
     wait = 0;

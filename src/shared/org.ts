@@ -4,6 +4,8 @@
  */
 import type { Key } from "./types";
 
+const REFERENCE = /github\.com\/([\w-]+)\/([\w.-]+)\/(?:issues|pull)\/(\d+)|(?:([\w-]+)\/(?=[A-Za-z]))?([A-Za-z][\w.-]*)?#(\d+)/gi;
+
 export class Org {
   /** For the patterns below and in other files. */
   readonly pattern: string;
@@ -16,7 +18,7 @@ export class Org {
     const repo = String.raw`^https://github\.com/${this.pattern}/([\w.-]+)`;
     this.thingUrl = new RegExp(String.raw`${repo}/(?:pull|issues)/(\d+)/?$`, "i");
     this.pullUrl = new RegExp(String.raw`${repo}/pull/(\d+)(?:[/?#]|$)`, "i");
-    this.prefix = new RegExp(`${this.pattern}/`, "gi");
+    this.prefix = new RegExp(String.raw`(?<![\w./-])${this.pattern}/(?=[\w.-])`, "gi");
   }
 
   /** GitHub redirects /issues/N to /pull/N when N is a pull request. */
@@ -34,6 +36,17 @@ export class Org {
     const m = this.pullUrl.exec(url);
     return m ? `${m[1]}#${m[2]}` : null;
   }
+  /**
+   * Every PR and issue of the organization that a text names: "web#12", "Acme/web#12", "#12" and links. What names somebody
+   * else's, such as "Other/web#12", is left out.
+   */
+  *refs(text: string): Generator<{ repo?: string; number: string }> {
+    for (const [, linkOwner, linkRepo, linkNumber, owner, repo, number] of text.matchAll(REFERENCE)) {
+      const whose = linkOwner ?? owner;
+      if (!whose || whose.toLowerCase() === this.name.toLowerCase())
+        yield { repo: linkRepo ?? repo, number: (linkNumber ?? number) as string };
+    }
+  }
   /** "Acme/web#12" is "web#12" here. */
   plain = (text: string) => text.replace(this.prefix, "");
   /** A repo's name for places with little room: "acme-website-api" is "website-api" at Acme. */
@@ -43,6 +56,16 @@ export class Org {
     const s = repo.length > room && same ? rest.join("-") : repo;
     return s.length > room ? `${s.slice(0, room - 1)}…` : s;
   }
+}
+
+/** Finds a key however its repo is written: for GitHub, "Web#12" and "web#12" are the same. */
+export function finder(known: Pick<ReadonlyMap<Key, unknown>, "has" | "keys">): (k: Key) => Key | undefined {
+  let spelled: Map<string, Key> | undefined;
+  return (k) => {
+    if (known.has(k)) return k;
+    spelled ??= new Map([...known.keys()].map((x) => [x.toLowerCase(), x]));
+    return spelled.get(k.toLowerCase());
+  };
 }
 
 /** A pattern for each organization, made once. */

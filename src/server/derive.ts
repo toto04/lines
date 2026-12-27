@@ -1,10 +1,12 @@
 /** Turns GitHub's data into items with a plan, a CodeRabbit state and a short text. Pure functions. */
-import { type Org, perOrg } from "../shared/org";
+import { finder, type Org, perOrg } from "../shared/org";
 import type { Finding, Item, Key, OpenRoadmapRoot, Plan, PlanSetup, Pull, Rabbit, RabbitState, Review, Talk, Task } from "../shared/types";
 import { DEPS, type Layout, MIN_SUB_ISSUES, NO_LAYOUT, OTHER, type PlanConfig, SPARE_COLORS } from "./layout";
 import { LATEST, type Raw, type RawIssue, type RawPull, type RawThread, rawKey } from "./raw";
 
 const RABBIT = "coderabbitai";
+/** The key as Lines has it, if it knows the record. */
+type Find = (k: Key) => Key | undefined;
 const BOTS = new Set([RABBIT, "copilot-pull-request-reviewer", "github-actions"]);
 const login = (n: { author: { login: string } | null }) => n.author?.login.replace(/\[bot\]$/, "") ?? "ghost";
 const some = <T>(n: { nodes: (T | null)[] }): T[] => n.nodes.filter((x): x is Awaited<T> & T => x !== null);
@@ -24,7 +26,7 @@ const NOT = String.raw`(?:not|never|no|cannot)\b|\w+n[’']t\b`;
 const FREE = String.raw`(?<!(?:\bnot|n[’']t|\bnever|\bno need to)\s+)`;
 /** "after backend#1 is merged and deployed", "once you merge backend#1". The names have to stand right there, or it's about something else. */
 const AFTER = perOrg((org) => {
-  const one = String.raw`(?:https://github\.com/${org.pattern}/[\w.-]+/(?:pull|issues)/\d+|[\w.-]+#\d+)`;
+  const one = String.raw`(?:https://github\.com/${org.pattern}/[\w.-]+/(?:pull|issues)/\d+|(?:${org.pattern}/)?[\w.-]+#\d+)`;
   const some = String.raw`((?:(?:both|the|pull requests?|prs?)\s+){0,2}${one}(?:(?:\s*,\s*|\s*,?\s+and\s+)${one})*)`;
   return [
     new RegExp(
@@ -38,7 +40,7 @@ const AFTER = perOrg((org) => {
  * What a to-do comes after, when only its text says so: "After backend#316 is deployed: …". Only the title, the reason and
  * what stands before the first step count. A condition inside one step doesn't hold up the others.
  */
-export function afterIn(org: Org, t: Pick<Task, "title" | "why" | "detail" | "gates">, known: (k: Key) => boolean): Key[] {
+export function afterIn(org: Org, t: Pick<Task, "title" | "why" | "detail" | "gates">, find: Find): Key[] {
   const intro = t.detail.split(/^\s*(?:(?:\d+[.)]|[-*+]|#+)\s|```)/m)[0] ?? "";
   // `web#2`, **web#2** and [web#2](…) are the same as web#2. A link with other words, or only #2, is where it leads.
   const text = [t.title, t.why, intro]
@@ -50,8 +52,8 @@ export function afterIn(org: Org, t: Pick<Task, "title" | "why" | "detail" | "ga
   const out = new Set<Key>();
   for (const said of AFTER(org).flatMap((r) => [...text.matchAll(r)].map((m) => m[1] ?? "")))
     for (const m of said.matchAll(/([\w.-]+)(?:\/(?:pull|issues)\/|#)(\d+)/gi)) {
-      const k = `${m[1]}#${m[2]}`;
-      if (known(k) && !t.gates.includes(k)) out.add(k);
+      const k = find(`${m[1]}#${m[2]}`);
+      if (k && !t.gates.includes(k)) out.add(k);
     }
   return [...out];
 }
@@ -243,33 +245,27 @@ export function reviewers(raws: Raw[], team: string[]): { team: string[]; review
   };
 }
 
-const MENTION = perOrg(
-  (org) =>
-    new RegExp(
-      String.raw`(?:github\.com/${org.pattern}/([\w.-]+)/(?:issues|pull)/(\d+))|(?:(?:${org.pattern}/)?([A-Za-z][\w.-]*))?#(\d+)`,
-      "gi",
-    ),
-);
 /** Every PR and issue that a text of `of` names, in order. */
-export function mentions(org: Org, of: Raw, known: { has(k: Key): boolean }, text = of.body): Key[] {
-  const self = rawKey(of);
+export function mentions(org: Org, of: Raw, find: Find, text = of.body): Key[] {
   const out = new Set<string>();
-  for (const [, a, b, c, d] of (text ?? "").matchAll(MENTION(org))) {
-    const k = `${a ?? c ?? of.repository.name}#${b ?? d}`;
-    if (k !== self && known.has(k)) out.add(k);
+  for (const { repo = of.repository.name, number } of org.refs(text ?? "")) {
+    const k = find(`${repo}#${number}`);
+    if (k && k !== rawKey(of)) out.add(k);
   }
   return [...out];
 }
 /** Lines like "Part of backend#306" and "Follow-up to admin#80" say it outright. */
 const PART_OF = /^\W*(?:part of|follow[- ]?up (?:to|of|for)|continues)\b[^\n]*/gim;
-const partOf = (org: Org, r: Raw, known: { has(k: Key): boolean }) => mentions(org, r, known, (r.body?.match(PART_OF) ?? []).join("\n"));
+const partOf = (org: Org, r: Raw, find: Find) => mentions(org, r, find, (r.body?.match(PART_OF) ?? []).join("\n"));
 
+/** Threads that are resolved count too. They can be all that is left of it. */
+const seenIn = (r: Rabbit) => r.state !== "none" || r.total > 0;
 /** Whether anybody has set CodeRabbit up here. Without it, nothing on the page should speak of it. */
 const usesRabbit = (raws: Raw[]) =>
   raws.some(
     (r) =>
       r.__typename === "PullRequest" &&
-      ([...some(r.latestReviews), ...some(r.comments ?? { nodes: [] })].some((x) => login(x) === RABBIT) || rabbit(r).state !== "none"),
+      ([...some(r.latestReviews), ...some(r.comments ?? { nodes: [] })].some((x) => login(x) === RABBIT) || seenIn(rabbit(r))),
   );
 
 /** "live-audience" is "Live audience". */
@@ -311,6 +307,7 @@ export function derive(
 ): { plans: Plan[]; items: Item[]; openRoots: OpenRoadmapRoot[] } {
   const known = new Set(team);
   const all = new Map(raws.map((r) => [rawKey(r), r]));
+  const find = finder(all);
   const setup = new Map(saved.map((s) => [s.id, s]));
   const roads: PlanConfig[] = [];
   const rootPlan = new Map<string, string>();
@@ -391,7 +388,7 @@ export function derive(
   for (const i of issues) {
     const k = rawKey(i);
     if (tree.has(k) || (known.size && !known.has(login(i)))) continue;
-    const s = scopes.get(scopeOf(i.title) ?? "") ?? partOf(org, i, all).flatMap((r) => tree.get(r) ?? [])[0];
+    const s = scopes.get(scopeOf(i.title) ?? "") ?? partOf(org, i, find).flatMap((r) => tree.get(r) ?? [])[0];
     if (s) loose.set(k, s);
   }
 
@@ -405,7 +402,7 @@ export function derive(
     if (whole) return [whole, "repo"];
     const s = scopes.get(scopeOf(p.title) ?? "");
     if (s) return [s, "scope"];
-    const said = partOf(org, p, all).flatMap((r) => tree.get(r) ?? [])[0];
+    const said = partOf(org, p, find).flatMap((r) => tree.get(r) ?? [])[0];
     if (said) return [said, "says"];
     // A mention is only a guess. It counts for work from the plan's own time, or one that names an old issue in passing
     // would bring a finished plan back.
@@ -454,7 +451,7 @@ export function derive(
     }
     const open = r.state === "OPEN";
     if (!(open ? tied.has(k) || recent(r.updatedAt, 200) : recent(r.mergedAt ?? r.closedAt, 30))) continue;
-    const refs = mentions(org, r, all);
+    const refs = mentions(org, r, find);
     const closes = some(r.closingIssuesReferences)
       .map(rawKey)
       .filter((c) => all.has(c));

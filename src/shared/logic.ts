@@ -1159,15 +1159,19 @@ export class Model {
     return this.issue(k)?.open && !this.agentsOn(k).some((r) => r.kind === "work") ? ["work"] : [];
   }
 
+  /** Whether anybody uses CodeRabbit here. Without it, nothing should speak of it. */
+  get rabbits() {
+    return this.pulls.some((p) => p.rabbit);
+  }
   /** The brief an agent gets. The user can edit it before sending. */
   brief(kind: RunKind, k: Key): string {
     const url = this.pull(k) ? this.org.url(k)?.replace("/issues/", "/pull/") : this.org.url(k);
     const at = url ? `${k} (${url})` : k;
     const p = this.pull(k);
     if (kind === "review")
-      return `Review ${at} and post your findings on the pull request, the way you usually do for me. Read the existing comments first${p?.rabbit ? ", including CodeRabbit's," : ""} and don't repeat them. Don't merge.`;
+      return `Review ${at} and post your findings on the pull request, the way you usually do for me. Read the existing comments first${this.rabbits ? ", including CodeRabbit's," : ""} and don't repeat them. Don't merge.`;
     if (kind === "look-after")
-      return `Look after ${at} for me until it can be merged: open review comments from ${p?.rabbit ? "CodeRabbit and the team" : "the team"}, failing checks, conflicts. Keep its scope as it is.`;
+      return `Look after ${at} for me until it can be merged: open review comments from ${this.rabbits ? "CodeRabbit and the team" : "the team"}, failing checks, conflicts. Keep its scope as it is.`;
     if (kind === "rabbit-fix")
       return `Handle CodeRabbit's ${plural(p?.rabbit?.open ?? 0, "open comment")} on ${at}. Check each one against the code. Fix the valid ones, push to the pull request's branch and resolve their threads. For the ones that are wrong, answer with one short reason and resolve them. Run the project's checks before pushing. Don't merge.`;
     if (kind === "rabbit-trigger") return `Comment "${rabbitCommand(p)}" on ${at}.`;

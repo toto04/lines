@@ -3,7 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
 import { COMMIT_SHA, listed, type Model } from "../shared/logic";
-import { perOrg } from "../shared/org";
+import { finder } from "../shared/org";
 import type { Key, Pull, Run, Task } from "../shared/types";
 import { afterIn } from "./derive";
 import { checkPlan, PlanInput, setUpPlan } from "./plans";
@@ -93,18 +93,18 @@ function mergeOrder(m: Model, p: Pull) {
   return { before: before.map(about), justMerged: landed.map((x) => about(x.key)), after: after.map(about) };
 }
 
-const PULLS = perOrg((org) => new RegExp(String.raw`(?:github\.com/${org.pattern}/([\w.-]+)/pull/|([\w.-]+)?#)(\d+)\b`, "gi"));
 /** The other open pull requests that a report puts in an order with its own, although Lines knows nothing about one. */
 function unsaid(m: Model, pr: Key, summary: string): Key[] {
   // One that has just been opened may not be in Lines yet. That's when a report about it is most likely.
   if (m.byKey.has(pr) && !m.isOpen(pr)) return [];
   const own = pr.split("#")[0];
   const found = new Set<Key>();
+  const find = finder(m.byKey);
   for (const line of summary.split(/\n|(?<=[.!?])\s/)) {
     if (!/\b(before|after|first|second|order|conflicts?|once)\b/i.test(line)) continue;
-    for (const [, link, repo, n] of line.matchAll(PULLS(m.org))) {
-      const k = `${link ?? repo ?? own}#${n}`;
-      if (k !== pr && m.pull(k) && m.isOpen(k) && !m.between(pr, k) && !m.leads(pr, k) && !m.leads(k, pr)) found.add(k);
+    for (const { repo = own, number } of m.org.refs(line)) {
+      const k = find(`${repo}#${number}`);
+      if (k && k !== pr && m.pull(k) && m.isOpen(k) && !m.between(pr, k) && !m.leads(pr, k) && !m.leads(k, pr)) found.add(k);
     }
   }
   return [...found];
@@ -156,7 +156,7 @@ function build(store: Store, { poke, look }: Hooks): McpServer {
     const both = t.gates.find((k) => t.after?.includes(k));
     if (both) throw new Conflict(`${both} can't be in both: "gates" is merged after this to-do, "after" before it.`);
     const m = store.model();
-    const after = t.after ?? afterIn(store.org, t, (k) => m.byKey.has(k));
+    const after = t.after ?? afterIn(store.org, t, finder(m.byKey));
     for (const g of t.gates)
       for (const a of after)
         if (m.leads(g, a, id && `task:${id}`))
@@ -173,7 +173,7 @@ function build(store: Store, { poke, look }: Hooks): McpServer {
     {
       title: "Read what Lines knows",
       description:
-        "About one PR or issue: plan, what it waits on, what it opens the way to, CodeRabbit, open to-dos, notes. Without a key: what needs the user now, and which issues can start.",
+        "About one PR or issue: plan, what it waits on, what it opens the way to, open to-dos, notes. Without a key: what needs the user now, and which issues can start.",
       inputSchema: { key: key.optional() },
       annotations: { readOnlyHint: true },
     },

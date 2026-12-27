@@ -311,7 +311,7 @@ export function Compose({ c }: { c: Composer }) {
                     ? mine
                       ? "GitHub doesn’t let you approve your own pull request, so it only comments."
                       : "It wakes up for new commits and answers. T3 Code asks you before it approves."
-                    : `It wakes up for comments from ${p?.rabbit ? "CodeRabbit and the team" : "the team"}, failing checks and conflicts.`}
+                    : `It wakes up for comments from ${m.rabbits ? "CodeRabbit and the team" : "the team"}, failing checks and conflicts.`}
                 </small>
               </span>
             </label>

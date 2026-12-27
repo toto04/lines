@@ -4,7 +4,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Observation } from "../dispatcher/dispatch";
 import { ACTIVE, connected, isActive, Model, pushedBy } from "../shared/logic";
-import { atStart, MACHINE, type Org, orgOf } from "../shared/org";
+import { atStart, finder, MACHINE, type Org, orgOf } from "../shared/org";
 import type { Follow, Key, MergeOrder, Note, PlanSetup, Question, Run, RunKind, Task, World } from "../shared/types";
 import { afterIn, derive, reviewers } from "./derive";
 import { type Layout, NO_LAYOUT } from "./layout";
@@ -129,12 +129,20 @@ export class Store {
   constructor(path: string, settings: { org?: string; me?: string } = {}) {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     this.db = new Database(path, { create: true, strict: true });
+    // All of it or nothing: a start with a wrong setting must not leave that setting in the file.
+    const { org, me } = upgrade(
+      this.db,
+      path,
+      { org: settings.org ?? "" },
+      {
+        tables: () => this.tables(),
+        settle: () => ({ org: this.about(settings.org), me: this.whose(settings.me) }),
+      },
+    );
+    // Only now, because this changes the file too, and one from a newer Lines has to stay as it is.
     this.db.run("PRAGMA journal_mode=WAL");
-    upgrade(this.db, path, { org: settings.org ?? "" }, () => this.tables());
-    this.org = orgOf(this.about(settings.org));
-    this.me = settings.me || this.get("me") || "";
-    if (!this.me) throw new Error("LINES_ME is not set. It's your GitHub login: Lines shows what waits for that person.");
-    this.set("me", this.me);
+    this.org = orgOf(org);
+    this.me = me;
     for (const r of this.db.query("SELECT json FROM gh").all() as { json: string }[]) {
       const raw = tidy(JSON.parse(r.json) as Raw);
       this.keepRaw(raw);
@@ -163,6 +171,12 @@ export class Store {
       );
     if (asked && asked !== saved) this.set("org", asked);
     return asked || (saved as string);
+  }
+  private whose(asked = ""): string {
+    const me = asked || this.get("me");
+    if (!me) throw new Error("LINES_ME is not set. It's your GitHub login: Lines shows what waits for that person.");
+    this.set("me", me);
+    return me;
   }
   /** What people call the machine with the agents. */
   get box() {
@@ -305,6 +319,8 @@ export class Store {
   /** When the stored copy of an issue or PR was last updated on GitHub. */
   stamp = (id: string) => this.stamps.get(id);
   raw = (k: Key) => this.raws.get(k);
+  /** Finds the key of a stored record, however somebody wrote its repo. */
+  finder = () => finder(this.raws);
   links = (id: string) => this.linked.get(id);
   /** The ids of an issue's direct sub-issues. */
   below = (k: Key) =>
@@ -326,7 +342,8 @@ export class Store {
 
   /** What an order or an open to-do is about. GitHub's side of it has to stay in view, however long nobody touches it. */
   private tied(tasks: Task[]): Set<Key> {
-    const l = tasks.flatMap((t) => (t.state === "done" ? [] : [...t.gates, ...(t.after ?? afterIn(this.org, t, (k) => this.raws.has(k)))]));
+    const known = finder(this.raws);
+    const l = tasks.flatMap((t) => (t.state === "done" ? [] : [...t.gates, ...(t.after ?? afterIn(this.org, t, known))]));
     for (const o of this.orders()) l.push(o.first, o.next);
     return new Set(l.filter((k) => this.githubState(k) === "OPEN"));
   }
@@ -341,11 +358,12 @@ export class Store {
     }
     const { plans, items, team, reviewers: usual } = this.derived;
     const planOf = new Map(items.map((i) => [i.key, i.plan]));
+    const shown = finder(planOf);
     // A to-do moves along when the issue it comes from gets a plan.
     const tasks = saved.map((t) => ({
       ...t,
       plan: planOf.get(t.from ?? "") ?? t.plan,
-      after: t.after ?? afterIn(this.org, t, (k) => planOf.has(k)),
+      after: t.after ?? afterIn(this.org, t, shown),
     }));
     const questions = this.all<Question>("questions", 200);
     const open = new Set(items.filter((i) => (i.type === "issue" ? i.open : i.state === "open")).map((i) => i.key));

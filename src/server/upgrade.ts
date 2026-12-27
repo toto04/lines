@@ -21,6 +21,14 @@ const isUsed = (db: Database) => !!db.query("SELECT 1 FROM sqlite_master WHERE t
  */
 const names: Step = (db, h) => {
   const org = "PoliNetworkOrg";
+  // The file doesn't say what it is about, but the addresses in what GitHub answered do. A typo in the settings would give the
+  // whole database, and the jobs in it, to somebody else's organization.
+  const asked = h.org || org;
+  const owners = ownersIn(db);
+  if (owners.size && !owners.has(asked.toLowerCase()))
+    throw new Error(
+      `This database is about ${[...owners].join(" and ")}, and LINES_ORG says ${asked}. Correct LINES_ORG, or use another file (LINES_DB).`,
+    );
   if (h.org && h.org.toLowerCase() !== org.toLowerCase()) return;
   const layout: Layout = {
     plans: [
@@ -63,6 +71,15 @@ const names: Step = (db, h) => {
   for (const [k, v] of Object.entries({ org, me: "toto04", box: "Naydra", layout: JSON.stringify(layout) })) keep.run(k, v);
 };
 
+/** Whose repos the stored records are from. Quotes inside a text are escaped, so what people wrote can't look like this. */
+function ownersIn(db: Database): Set<string> {
+  const out = new Set<string>();
+  const rows = db.query(`SELECT json FROM gh WHERE json LIKE '%"url":"https://github.com/%'`).all() as { json: string }[];
+  for (const r of rows)
+    for (const m of r.json.matchAll(/"url":"https:\/\/github\.com\/([\w-]+)\//g)) out.add((m[1] as string).toLowerCase());
+  return out;
+}
+
 /** Only ever add to the end. */
 const STEPS: Step[] = [names];
 
@@ -82,14 +99,19 @@ function prepare(db: Database, path: string): { from: number; copy: string | nul
   return { from: at, copy };
 }
 
-/** Call it before anything else writes to the database. `tables` creates those that are missing, which every step can count on. */
-export function upgrade(db: Database, path: string, h: Hints, tables: () => void) {
+/**
+ * Call it before anything else writes to the database. `tables` creates those that are missing, which every step can count on.
+ * `settle` comes last. If it fails, the file stays as it was.
+ */
+export function upgrade<T>(db: Database, path: string, h: Hints, { tables, settle }: { tables: () => void; settle: () => T }): T {
   const { from, copy } = prepare(db, path);
+  let settled: T;
   try {
-    db.transaction(() => {
+    settled = db.transaction(() => {
       tables();
       for (const step of STEPS.slice(from)) step(db, h);
       if (version(db) !== STEPS.length) db.run(`PRAGMA user_version=${STEPS.length}`);
+      return settle();
     })();
   } catch (e) {
     // Nothing has changed, so the copy is worth nothing. A container that restarts again and again would fill the disk with them.
@@ -97,4 +119,5 @@ export function upgrade(db: Database, path: string, h: Hints, tables: () => void
     throw e;
   }
   if (copy) console.log(`The database is up to date now. The one from before is saved as ${copy}`);
+  return settled;
 }

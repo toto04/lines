@@ -92,6 +92,10 @@ interface Listed {
 const busy = ({ thread: t }: Shown) =>
   !!t.activeRunId || t.pendingRequestCount > 0 || !["completed", "failed", "error", "interrupted", "cancelled"].includes(t.status);
 
+/** The two ways git writes an address: ssh://git@github.com/acme/web.git and git@github.com:acme/web.git. */
+const ADDRESS = /^(https|ssh):\/\/(?:[^@/\s]+@)?(\w[\w.-]*)(?::\d+)?\/([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i;
+const SHORT_ADDRESS = /^()(?:[^@/:\s]+@)?(\w[\w.-]*):\/?([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/;
+const GITHUB = /^(?:www\.|ssh\.)?github\.com$/i;
 /** Where people keep their clones: ~/code/web, or ~/code/acme/web. */
 const PLACES = ["code", "projects", "src", "dev", "repos"];
 function usualRoots(): string[] {
@@ -129,27 +133,33 @@ export class T3 implements Threads {
     this.exec = o.exec ?? exec;
   }
 
-  /** A folder with the right name can be somebody else's repo, or a fork. */
+  /** A folder with the right name can be somebody else's repo, a fork, or a copy on another server. */
   private async isClone(path: string, repo: string): Promise<boolean> {
-    const from = await this.exec(["git", "-C", path, "remote", "get-url", "origin"]).catch(() => "");
-    const [, name] = /[:/]([^:/]+\/[^:/]+?)(?:\.git)?\/?$/.exec(from.trim()) ?? [];
-    return name?.toLowerCase() === `${this.org}/${repo}`.toLowerCase();
+    const from = (await this.exec(["git", "-C", path, "remote", "get-url", "origin"]).catch(() => "")).trim();
+    const [, scheme, host, name] = ADDRESS.exec(from) ?? SHORT_ADDRESS.exec(from) ?? [];
+    if (!host || name?.toLowerCase() !== `${this.org}/${repo}`.toLowerCase()) return false;
+    if (GITHUB.test(host)) return true;
+    // Somebody with two accounts has names of their own for GitHub in SSH's settings. Only SSH knows where they lead.
+    if (/https/i.test(scheme ?? "")) return false;
+    const ssh = await this.exec(["ssh", "-G", host]).catch(() => "");
+    return GITHUB.test(/^hostname (\S+)$/m.exec(ssh)?.[1] ?? "");
   }
+  /** The folders that have a repo's name, whatever is in them. */
+  private folders = (repo: string) => [...new Set(this.roots().map((r) => join(r, repo)))].filter((p) => existsSync(join(p, ".git")));
+  /** Null: T3 Code doesn't know this folder. */
+  private listed = (path: string): Promise<Listed[] | null> =>
+    this.exec(["t3", "thread", "list", "--project", path, "--json"]).then(
+      (out) => JSON.parse(out) as Listed[],
+      (e: Error) => {
+        if (/No T3 Code project matches/.test(e.message)) return null;
+        throw e;
+      },
+    );
   /** The first clone of the repo that T3 Code knows as a project. */
   private async project(repo: string): Promise<string> {
     const clones: string[] = [];
-    for (const path of this.roots().map((r) => join(r, repo)))
-      if (existsSync(join(path, ".git")) && (await this.isClone(path, repo))) clones.push(path);
-    for (const path of clones) {
-      const known = await this.exec(["t3", "thread", "list", "--project", path, "--json"]).then(
-        () => true,
-        (e: Error) => {
-          if (/No T3 Code project matches/.test(e.message)) return false;
-          throw e;
-        },
-      );
-      if (known) return path;
-    }
+    for (const path of this.folders(repo)) if (await this.isClone(path, repo)) clones.push(path);
+    for (const path of clones) if (await this.listed(path)) return path;
     throw new Refused(
       clones.length
         ? `Add ${clones[0]} as a project in T3 Code first.`
@@ -178,8 +188,19 @@ export class T3 implements Threads {
     return id;
   }
   async find(l: Lost) {
-    const where = l.repo ? await this.project(l.repo) : this.scratch;
-    const list = JSON.parse(await this.exec(["t3", "thread", "list", "--project", where, "--json"])) as Listed[];
+    const list: Listed[] = [];
+    if (l.repo) {
+      // In every folder it can be in: with another clone, or another version of this file, it may have started elsewhere. Only
+      // the run's id in the first message counts, so it does no harm to look into a folder where nothing would be started now.
+      const lists: Listed[][] = [];
+      for (const path of this.folders(l.repo)) {
+        const threads = await this.listed(path);
+        if (threads) lists.push(threads);
+      }
+      // Says what is missing.
+      if (!lists.length) await this.project(l.repo);
+      list.push(...lists.flat());
+    } else list.push(...(JSON.parse(await this.exec(["t3", "thread", "list", "--project", this.scratch, "--json"])) as Listed[]));
     const since = l.created ? +new Date(l.created) - SLACK : 0;
     const candidates = list.filter((t) => !t.parentThreadId && Date.parse(t.createdAt) >= since);
     const likely = (t: Listed) => t.title.trim() === l.title.trim();
