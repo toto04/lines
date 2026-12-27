@@ -3,11 +3,11 @@ import { afterAll, afterEach, beforeEach, describe, expect, setSystemTime, spyOn
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { env } from "../src/server/env";
+import { type Source, sourceOf } from "../src/server/github";
 import type { Raw } from "../src/server/raw";
 import { Store } from "../src/server/store";
 import { Syncer } from "../src/server/sync";
-import { issue, pull } from "./helpers";
+import { issue, pull, SETTINGS } from "./helpers";
 
 const T0 = +new Date("2026-06-01T08:00:00Z");
 const MIN = 60_000;
@@ -36,7 +36,7 @@ class FakeGitHub {
   private mine = () => Object.entries(this.repos).filter(([, r]) => !r.owner);
   private show = (name: string, r: Raw) => ({
     ...r,
-    repository: { name, isPrivate: !!this.repos[name]?.isPrivate, owner: { login: this.repos[name]?.owner ?? env.org } },
+    repository: { name, isPrivate: !!this.repos[name]?.isPrivate, owner: { login: this.repos[name]?.owner ?? SETTINGS.org } },
   });
   private records = (name: string) =>
     (this.repos[name]?.records ?? []).map((r) => this.show(name, r)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -78,7 +78,7 @@ class FakeGitHub {
             id: repo?.id ?? v.r,
             name: v.r,
             isPrivate: !!repo?.isPrivate,
-            owner: { login: repo?.owner ?? env.org },
+            owner: { login: repo?.owner ?? SETTINGS.org },
             [name]: this.page(list.filter(f), size, v.c),
           },
         },
@@ -123,16 +123,16 @@ class FakeGitHub {
 
 const dir = mkdtempSync(join(tmpdir(), "lines-"));
 afterAll(() => rmSync(dir, { recursive: true }));
-const was = { token: env.githubToken, skip: env.skipRepos, priv: env.privateRepos };
 let files = 0;
 let time = T0;
 let gh: FakeGitHub;
+let source: Source;
 let mocks: { mockRestore(): void }[] = [];
 beforeEach(() => {
   time = T0;
   setSystemTime(time);
   gh = new FakeGitHub();
-  env.githubToken = "made-up";
+  source = sourceOf({ org: SETTINGS.org, token: "made-up", skipRepos: [], privateRepos: false });
   mocks = [
     spyOn(globalThis, "fetch").mockImplementation(gh.fetch as never),
     spyOn(Bun, "sleep").mockResolvedValue(undefined),
@@ -142,14 +142,13 @@ beforeEach(() => {
 afterEach(() => {
   setSystemTime();
   for (const m of mocks) m.mockRestore();
-  Object.assign(env, { githubToken: was.token, skipRepos: was.skip, privateRepos: was.priv });
 });
 
 /** Lines after its first full read. */
 async function lines() {
   const path = join(dir, `${files++}.sqlite`);
-  const s = new Store(path, "me");
-  const sync = new Syncer(s);
+  const s = new Store(path, SETTINGS);
+  const sync = new Syncer(s, source);
   await sync.now();
   expect(s.sync.error).toBeNull();
   const x = {
@@ -164,7 +163,7 @@ async function lines() {
     /** The same keys in SQLite, in memory, and after a restart. */
     keys() {
       const rows = (s.db.query("SELECT key FROM gh ORDER BY key").all() as { key: string }[]).map((r) => r.key);
-      const again = new Store(path, "me");
+      const again = new Store(path, SETTINGS);
       for (const y of [s, again])
         expect(
           y
@@ -200,7 +199,7 @@ describe("what has left the scope goes", () => {
   const cases: [string, () => void][] = [
     ["deleted", () => delete gh.repos.api],
     ["moved to somebody else", () => Object.assign(gh.repos.api as Repo, { owner: "somebody" })],
-    ["skipped in the settings", () => Object.assign(env, { skipRepos: ["api"] })],
+    ["skipped in the settings", () => Object.assign(source, { skipRepos: ["api"] })],
     ["made private", () => Object.assign(gh.repos.api as Repo, { isPrivate: true })],
   ];
   for (const [how, change] of cases)
@@ -223,10 +222,10 @@ describe("what has left the scope goes", () => {
   test("private repositories, when the setting is taken back", async () => {
     base();
     Object.assign(gh.repos.api as Repo, { isPrivate: true });
-    env.privateRepos = true;
+    source.privateRepos = true;
     const x = await lines();
     expect(x.keys()).toEqual(ALL);
-    env.privateRepos = false;
+    source.privateRepos = false;
     await x.nextDay();
     expect(x.keys()).toEqual(WEB);
   });
@@ -246,7 +245,7 @@ describe("what has left the scope goes", () => {
   test("everything, when the settings leave every repository out", async () => {
     base();
     const x = await lines();
-    env.skipRepos = ["web", "api"];
+    source.skipRepos = ["web", "api"];
     await x.nextDay();
     expect(x.s.sync.error).toBeNull();
     expect(x.keys()).toEqual([]);
@@ -594,8 +593,8 @@ describe("a full read that isn't complete changes nothing", () => {
     });
 
   test("backoff starts when a slow failed full read ends", async () => {
-    const s = new Store(":memory:", "me");
-    const sync = new Syncer(s);
+    const s = new Store(":memory:", SETTINGS);
+    const sync = new Syncer(s, source);
     base();
     gh.spoil = (kind, a) => {
       if (kind !== "issues") return a;
@@ -711,8 +710,8 @@ test("what Lines keeps for itself outlives its issue", async () => {
 });
 
 test("a plan refresh waits for a full read of the same cache", async () => {
-  const s = new Store(":memory:", "me");
-  const sync = new Syncer(s);
+  const s = new Store(":memory:", SETTINGS);
+  const sync = new Syncer(s, source);
   const started = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();
   const order: string[] = [];

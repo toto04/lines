@@ -1,4 +1,5 @@
 /** What everything means. No drawing and no I/O: the server, the widgets, the MCP and the page all use this file. */
+import { type Org, orgOf } from "./org";
 import type {
   Action,
   Follow,
@@ -81,7 +82,7 @@ export const isActive = (r: Run) => ACTIVE.includes(r.state);
 
 /** It asked something and stands still until the user answers, in Lines or in T3 Code. */
 export const asks = (r: Run) => r.state === "question" || (r.state === "working" && r.waiting);
-/** Has a turn now, or gets one as soon as Naydra takes it. */
+/** Has a turn now, or gets one as soon as the dispatcher takes it. */
 const isBusy = (r: Run) => ["queued", "working", "question"].includes(r.state);
 /** Runs with an agent behind them. The others are a single step on GitHub. */
 const hasAgent = (r: Run) => r.kind !== "ask-review" && r.kind !== "rabbit-trigger";
@@ -105,9 +106,9 @@ export function pushedBy(r: Run, until: string, sha?: string): Run["pushed"] {
 const unanswered = (p: Pull, v: Review, t: Talk) => t.kind === "thread" && t.last !== p.author && (v.by === t.from || v.by === t.last);
 
 /** What an agent on something does right now, in a few words. */
-export function doing(r: Run): { tone: "asks" | "works" | "waits" | "watches"; text: string } {
+export function doing(r: Run, box: string): { tone: "asks" | "works" | "waits" | "watches"; text: string } {
   if (asks(r)) return { tone: "asks", text: "Agent needs your answer" };
-  if (r.state === "queued" || r.state === "scheduled") return { tone: "waits", text: "Agent waits for Naydra" };
+  if (r.state === "queued" || r.state === "scheduled") return { tone: "waits", text: `Agent waits for ${box}` };
   if (r.state === "watching") return { tone: "watches", text: r.pr ? "Agent watches it" : "Agent is done for now" };
   return {
     tone: "works",
@@ -132,6 +133,7 @@ export class Model {
   readonly tasks = new Map<string, Task>();
   readonly runs = new Map<string, Run>();
   readonly now: number;
+  readonly org: Org;
   readonly pulls: Pull[] = [];
   readonly issues: Issue[] = [];
   private openRoots = new Map<Key, OpenRoadmapRoot>();
@@ -151,6 +153,7 @@ export class Model {
 
   constructor(readonly w: World) {
     this.now = +new Date(w.now);
+    this.org = orgOf(w.org);
     for (const r of w.openRoots ?? []) this.openRoots.set(r.key, r);
     for (const p of w.plans) this.plans.set(p.id, p);
     for (const t of w.tasks) this.tasks.set(t.id, t);
@@ -560,7 +563,7 @@ export class Model {
     return p.head && p.head !== f.sha && p.head !== seen ? { from: seen ?? f.sha } : null;
   }
 
-  /** The agents on something, the one that matters most first: it asks, it works, it waits for Naydra, it watches. */
+  /** The agents on something, the one that matters most first: it asks, it works, it waits for its machine, it watches. */
   agentsOn(k: Key): Run[] {
     const rank = (r: Run) => (asks(r) ? 0 : r.state === "working" ? 1 : r.state === "watching" ? 3 : 2);
     const on = k.startsWith("run:") ? (r: Run) => `run:${r.id}` === k : (r: Run) => r.on === k || r.pr === k;
@@ -572,7 +575,7 @@ export class Model {
     const r = this.agentsOn(p.key).find((x) => x.pr === p.key && (x.kind === "review") === (n.act === "review"));
     if (!r) return null;
     if (asks(r)) return { on: AGENT, why: "needs your answer first" };
-    if (r.state === "queued" || r.state === "scheduled") return { on: AGENT, why: "starts when Naydra takes it" };
+    if (r.state === "queued" || r.state === "scheduled") return { on: AGENT, why: `starts when ${this.w.box} takes it` };
     if (r.state === "working") {
       if (n.act === "review") return { on: AGENT, why: "is reviewing it" };
       // More commits are coming, so it's too early to merge it or to ask somebody to read it.
@@ -882,7 +885,7 @@ export class Model {
       const why = landing
         ? "is done, and Lines looks for its pull request"
         : r.state === "queued"
-          ? "starts when Naydra takes it"
+          ? `starts when ${this.w.box} takes it`
           : r.kind === "review"
             ? "is reviewing it"
             : "is working on it";
@@ -1158,13 +1161,13 @@ export class Model {
 
   /** The brief an agent gets. The user can edit it before sending. */
   brief(kind: RunKind, k: Key): string {
-    const url = this.pull(k) ? keyUrl(k)?.replace("/issues/", "/pull/") : keyUrl(k);
+    const url = this.pull(k) ? this.org.url(k)?.replace("/issues/", "/pull/") : this.org.url(k);
     const at = url ? `${k} (${url})` : k;
     const p = this.pull(k);
     if (kind === "review")
-      return `Review ${at} and post your findings on the pull request, the way you usually do for me. Read the existing comments first, including CodeRabbit's, and don't repeat them. Don't merge.`;
+      return `Review ${at} and post your findings on the pull request, the way you usually do for me. Read the existing comments first${p?.rabbit ? ", including CodeRabbit's," : ""} and don't repeat them. Don't merge.`;
     if (kind === "look-after")
-      return `Look after ${at} for me until it can be merged: open review comments from CodeRabbit and the team, failing checks, conflicts. Keep its scope as it is.`;
+      return `Look after ${at} for me until it can be merged: open review comments from ${p?.rabbit ? "CodeRabbit and the team" : "the team"}, failing checks, conflicts. Keep its scope as it is.`;
     if (kind === "rabbit-fix")
       return `Handle CodeRabbit's ${plural(p?.rabbit?.open ?? 0, "open comment")} on ${at}. Check each one against the code. Fix the valid ones, push to the pull request's branch and resolve their threads. For the ones that are wrong, answer with one short reason and resolve them. Run the project's checks before pushing. Don't merge.`;
     if (kind === "rabbit-trigger") return `Comment "${rabbitCommand(p)}" on ${at}.`;
@@ -1229,23 +1232,6 @@ export class Model {
       },
     };
   }
-}
-
-export function keyUrl(k: Key): string | null {
-  const m = /^([\w.-]+)#(\d+)$/.exec(k);
-  // GitHub redirects /issues/N to /pull/N when N is a pull request.
-  return m ? `https://github.com/PoliNetworkOrg/${m[1]}/issues/${m[2]}` : null;
-}
-
-/** The PR or issue a plain GitHub link points to. Links to a comment or a file lead further than Lines can. */
-export function thingIn(url: string): Key | null {
-  const m = /^https:\/\/github\.com\/PoliNetworkOrg\/([\w.-]+)\/(?:pull|issues)\/(\d+)\/?$/i.exec(url);
-  return m ? `${m[1]}#${m[2]}` : null;
-}
-/** The PR a GitHub link points to, if it's one of the organization's. */
-export function pullIn(url: string): Key | null {
-  const m = /^https:\/\/github\.com\/PoliNetworkOrg\/([\w.-]+)\/pull\/(\d+)(?:[/?#]|$)/i.exec(url);
-  return m ? `${m[1]}#${m[2]}` : null;
 }
 
 export const rabbitCommand = (p?: Pull) => (p?.rabbit?.state === "paused" ? "@coderabbitai resume" : "@coderabbitai review");

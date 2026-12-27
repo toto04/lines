@@ -1,6 +1,7 @@
 {
   "name": "lines",
   "private": true,
+  "license": "UNLICENSED",
   "type": "module",
   "scripts": {
     "dev": "bun --watch src/server/index.ts",

@@ -130,7 +130,8 @@ export function PlanMap({ id, all }: { id: string; all: boolean }) {
           <g key={b.name}>
             {i > 0 && <path className="band" d={`M14 ${b.y - 9}H${L.W - 14}`} />}
             <text className="lane" x="16" y={b.y + 23}>
-              {b.name === "polinetwork-cd" ? "pn-cd" : b.name}
+              {m.org.short(b.name, 12) !== b.name && <title>{b.name}</title>}
+              {m.org.short(b.name, 12)}
             </text>
           </g>
         ))}
@@ -168,7 +169,7 @@ export function PlanMap({ id, all }: { id: string; all: boolean }) {
               data-key={k}
               tabIndex={0}
               role="button"
-              aria-label={[m.title(k), agent && doing(agent).text, others.length > 0 && onIt(others)].filter(Boolean).join(", ")}
+              aria-label={[m.title(k), agent && doing(agent, m.w.box).text, others.length > 0 && onIt(others)].filter(Boolean).join(", ")}
               onClick={() => select(k)}
               onKeyDown={(e) => e.key === "Enter" && select(k)}
             >

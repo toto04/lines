@@ -2,7 +2,8 @@
 import type { ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { type Model, thingIn } from "../../shared/logic";
+import type { Model } from "../../shared/logic";
+import { type Org, perOrg } from "../../shared/org";
 import { select, useModel } from "../state";
 import { cx } from "./bits";
 
@@ -12,7 +13,7 @@ interface Node {
   url?: string;
   children?: Node[];
 }
-const REF = /(?<![\w/#.-])(?:PoliNetworkOrg\/)?([A-Za-z][\w.-]*#\d+)\b/g;
+const REF = perOrg((org) => new RegExp(String.raw`(?<![\w/#.-])(?:${org.pattern}/)?([A-Za-z][\w.-]*#\d+)\b`, "gi"));
 
 /** Turns `repo#12` into a link when Lines knows it, and keeps line breaks like GitHub's comments do. */
 const refs = (m: Model) => () => (tree: Node) => {
@@ -20,7 +21,7 @@ const refs = (m: Model) => () => (tree: Node) => {
     value.split("\n").flatMap((line, i): Node[] => {
       const out: Node[] = i ? [{ type: "break" }] : [];
       let at = 0;
-      for (const x of line.matchAll(REF)) {
+      for (const x of line.matchAll(REF(m.org))) {
         const k = x[1] as string;
         if (!m.byKey.has(k)) continue;
         out.push(
@@ -44,8 +45,8 @@ const refs = (m: Model) => () => (tree: Node) => {
 };
 
 /** Agents write these addresses, and a broken one must not take the page down. */
-function keyIn(href: string) {
-  if (!href.startsWith("#now/")) return thingIn(href);
+function keyIn(org: Org, href: string) {
+  if (!href.startsWith("#now/")) return org.thing(href);
   try {
     return decodeURIComponent(href.slice(5));
   } catch {
@@ -55,7 +56,7 @@ function keyIn(href: string) {
 
 function Link({ href = "", children }: { href?: string; children?: ReactNode }) {
   const m = useModel();
-  const inside = keyIn(href);
+  const inside = keyIn(m.org, href);
   const known = inside && m.byKey.has(inside);
   return (
     <a

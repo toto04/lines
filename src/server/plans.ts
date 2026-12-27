@@ -1,9 +1,9 @@
 /** `lines_plan`: how an agent sets up a plan, and what it hears about the links that are still missing on GitHub. */
 import { z } from "zod";
-import { COLORS, type ColorName } from "../../config/plans";
 import { age, type Model, plural } from "../shared/logic";
 import type { Key, Plan, PlanSetup } from "../shared/types";
 import { mentions, planId } from "./derive";
+import { COLORS, type ColorName } from "./layout";
 import { type RawIssue, rawKey } from "./raw";
 import { Conflict, NotFound, type Store } from "./store";
 
@@ -158,8 +158,8 @@ function missing(store: Store, m: Model, roots: Key[]): string[] {
     const r = store.raw(k);
     if (r?.__typename !== "Issue") continue;
     const [repo, n] = k.split("#");
-    const how = `gh api -X POST repos/PoliNetworkOrg/${repo}/issues/${n}/sub_issues -F sub_issue_id=$(gh api repos/PoliNetworkOrg/<repo>/issues/<number> --jq .id)`;
-    const named = mentions(r, issues, (r.body?.match(TASK) ?? []).join("\n")).filter((x) => !inside.has(x));
+    const how = `gh api -X POST repos/${store.org.name}/${repo}/issues/${n}/sub_issues -F sub_issue_id=$(gh api repos/${store.org.name}/<repo>/issues/<number> --jq .id)`;
+    const named = mentions(store.org, r, issues, (r.body?.match(TASK) ?? []).join("\n")).filter((x) => !inside.has(x));
     if (named.length)
       out.push(
         `${k} lists ${named.join(", ")}, but ${named.length === 1 ? "it isn't a sub-issue" : "they aren't sub-issues"} of it. For each: ${how}`,
@@ -170,12 +170,12 @@ function missing(store: Store, m: Model, roots: Key[]): string[] {
     const r = store.raw(k);
     if (r?.__typename !== "Issue" || r.state !== "OPEN" || roots.includes(k)) return [];
     const linked = new Set(r.blockedBy.nodes.flatMap((b) => (b ? rawKey(b) : [])));
-    const says = mentions(r, issues, (r.body?.match(BLOCKED) ?? []).join("\n"));
+    const says = mentions(store.org, r, issues, (r.body?.match(BLOCKED) ?? []).join("\n"));
     return says.filter((b) => !linked.has(b) && !roots.includes(b) && m.isOpen(b)).map((b) => `${k} by ${b}`);
   });
   if (loose.length)
     out.push(
-      `${plural(loose.length, "blocker")} only written in the text: ${loose.join(", ")}. If they are real, for each: gh api -X POST repos/PoliNetworkOrg/<repo>/issues/<number>/dependencies/blocked_by -F issue_id=$(gh api repos/PoliNetworkOrg/<blocker's repo>/issues/<blocker's number> --jq .id)`,
+      `${plural(loose.length, "blocker")} only written in the text: ${loose.join(", ")}. If they are real, for each: gh api -X POST repos/${store.org.name}/<repo>/issues/<number>/dependencies/blocked_by -F issue_id=$(gh api repos/${store.org.name}/<blocker's repo>/issues/<blocker's number> --jq .id)`,
     );
   return out;
 }

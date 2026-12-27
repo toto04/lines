@@ -2,16 +2,19 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
-import { COMMIT_SHA, keyUrl, listed, type Model, pullIn } from "../shared/logic";
+import { COMMIT_SHA, listed, type Model } from "../shared/logic";
+import { perOrg } from "../shared/org";
 import type { Key, Pull, Run, Task } from "../shared/types";
 import { afterIn } from "./derive";
 import { checkPlan, PlanInput, setUpPlan } from "./plans";
 import { Conflict, NotFound, type Store } from "./store";
 
-const INSTRUCTIONS = `Lines is the user's overview of PoliNetwork's work: pull requests, issues, plans, and things to do outside GitHub. What you write here appears in their app at once, so use it instead of long chat messages.
+const instructions = (
+  org: string,
+) => `Lines is the user's overview of the work of ${org} on GitHub: pull requests, issues, plans, and things to do outside GitHub. What you write here appears in their app at once, so use it instead of long chat messages.
 
 - Start with lines_context to see an item's plan, what it blocks, open to-dos and what other agents already noted.
-- lines_todo: something only a person can do or decide (ask the Direttivo, check with a real account, run something in production). One to-do per action. Include a message ready to send when somebody has to be asked. Check lines_context first so you don't add one twice. If its order with a merge matters, always say so: "gates" for the pull requests that mustn't be merged before it, "after" for those that have to be merged first. The user sees it next to the merge button only then. So open your pull request first, then add the to-do.
+- lines_todo: something only a person can do or decide (ask the board, check with a real account, run something in production). One to-do per action. Include a message ready to send when somebody has to be asked. Check lines_context first so you don't add one twice. If its order with a merge matters, always say so: "gates" for the pull requests that mustn't be merged before it, "after" for those that have to be merged first. The user sees it next to the merge button only then. So open your pull request first, then add the to-do.
 - lines_merge_order: two or more open pull requests that should be merged one after the other, because they conflict, change the same thing, or one builds on the other. GitHub shows each of them as ready, so the user can't know. Call it as soon as you find out, not only in a comment or your report, and also if another agent works on the other one.
 - lines_plan: whenever you create or reorganise a roadmap, link its issues on GitHub first (sub-issues, and "blocked by" for their order), then call this with the roadmap issue. It gives the plan a short name, a colour and its scopes, and tells you which links are still missing. Use it too when a plan of somebody else looks wrong.
 - lines_note: a fact worth keeping about an item, or progress on long work. Not every step.
@@ -37,7 +40,7 @@ function context(m: Model, k: Key) {
   const need = i.type === "pull" ? m.status(i) : null;
   return {
     key: k,
-    url: keyUrl(k),
+    url: m.org.url(k),
     title: i.title,
     author: i.author,
     plan: plan && { id: plan.id, name: plan.name, root: plan.root, finished: m.finished(plan.id) ?? undefined },
@@ -90,6 +93,7 @@ function mergeOrder(m: Model, p: Pull) {
   return { before: before.map(about), justMerged: landed.map((x) => about(x.key)), after: after.map(about) };
 }
 
+const PULLS = perOrg((org) => new RegExp(String.raw`(?:github\.com/${org.pattern}/([\w.-]+)/pull/|([\w.-]+)?#)(\d+)\b`, "gi"));
 /** The other open pull requests that a report puts in an order with its own, although Lines knows nothing about one. */
 function unsaid(m: Model, pr: Key, summary: string): Key[] {
   // One that has just been opened may not be in Lines yet. That's when a report about it is most likely.
@@ -98,7 +102,7 @@ function unsaid(m: Model, pr: Key, summary: string): Key[] {
   const found = new Set<Key>();
   for (const line of summary.split(/\n|(?<=[.!?])\s/)) {
     if (!/\b(before|after|first|second|order|conflicts?|once)\b/i.test(line)) continue;
-    for (const [, link, repo, n] of line.matchAll(/(?:github\.com\/PoliNetworkOrg\/([\w.-]+)\/pull\/|([\w.-]+)?#)(\d+)\b/gi)) {
+    for (const [, link, repo, n] of line.matchAll(PULLS(m.org))) {
       const k = `${link ?? repo ?? own}#${n}`;
       if (k !== pr && m.pull(k) && m.isOpen(k) && !m.between(pr, k) && !m.leads(pr, k) && !m.leads(k, pr)) found.add(k);
     }
@@ -124,7 +128,7 @@ interface Hooks {
   look: (root: Key) => Promise<void>;
 }
 function build(store: Store, { poke, look }: Hooks): McpServer {
-  const s = new McpServer({ name: "lines", version: "1.0.0" }, { instructions: INSTRUCTIONS });
+  const s = new McpServer({ name: "lines", version: "1.0.0" }, { instructions: instructions(store.org.name) });
   const ok = (v: unknown) => ({ content: [{ type: "text" as const, text: typeof v === "string" ? v : JSON.stringify(v, null, 1) }] });
   /** Mistakes an agent can correct come back as text, not as a protocol error. */
   const safe =
@@ -152,7 +156,7 @@ function build(store: Store, { poke, look }: Hooks): McpServer {
     const both = t.gates.find((k) => t.after?.includes(k));
     if (both) throw new Conflict(`${both} can't be in both: "gates" is merged after this to-do, "after" before it.`);
     const m = store.model();
-    const after = t.after ?? afterIn(t, (k) => m.byKey.has(k));
+    const after = t.after ?? afterIn(store.org, t, (k) => m.byKey.has(k));
     for (const g of t.gates)
       for (const a of after)
         if (m.leads(g, a, id && `task:${id}`))
@@ -202,7 +206,11 @@ function build(store: Store, { poke, look }: Hooks): McpServer {
       inputSchema: {
         run,
         title: z.string().min(4).max(120).describe('Starts with a verb: "Choose which group signals we may use"'),
-        who: z.string().min(2).max(40).describe('Who has to act or answer: "You" (the user), "Direttivo", "DPO", a GitHub login'),
+        who: z
+          .string()
+          .min(2)
+          .max(40)
+          .describe('Who has to act or answer: "You" (the user), a name or role such as "Board", a GitHub login'),
         why: z.string().max(160).describe("Why it matters or what it holds up, in one line"),
         detail: z
           .string()
@@ -222,11 +230,7 @@ function build(store: Store, { poke, look }: Hooks): McpServer {
           .describe(
             "PRs that have to be merged before this can be done, also if it waits for their deployment. It stays off the user's list until then, and comes up right after the merge",
           ),
-        message: z
-          .string()
-          .max(4000)
-          .optional()
-          .describe("Text ready to send to whoever has to be asked, in their language (Italian for the Direttivo)"),
+        message: z.string().max(4000).optional().describe("Text ready to send to whoever has to be asked, in the language they use"),
       },
     },
     safe(async (a: NewTodo) => {
@@ -461,7 +465,7 @@ function build(store: Store, { poke, look }: Hooks): McpServer {
             state: "working",
           });
         }
-        const wrote = r.kind === "review" ? null : (a.pr ?? a.links.map((l) => pullIn(l.url)).find((x) => x !== null));
+        const wrote = r.kind === "review" ? null : (a.pr ?? a.links.map((l) => store.org.pull(l.url)).find((x) => x !== null));
         const done = store.report(r.id, {
           summary: a.summary,
           links: a.links,

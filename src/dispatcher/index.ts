@@ -1,4 +1,5 @@
 /** Runs on plain Node as well as Bun: no dependencies, only syntax Node can strip, and imports with their extension. */
+import { hostname } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Dispatcher, type Lines, Unreachable } from "./dispatch.ts";
 import { GitHub } from "./github.ts";
@@ -11,7 +12,9 @@ const need = (k: string) => {
   return v;
 };
 const base = need("LINES_URL").replace(/\/$/, "");
-const org = process.env.LINES_ORG ?? "PoliNetworkOrg";
+/** What the page calls this machine: the name you give it, or else what it calls itself. */
+const box = process.env.LINES_BOX?.trim();
+const called = new URLSearchParams(box ? { name: box } : { host: hostname().replace(/\.(local|lan|home)$/i, "") });
 const headers = {
   authorization: `Bearer ${need("LINES_AGENT_TOKEN")}`,
   "content-type": "application/json",
@@ -41,14 +44,17 @@ const lines: Lines = {
   // Lines keeps back what a version can't do yet: 2 can wake agents and ask for reviews, 3 can assign and settle. 4 checks
   // the PR head for automatic review requests. 5 says when it begins something, so Lines doesn't have to guess what
   // happened to it.
-  poll: () => api("poll?v=5"),
+  poll: () => api(`poll?v=5&${called}`),
   attempt: async (id, asks, previous, observed) => (await api<{ go: boolean }>("attempt", { id, asks, previous, ...observed })).go,
   unclear: async (id, how) => void (await api("sent", { id, unclear: how })),
   update: async (u) => void (await api("update", u)),
   sent: async (id, busy, error, reviewBase) => void (await api("sent", { id, busy, error, reviewBase })),
 };
-const gh = new GitHub(org, exec);
-const d = new Dispatcher(lines, new T3(), gh.comment, gh.defaultBranch, gh.askReview, gh.assign, gh.readReviewPull, gh);
+function start(org: string) {
+  const gh = new GitHub(org, exec);
+  return new Dispatcher(lines, new T3({ org }), gh.comment, gh.defaultBranch, gh.askReview, gh.assign, gh.readReviewPull, gh);
+}
+let d: Dispatcher | undefined;
 console.log(`Dispatcher: ${base} → T3 Code`);
 // Optional: the Lines MCP server for the agents on this machine, at http://127.0.0.1:<port>/mcp.
 const port = process.env.LINES_MCP_PORT;
@@ -57,7 +63,11 @@ let looked = 0;
 let wait = 0;
 for (;;) {
   try {
-    const { jobs, watch } = await lines.poll();
+    const { jobs, watch, org } = await lines.poll();
+    if (!d) {
+      if (!org) throw new Error("Lines doesn't say which organization it is about, so it's older than this dispatcher. Update the server");
+      d = start(org);
+    }
     await d.batch(jobs);
     // Only now: a job that fails is tried again after longer and longer waits, which gives T3 Code time to restart.
     wait = 0;

@@ -518,7 +518,7 @@ describe("a database from before", () => {
     old.close();
     // Twice, because the second start finds what the first one added.
     for (let i = 0; i < 2; i++) {
-      const s = new Store(path, "me");
+      const s = new Store(path, { me: "me" });
       const w = s.world();
       expect(ids(s.activeRuns())).toEqual(["works"]);
       expect(ids(w.runs)).not.toContain("missing-state");

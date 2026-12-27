@@ -621,6 +621,7 @@ test("a wake passes on the first commit of its round only if it's from right bef
 describe("the T3 Code commands", () => {
   const t3 = (o: { status?: string; run?: string; messages?: { role: string; text: string }[]; error?: string }) =>
     new T3({
+      org: "Acme",
       exec: async () => {
         if (o.error) throw new Error(o.error);
         const thread = { status: o.status ?? "completed", activeRunId: null, latestRunId: o.run, pendingRequestCount: 0 };

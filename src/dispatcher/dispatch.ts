@@ -1,10 +1,10 @@
-/** Takes jobs from Lines and gives them to T3 Code. It connects outward only, so Naydra needs no open port. */
+/** Takes jobs from Lines and gives them to T3 Code. It connects outward only, so its machine needs no open port. */
 import type { Job, Watched } from "../server/app";
 import { Refused, type Seen } from "./outcome.ts";
 import { signature, type Threads } from "./t3.ts";
 
 export interface Lines {
-  poll(): Promise<{ jobs: Job[]; watch: Watched[] }>;
+  poll(): Promise<{ jobs: Job[]; watch: Watched[]; org?: string }>;
   /**
    * Puts an attempt on record right before it's made. False: it isn't wanted any more. `asks`: the message may answer a
    * question that T3 Code won't show in history.
@@ -392,7 +392,7 @@ export class Dispatcher {
   }
 
   private launchFailed(j: Job, error: string) {
-    return this.lines.update({ run: j.run, state: "failed", error: `Naydra couldn't start the agent. ${error}` });
+    return this.lines.update({ run: j.run, state: "failed", error: `The agent couldn't be started. ${error}` });
   }
 
   /** False: not now. The user may still be talking to it, or this T3 Code can't settle threads yet. */

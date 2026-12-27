@@ -7,15 +7,23 @@ import { Refused } from "../src/dispatcher/outcome";
 import { exec, T3 } from "../src/dispatcher/t3";
 
 const root = mkdtempSync(join(tmpdir(), "lines-"));
-for (const r of ["web", "docs"]) mkdirSync(join(root, r, ".git"), { recursive: true });
+/** "tools" has the name of one of our repos, but it is somebody else's. */
+const ORIGIN: Record<string, string> = {
+  web: "git@github.com:Acme/web.git\n",
+  docs: "https://github.com/acme/docs\n",
+  tools: "https://github.com/NotAcme/tools.git\n",
+};
+for (const r of Object.keys(ORIGIN)) mkdirSync(join(root, r, ".git"), { recursive: true });
 afterAll(() => rmSync(root, { recursive: true }));
 
 const calls: { cmd: string; stdin?: string }[] = [];
 const t3 = new T3({
+  org: "Acme",
   roots: [root],
   scratch: "/scratch",
   exec: async (cmd, stdin) => {
     const c = cmd.join(" ");
+    if (c.includes("remote get-url")) return ORIGIN[cmd[2]?.split("/").at(-1) ?? ""] ?? "";
     calls.push({ cmd: c, stdin });
     if (c.includes("thread list")) {
       if (c.includes("docs")) throw new Error("No T3 Code project matches that path");
@@ -48,7 +56,8 @@ test("runs without a repo go to the scratch project", async () => {
 });
 test("says what to do when T3 Code doesn't know the repo", async () => {
   expect(t3.launch({ title: "T", message: "M", repo: "docs", run: "r3" })).rejects.toThrow(`Add ${root}/docs as a project`);
-  expect(t3.launch({ title: "T", message: "M", repo: "nope", run: "r4" })).rejects.toThrow("Clone nope");
+  expect(t3.launch({ title: "T", message: "M", repo: "nope", run: "r4" })).rejects.toThrow("Clone Acme/nope");
+  expect(t3.launch({ title: "T", message: "M", repo: "tools", run: "r5" })).rejects.toThrow("Clone Acme/tools");
 });
 test("finds the thread of a run by its first message, not by its title alone", async () => {
   const brief = (run: string) => message({ type: "launch", id: run, run, text: "Do it" });
@@ -74,9 +83,11 @@ test("finds the thread of a run by its first message, not by its title alone", a
   const looked: string[] = [];
   const threads = (list: object[]) =>
     new T3({
+      org: "Acme",
       roots: [root],
       scratch: "/scratch",
       exec: async (cmd) => {
+        if (cmd[0] === "git") return ORIGIN.web ?? "";
         if (cmd[2] === "list") return JSON.stringify(list);
         looked.push(cmd[3] as string);
         return JSON.stringify({ thread: {}, messages: says[cmd[3] as string] });
@@ -106,6 +117,7 @@ test("settles, and says when this T3 Code can't yet", async () => {
   expect(calls.at(-1)?.cmd).toBe("t3 thread settle th1");
   const says = (text: string) =>
     new T3({
+      org: "Acme",
       exec: async () => {
         throw new Error(text);
       },
@@ -121,6 +133,7 @@ test("an error is the end of what a command prints, because T3 Code puts its hel
 test("knows a refused start from one that may have happened", async () => {
   const start = (text: string) =>
     new T3({
+      org: "Acme",
       scratch: "/scratch",
       exec: async () => {
         throw new Error(text);

@@ -43,7 +43,7 @@ Make another one, `widgets`, when the iPhone and Mac widgets exist, so you can r
 
 ## 5. Start it
 
-1. Set the variables from `.env.example` in Portainer's stack settings, or in an `.env` file next to `compose.yml`. `LINES_PORT` picks the port on the host (3000 if you leave it out).
+1. Set the variables from `.env.example` in Portainer's stack settings, or in an `.env` file next to `compose.yml`. `LINES_ORG` and `LINES_ME` are only needed when the database is new. `LINES_PORT` picks the port on the host (3000 if you leave it out).
 2. Start the container. If GHCR refuses the image, make the package public in its settings on GitHub.
 3. In the tunnel, add the public hostname `lines.tommasomorganti.com` → `http://<Nayru>:<LINES_PORT>`. If cloudflared shares a Docker network with Lines, use `http://lines:3000` instead.
 4. Open the site. The first sync takes about a minute.
@@ -58,7 +58,7 @@ curl -s https://lines.tommasomorganti.com/api/widget \
 
 ## 6. Naydra
 
-The box needs three secrets: the service token's ID and secret, and `LINES_AGENT_TOKEN`. They go into the box repo's encrypted secrets file, never into a chat or a commit. Its `lines` role runs the dispatcher and gives every agent the MCP server through a local address, so the secrets stay in one file.
+The box needs three secrets: the service token's ID and secret, and `LINES_AGENT_TOKEN`. They go into the box repo's encrypted secrets file, never into a chat or a commit. Its `lines` role runs the dispatcher (`LINES_BOX` gives the box a name on the page, if the hostname isn't nice enough) and gives every agent the MCP server through a local address, so the secrets stay in one file.
 
 No T3 Code token is needed. The dispatcher uses the `t3 thread` command as the same user.
 

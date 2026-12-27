@@ -1,7 +1,8 @@
 import { motion } from "motion/react";
 import type { MouseEvent, Ref } from "react";
 import { flushSync } from "react-dom";
-import { age, connected, isActive, type Model, pullIn, refText } from "../../shared/logic";
+import { age, connected, isActive, type Model, refText } from "../../shared/logic";
+import { atStart } from "../../shared/org";
 import type { Action, Run } from "../../shared/types";
 import { select, send, set, useModel, useUI } from "../state";
 import { Answers, Chain, countdown, cx, Flow, flow, Item, Md, Mini, Section, Sign, useNow } from "../ui/bits";
@@ -18,19 +19,19 @@ export const KIND: Record<Run["kind"], string> = {
   work: "Work",
   custom: "Task",
 };
-const FACE: Record<Run["state"], [Action, string]> = {
+const faces = (box: string): Record<Run["state"], [Action, string]> => ({
   question: ["agent", "Needs an answer"],
   reported: ["agent", "Reported back"],
   working: ["wait", "Working"],
   watching: ["wait", "Watching"],
-  queued: ["wait", "Waiting for Naydra"],
+  queued: ["wait", `Waiting for ${box}`],
   scheduled: ["wait", "Scheduled"],
   failed: ["fix", "Couldn’t do it"],
   cancelled: ["stop", "Cancelled"],
-};
+});
 /** What a run looks like now, as an action and two or three words. */
-export const face = (r: Run): [Action, string] =>
-  r.waiting ? ["agent", "Needs you in T3 Code"] : r.unsure ? ["agent", "May have worked"] : FACE[r.state];
+export const face = (r: Run, box: string): [Action, string] =>
+  r.waiting ? ["agent", "Needs you in T3 Code"] : r.unsure ? ["agent", "May have worked"] : faces(box)[r.state];
 
 /** The pull request a run opened or takes care of, with what it needs now. */
 export function PullLine({ m, k }: { m: Model; k: string }) {
@@ -54,13 +55,13 @@ export function RunCard({ r, plain, ref }: { r: Run; plain?: boolean; ref?: Ref<
   const m = useModel();
   const now = useNow(r.state === "scheduled" ? 1000 : 60_000);
   const q = m.question(r.id);
-  const [act, label] = q ? FACE.question : face(r);
+  const [act, label] = q ? faces(m.w.box).question : face(r, m.w.box);
   const p = r.pr ? m.pull(r.pr) : undefined;
   const mine = p?.author === m.w.me;
   const resume =
     !isActive(r) && !!r.thread && p?.state === "open" && !p.outside && (r.kind === "review" || mine) && r.kind !== "ask-review";
   // The pull request has its own line.
-  const links = r.links.filter((l) => !r.pr || pullIn(l.url) !== r.pr);
+  const links = r.links.filter((l) => !r.pr || m.org.pull(l.url) !== r.pr);
   const order = (path: string, body?: unknown) => (e: MouseEvent) => {
     e.stopPropagation();
     void send(`runs/${r.id}/${path}`, body);
@@ -205,7 +206,7 @@ export function Agents() {
           <Icon n="agent" />
         </div>
         <div>
-          <h1>Agents on Naydra</h1>
+          <h1>Agents on {m.w.box}</h1>
           <p>
             {link.on
               ? busy.length
@@ -216,9 +217,9 @@ export function Agents() {
                 : "Not connected yet. What you send waits here."}
             {link.on &&
               (link.old
-                ? " Naydra runs an older version: agents aren’t woken and nobody is asked for a review until it updates."
+                ? ` ${atStart(m.w.box)} runs an older version: agents aren’t woken and nobody is asked for a review until it updates.`
                 : link.behind
-                  ? " Naydra runs an older version: issues aren’t assigned to you and threads stay open in T3 Code until it updates."
+                  ? ` ${atStart(m.w.box)} runs an older version: issues aren’t assigned to you and threads stay open in T3 Code until it updates.`
                   : "")}
           </p>
         </div>
@@ -304,7 +305,7 @@ export function Agents() {
               <Flow>
                 {old.map((r) => (
                   <Item key={r.id}>
-                    <Mini k={`run:${r.id}`} act={face(r)[0]}>
+                    <Mini k={`run:${r.id}`} act={face(r, m.w.box)[0]}>
                       {KIND[r.kind]}: {r.title}
                     </Mini>
                   </Item>

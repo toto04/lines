@@ -33,7 +33,7 @@ export interface Job {
   thread?: string;
   /** For `launch` and `find`: the thread can't be older than this. */
   created?: string;
-  /** When Naydra last began it, if it did. How often, and if the thread showed a question then. */
+  /** When the dispatcher last began it, if it did. How often, and if the thread showed a question then. */
   tried?: string;
   tries?: number;
   asks?: boolean;
@@ -282,9 +282,10 @@ export function createApp(o: AppOptions) {
     return [...out, ...last];
   }
 
-  async function poll(signal: AbortSignal, version: string) {
-    if (signal.aborted) return { jobs: [], watch: [] };
-    store.heard(version);
+  async function poll(signal: AbortSignal, version: string, called: { name?: string; host?: string }) {
+    const org = store.org.name;
+    if (signal.aborted) return { org, jobs: [], watch: [] };
+    store.heard(version, Date.now(), called);
     const clientVersion = Number(version);
     store.withdrawWakes();
     let list = jobs(clientVersion);
@@ -300,7 +301,7 @@ export function createApp(o: AppOptions) {
         const t = setTimeout(end, o.pollMs ?? 25_000);
         signal.addEventListener("abort", end, { once: true });
       });
-      if (signal.aborted) return { jobs: [], watch: [] };
+      if (signal.aborted) return { org, jobs: [], watch: [] };
       store.withdrawWakes();
       list = jobs(clientVersion);
     }
@@ -308,6 +309,7 @@ export function createApp(o: AppOptions) {
     const delivering = new Set(messages.map((x) => x.thread));
     const held = new Set(messages.filter((x) => heldMessage(clientVersion, x)).map((x) => x.thread));
     return {
+      org,
       jobs: list,
       watch: store
         .activeRuns()
@@ -404,7 +406,7 @@ export function createApp(o: AppOptions) {
       if (p?.state !== "open") throw new Conflict("Only open pull requests can be reviewed");
       if (!LOGIN.test(who) || !m.w.team.includes(who)) throw new Conflict(`${who || "Nobody"} isn't on the team`);
       if (who === p.author) throw new Conflict("The author can't review their own pull request");
-      if (m.w.dispatcher.old) throw new Conflict("Naydra has to update its dispatcher first");
+      if (m.w.dispatcher.old) throw new Conflict(`The dispatcher on ${m.w.box} has to be updated first`);
       return store.addRun({ kind: b.kind, on: b.on, title: p.title, brief: who, reviewRequest: "manual" });
     }
     const brief = b.brief?.trim() || (b.on ? m.brief(b.kind, b.on) : "");
@@ -499,7 +501,10 @@ export function createApp(o: AppOptions) {
     if (at === "GET /api/widget") return json(store.model().widget());
     if (url.pathname.startsWith("/api/dispatch/")) {
       only("agent");
-      if (at === "GET /api/dispatch/poll") return json(await poll(req.signal, url.searchParams.get("v") ?? "1"));
+      if (at === "GET /api/dispatch/poll") {
+        const q = url.searchParams;
+        return json(await poll(req.signal, q.get("v") ?? "1", { name: q.get("name") ?? "", host: q.get("host") ?? "" }));
+      }
       if (at === "POST /api/dispatch/attempt") {
         const { id, asks, previous, priorComments, threadRun } = await read(req, Body.attempt);
         return json({ go: store.attempt(id, asks ?? false, previous, { priorComments, threadRun }) });
@@ -542,7 +547,7 @@ export function createApp(o: AppOptions) {
         if (isCommand(r) && p.state === "failed" && blind && !refused(p.error ?? "")) return json(r);
         // It was given up because nobody knew, and now somebody does.
         const late = !!r.unsure && r.state === "failed" && !!p.state;
-        // The agent can ask or report before Naydra has registered its thread.
+        // The agent can ask or report before the dispatcher has registered its thread.
         if ((!isActive(r) && !late) || r.state === "watching" || (r.state === "question" && p.state === "working"))
           return json(
             store.updateRun(run, {

@@ -2,7 +2,7 @@
 
 The plan for taking Lines from one person's dashboard to something any GitHub organization can use. PoliNetwork is the first one, on Nayru until it has proven itself.
 
-Status: nothing here is built yet. [How it should feel](#how-it-should-feel) is agreed, and everything else follows from it.
+Status: [phase 1](#1-no-names-in-the-code) is built, the rest isn't. [How it should feel](#how-it-should-feel) is agreed, and everything else follows from it.
 
 ## What Lines is, and isn't
 
@@ -118,7 +118,7 @@ This table is a budget. A new row needs a good reason.
 | The machine's name          | everybody   | "Agents"                        | its hostname                                    |
 | Folders to look for repos   | everybody   | `lines-box`                     | the projects that T3 Code knows                 |
 
-What is there today and goes away: `GITHUB_TOKEN`, `LINES_ME`, `LINES_ORG`, `LINES_AUTH=access`, `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `LINES_EMAILS`, `LINES_AGENT_TOKEN`, `LINES_WIDGET_TOKEN`, `LINES_WEBHOOK_SECRET`, `LINES_SKIP_REPOS`, both Access service tokens, and `config/plans.ts`.
+What is there today and goes away: `GITHUB_TOKEN`, `LINES_ME`, `LINES_ORG`, `LINES_AUTH=access`, `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `LINES_EMAILS`, `LINES_AGENT_TOKEN`, `LINES_WIDGET_TOKEN`, `LINES_WEBHOOK_SECRET`, `LINES_SKIP_REPOS`, and both Access service tokens.
 
 CodeRabbit needs no setting. Its buttons appear once it has written on a pull request.
 
@@ -168,7 +168,7 @@ One SQLite file, as today.
 | `mine`                       | key becomes person and item                                                                    |
 | `tasks`                      | `who` becomes `assignee` (a login or nobody) and `asks` ("Direttivo", or nobody)               |
 | `orders`                     | `runs` stays on the server. `ignored` says who                                                 |
-| `plans`                      | takes over what `config/plans.ts` holds                                                        |
+| `plans`                      | stays as it is. Layout and names of plans from before phase 1 are in `kv`                      |
 | `kv`                         | settings, and the App's keys                                                                   |
 
 - `who` means two things today: who does it, and who has to answer. They have to be apart before anybody can take a to-do.
@@ -228,12 +228,12 @@ Each phase is released on its own, and `lines.tommasomorganti.com` keeps working
 
 Nothing changes for you.
 
-- [ ] Version numbers and a safety copy for the database.
-- [ ] The organization comes from one instance object that is passed around, not from `env`. The GitHub links, the mentions and the briefs use it.
-- [ ] `config/plans.ts` moves into the database. Repos without a group get their own.
-- [ ] "Naydra" becomes the box's name, and "PoliNetwork" the organization's.
-- [ ] CodeRabbit's buttons hide where it isn't used.
-- [ ] The README says that all rights are reserved for now, and `package.json` says `UNLICENSED`.
+- [x] Version numbers and a safety copy for the database.
+- [x] The organization comes from one instance object that is passed around, not from `env`. The GitHub links, the mentions and the briefs use it.
+- [x] `config/plans.ts` moves into the database (`layout` in `kv`). Repos without a group get their own.
+- [x] "Naydra" becomes the box's name, and "PoliNetwork" the organization's.
+- [x] CodeRabbit's buttons hide where it isn't used.
+- [x] The README says that all rights are reserved for now, and `package.json` says `UNLICENSED`.
 
 **Done when** Lines runs against another organization with one setting changed, and nothing on the page mentions PoliNetwork or Naydra.
 

@@ -22,7 +22,7 @@ export function parseWorld(text: string): World {
   const record = (v: unknown) => v !== null && typeof v === "object" && !Array.isArray(v);
   if (
     !w ||
-    typeof w.me !== "string" ||
+    ![w.org, w.box, w.me].every((x) => typeof x === "string") ||
     !Number.isFinite(Date.parse(w.now)) ||
     !Number.isFinite(Date.parse(w.awaySince)) ||
     !Number.isFinite(w.version) ||

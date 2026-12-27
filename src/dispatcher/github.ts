@@ -119,7 +119,8 @@ export class GitHub {
 
   assign = async (repo: string, number: number, who: string) => {
     const login = await this.me();
-    if (login.toLowerCase() !== who.toLowerCase()) throw new Error(`Naydra is signed in to GitHub as ${login}, not as ${who}`);
+    if (login.toLowerCase() !== who.toLowerCase())
+      throw new Error(`The GitHub CLI next to the dispatcher is signed in as ${login}, not as ${who}`);
     const path = `repos/${this.org}/${repo}/issues/${number}/assignees`;
     const now = await this.exec(["gh", "api", "--method", "POST", path, "-f", `assignees[]=${login}`, "--jq", ".assignees[].login"]);
     // GitHub says yes and leaves out whoever can't be assigned.

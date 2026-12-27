@@ -669,7 +669,7 @@ describe("threads in T3 Code", () => {
     expect(x.s.outbox().map((o) => o.type)).toEqual(["wake"]);
     const heard = x.thread(run).heard.length;
     x.version = 1;
-    expect(await x.lines.poll()).toEqual({ jobs: [], watch: [] });
+    expect(await x.lines.poll()).toEqual({ org: "Acme", jobs: [], watch: [] });
     x.end(k, "MERGED");
     await x.tick();
     expect(x.s.getRun(run)).toMatchObject({ state: "reported", follow: null });
@@ -906,7 +906,7 @@ describe("when Naydra and Lines cross", () => {
       x.restart();
       await answer(x);
       x.version = 4;
-      expect(await x.lines.poll()).toEqual({ jobs: [], watch: [] });
+      expect(await x.lines.poll()).toEqual({ org: "Acme", jobs: [], watch: [] });
       x.version = 5;
       for (let i = 0; i < 2; i++) await x.tick(1);
       expect(answers(t)).toHaveLength(1);
@@ -2731,7 +2731,7 @@ describe("pull requests that go in one after the other", () => {
     expect(await x.mcp("lines_report", { run: a.id, summary })).toContain(`It mentions ${b}`);
     await say(x, [a.k, b], { run: a.id });
     expect(await x.mcp("lines_report", { run: a.id, summary })).not.toContain("It mentions");
-    const link = `https://github.com/PoliNetworkOrg/${b.replace("#", "/pull/")}`;
+    const link = `https://github.com/Acme/${b.replace("#", "/pull/")}`;
     expect(await x.mcp("lines_report", { title: "New", pr: "web#99", summary: `Merge this after ${link}.` })).toContain(`It mentions ${b}`);
     // Its own pull request can be too new for Lines.
     expect(await x.mcp("lines_report", { title: "New", pr: "web#99", summary: `Opened it. Merge it after ${b}.` })).toContain(

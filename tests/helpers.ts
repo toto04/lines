@@ -1,5 +1,7 @@
+import type { Layout } from "../src/server/layout";
 import { LATEST, type RawIssue, type RawPull, type RawReview } from "../src/server/raw";
 import { Store } from "../src/server/store";
+import { orgOf } from "../src/shared/org";
 
 const day = (n: number) => new Date(Date.now() - n * 864e5).toISOString();
 const ref = (k: string) => ({ number: Number(k.split("#")[1]), repository: { name: k.split("#")[0] as string } });
@@ -149,8 +151,28 @@ export function pull(
 }
 export const LIMITED = "<!-- rate limited by coderabbit.ai -->\n**Next included review available in 59 minutes.**";
 
+export const SETTINGS = { org: "Acme", me: "me" };
+export const ORG = orgOf(SETTINGS.org);
+/** An organization that has given some of its plans and repos names. */
+export const LAYOUT: Layout = {
+  plans: [
+    { id: "people", name: "People", code: "PE", color: "people", roots: ["admin#146"], scopes: ["people"] },
+    { id: "assoc", name: "Associations", code: "AS", color: "assoc", roots: ["admin#235", "admin#207"], scopes: ["associations"] },
+    { id: "groups", name: "Group search", code: "GS", color: "groups", roots: ["backend#45"], scopes: ["groups"] },
+    { id: "webeep", name: "WeBeep Sync", code: "WB", color: "webeep", repos: ["webeep-sync"] },
+    { id: "projects", name: "Projects", code: "PJ", color: "projects", roots: ["admin#80"], scopes: ["projects", "progetti"] },
+  ],
+  groups: [
+    { id: "web", name: "Website", code: "WE", repos: ["web"] },
+    { id: "platform", name: "Backend platform", code: "BE", repos: ["backend"] },
+    { id: "other", name: "Everything else", code: "OT", repos: ["*"] },
+  ],
+};
+
 export function store(...raw: (RawIssue | RawPull)[]) {
-  const s = new Store(":memory:", "me");
+  const s = new Store(":memory:", SETTINGS);
+  s.set("box", "Naydra");
+  s.set("layout", JSON.stringify(LAYOUT));
   // Tests start without the imported to-dos.
   s.db.run("DELETE FROM tasks");
   s.saveRaw(raw);

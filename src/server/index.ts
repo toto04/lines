@@ -2,12 +2,17 @@ import { resolve } from "node:path";
 import { createApp } from "./app";
 import { auth } from "./auth";
 import { checkEnv, env } from "./env";
+import { sourceOf } from "./github";
 import { Store } from "./store";
 import { Syncer } from "./sync";
 
 checkEnv();
-const store = new Store(env.db, env.me);
-const syncer = new Syncer(store);
+const store = new Store(env.db, { org: env.org, me: env.me });
+const syncer = new Syncer(
+  store,
+  sourceOf({ org: store.org.name, token: env.githubToken, skipRepos: env.skipRepos, privateRepos: env.privateRepos }),
+  env.pollSeconds,
+);
 const app = createApp({
   store,
   auth: auth(),
@@ -24,7 +29,7 @@ const server = Bun.serve({
   idleTimeout: 0,
   fetch: app,
 });
-console.log(`Lines on http://${server.hostname}:${server.port} (${store.size} issues and PRs stored)`);
+console.log(`Lines for ${store.org.name} on http://${server.hostname}:${server.port} (${store.size} issues and PRs stored)`);
 syncer.start();
 
 // The server is the container's first process, which ignores these signals unless it asks for them. Docker would wait 30

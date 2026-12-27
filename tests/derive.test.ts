@@ -2,9 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { afterIn, derive, excerpt, liftTime, shortTitle, warning } from "../src/server/derive";
 import { Model } from "../src/shared/logic";
 import type { Pull } from "../src/shared/types";
-import { issue, LIMITED, pull, store } from "./helpers";
+import { issue, LAYOUT, LIMITED, ORG, pull, store } from "./helpers";
 
-const get = (raws: Parameters<typeof derive>[0], k: string) => derive(raws).items.find((i) => i.key === k) as Pull;
+const get = (raws: Parameters<typeof derive>[0], k: string) =>
+  derive(raws, { org: ORG, layout: LAYOUT }).items.find((i) => i.key === k) as Pull;
 
 test("a pull request goes to the plan of the issue it closes, then to its scope, mentions and repo", () => {
   const raws = [
@@ -26,12 +27,12 @@ test("a pull request goes to the plan of the issue it closes, then to its scope,
   ]);
 });
 test("an issue with sub-issues becomes a plan without any setup", () => {
-  const d = derive([issue("web#1", { title: "[Epic] New shop roadmap", subs: 3 }), issue("web#2", { parent: "web#1" })]);
+  const d = derive([issue("web#1", { title: "[Epic] New shop roadmap", subs: 3 }), issue("web#2", { parent: "web#1" })], { org: ORG });
   expect(d.plans.find((p) => p.id === "web-1")).toMatchObject({ name: "New shop", code: "NS", road: true, root: "web#1" });
   expect(d.items.map((i) => [i.key, i.plan])).toEqual([["web#2", "web-1"]]);
 });
 test("parents that point at each other don't hang", () => {
-  expect(derive([issue("web#1", { parent: "web#2" }), issue("web#2", { parent: "web#1" })]).items).toHaveLength(2);
+  expect(derive([issue("web#1", { parent: "web#2" }), issue("web#2", { parent: "web#1" })], { org: ORG }).items).toHaveLength(2);
 });
 test("an old open blocker still blocks", () => {
   const s = store(
@@ -44,7 +45,7 @@ test("an old open blocker still blocks", () => {
 });
 test("CodeRabbit's states", () => {
   const r = (rabbit: Parameters<typeof pull>[1] extends infer T ? (NonNullable<T> extends { rabbit?: infer R } ? R : never) : never) =>
-    get([pull("web#1", { rabbit })], "web#1").rabbit;
+    get([pull("web#1", { rabbit }), pull("web#2", { rabbit: { title: "Finished" } })], "web#1").rabbit;
   expect(r({ title: "Finished" })).toMatchObject({ state: "clean", open: 0, stale: false });
   expect(r({ title: "Finished", open: 2, resolved: 1 })).toMatchObject({ state: "found", open: 2, total: 3 });
   expect(r({ title: "Review paused", resolved: 1 })).toMatchObject({ state: "paused", stale: true });
@@ -61,32 +62,32 @@ test("texts", () => {
   expect(liftTime("Next review available in **1 hour and 5 minutes**.", "2026-01-01T00:00:00Z")).toBe("2026-01-01T01:05:00.000Z");
   expect(liftTime("nothing here", "2026-01-01T00:00:00Z")).toBeNull();
   expect(shortTitle("feat(web)!: add a map")).toBe("Add a map");
-  expect(excerpt("# Title\n\n<!-- x -->\nCloses #3\n\nThis changes how the menu is drawn. And more.")).toBe(
+  expect(excerpt(ORG, "# Title\n\n<!-- x -->\nCloses #3\n\nThis changes how the menu is drawn. And more.")).toBe(
     "This changes how the menu is drawn.",
   );
-  expect(warning("> [!CAUTION]\n> Might break things\n> badly\n\nok")).toBe("Might break things badly");
+  expect(warning(ORG, "> [!CAUTION]\n> Might break things\n> badly\n\nok")).toBe("Might break things badly");
 });
 
 describe("what a to-do comes after, when only its text says so", () => {
   const after = (o: Partial<Record<"title" | "why" | "detail", string>>, gates: string[] = []) =>
-    afterIn({ title: "Do it", why: "", detail: "", gates, ...o }, (k) => k !== "web#404");
+    afterIn(ORG, { title: "Do it", why: "", detail: "", gates, ...o }, (k) => k !== "web#404");
   test("the ways agents write it", () => {
     expect(after({ detail: "After backend#1 is deployed:\n\n1. Do this" })).toEqual(["backend#1"]);
-    expect(after({ detail: "Once https://github.com/PoliNetworkOrg/web/pull/2 is merged and deployed, tag it." })).toEqual(["web#2"]);
+    expect(after({ detail: "Once https://github.com/Acme/web/pull/2 is merged and deployed, tag it." })).toEqual(["web#2"]);
     expect(after({ title: "Release 0.1.1 after polinet.cc#61 is live" })).toEqual(["polinet.cc#61"]);
     expect(after({ why: "Only when web#2 and admin#3 are merged" })).toEqual(["web#2", "admin#3"]);
     expect(after({ detail: "After merging backend#1, turn it on" })).toEqual(["backend#1"]);
     expect(after({ detail: "After `web#2` is deployed: go" })).toEqual(["web#2"]);
-    expect(after({ detail: "After **[web#2](https://github.com/PoliNetworkOrg/web/pull/2)** is merged, go" })).toEqual(["web#2"]);
+    expect(after({ detail: "After **[web#2](https://github.com/Acme/web/pull/2)** is merged, go" })).toEqual(["web#2"]);
     for (const detail of [
       "**After web#2 is merged:** go",
-      "After [#2](https://github.com/PoliNetworkOrg/web/pull/2) is merged, go",
-      "After [this](https://github.com/PoliNetworkOrg/web/pull/2/files#top) is merged, go",
-      "After <https://github.com/PoliNetworkOrg/web/pull/2> is merged, go",
+      "After [#2](https://github.com/Acme/web/pull/2) is merged, go",
+      "After [this](https://github.com/Acme/web/pull/2/files#top) is merged, go",
+      "After <https://github.com/Acme/web/pull/2> is merged, go",
       "#2 first.\nAfter web#2 is merged, go",
     ])
       expect([detail, after({ detail })]).toEqual([detail, ["web#2"]]);
-    expect(after({ detail: "Once [the text](https://github.com/PoliNetworkOrg/web/pull/2) is live, go" })).toEqual(["web#2"]);
+    expect(after({ detail: "Once [the text](https://github.com/Acme/web/pull/2) is live, go" })).toEqual(["web#2"]);
     expect(after({ detail: "Once you’re back, wait until PR web#2 is finally in production." })).toEqual(["web#2"]);
   });
   test("what doesn't mean it", () => {

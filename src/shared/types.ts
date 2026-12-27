@@ -21,7 +21,7 @@ export interface Plan {
   color?: string;
 }
 
-/** What an agent has set for a plan. Everything else comes from GitHub and config/plans.ts. */
+/** What an agent has set for a plan. Everything else comes from GitHub and the layout (see src/server/layout.ts). */
 export interface PlanSetup {
   /** The plan's id. */
   id: string;
@@ -146,7 +146,7 @@ export interface Task {
   title: string;
   why: string;
   detail: string;
-  /** Who has to act or answer: "You", "Direttivo", "DPO", a login… */
+  /** Who has to act or answer: "You", "Board", "Legal", a login… */
   who: string;
   kind: "decide" | "hand";
   plan: string;
@@ -227,7 +227,7 @@ export interface Run {
   brief: string;
   state: RunState;
   notBefore: string | null;
-  /** For one that starts with a wake: how it was before, in case that is taken back before Naydra starts it. */
+  /** For one that starts with a wake: how it was before, in case that is taken back before the dispatcher starts it. */
   was?: { brief: string; follow: Follow | null };
   /** T3 Code thread. */
   thread: string | null;
@@ -242,15 +242,15 @@ export interface Run {
   links: { label: string; url: string }[];
   error: string | null;
   seen: boolean;
-  /** When Lines told Naydra to settle its thread in T3 Code. Empty again when the thread gets a new message. */
+  /** When Lines told the dispatcher to settle its thread in T3 Code. Empty again when the thread gets a new message. */
   settled?: string | null;
   /** When its last turn started, if Lines woke it, and when it ended. Commits in between can be anybody's: see `pushed`. */
   woken?: string;
   ended?: string;
-  /** When Naydra last began a launch or a command for GitHub, and how often it tried or looked for it. */
+  /** When the dispatcher last began a launch or a command for GitHub, and how often it tried or looked for it. */
   tried?: string | null;
   tries?: number;
-  /** When Naydra said it posted the CodeRabbit command. */
+  /** When the dispatcher said it posted the CodeRabbit command. */
   posted?: string | null;
   /** Matching GitHub comments already present before this CodeRabbit command. */
   priorComments?: string[];
@@ -294,6 +294,10 @@ export interface OpenRoadmapRoot {
 }
 
 export interface World {
+  /** The organization on GitHub that all of this is about. */
+  org: string;
+  /** What the user calls the machine with their agents. */
+  box: string;
   /** Whose dashboard this is. */
   me: string;
   now: string;

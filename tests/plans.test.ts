@@ -3,11 +3,12 @@ import { createApp } from "../src/server/app";
 import { derive, planCode, planName } from "../src/server/derive";
 import { type Raw, rawKey } from "../src/server/raw";
 import type { Store } from "../src/server/store";
-import { issue, pull, store } from "./helpers";
+import { issue, LAYOUT, ORG, pull, store } from "./helpers";
 
 const day = (n: number) => new Date(Date.now() - n * 864e5).toISOString();
 const plan = (s: Store, id: string) => s.model().plans.get(id);
-const homes = (raws: Raw[], team?: string[]) => Object.fromEntries(derive(raws, team).items.map((i) => [i.key, i.plan]));
+const homes = (raws: Raw[], team?: string[]) =>
+  Object.fromEntries(derive(raws, { org: ORG, layout: LAYOUT, team }).items.map((i) => [i.key, i.plan]));
 
 /** `github`: what a fresh look finds. */
 function agent(s: Store, github: Raw[] | "down" = []) {
@@ -58,7 +59,7 @@ describe("what a plan is called and holds", () => {
   test("a tag, a scope or a line that says so puts work in a plan, by the team only", () => {
     const more = [
       issue("web#1", { title: "[Switches · Docs] Explain them", author: "anna" }),
-      issue("web#2", { body: "Follow-up to PoliNetworkOrg/backend#307.", author: "anna" }),
+      issue("web#2", { body: "Follow-up to Acme/backend#307.", author: "anna" }),
       issue("web#3", { title: "[Switches] Buy my course", author: "stranger" }),
       issue("web#4", { body: "This looks like backend#307.", author: "anna" }),
       pull("web#5", { title: "feat(switches): add one" }),
@@ -79,8 +80,8 @@ describe("what a plan is called and holds", () => {
   test("a plan whose issue is closed stays, with the colour it had", () => {
     const a = issue("web#1", { title: "Old", subs: 3, created: day(90) });
     const kid = issue("web#2", { parent: "web#1", open: false });
-    const before = derive([...switches, a, kid]).plans;
-    const after = derive([...switches, issue("web#1", { title: "Old", subs: 3, created: day(90), open: false }), kid]).plans;
+    const before = derive([...switches, a, kid], { org: ORG }).plans;
+    const after = derive([...switches, issue("web#1", { title: "Old", subs: 3, created: day(90), open: false }), kid], { org: ORG }).plans;
     expect(after.map((p) => [p.id, p.color])).toEqual(before.map((p) => [p.id, p.color]));
     expect(after.find((p) => p.id === "web-1")?.rootOpen).toBe(false);
   });
@@ -139,7 +140,7 @@ describe("lines_plan", () => {
     await set({ plan: "backend#306" });
     expect(s.setups()).toEqual([]);
   });
-  test("changes a plan from the config, one without an issue too", async () => {
+  test("changes a plan from the layout, one without an issue too", async () => {
     const s = store(issue("admin#80", { subs: 1 }), issue("admin#81", { parent: "admin#80" }), issue("webeep-sync#1"));
     const { set } = agent(s);
     await set({ plan: "admin#80", name: "Projects portal" });
@@ -152,7 +153,7 @@ describe("lines_plan", () => {
       title: "[Switches] Roadmap: x",
       body: "See web#8.\n- [ ] 1. auth#123: a\n- [x] 2. backend#307: b",
     });
-    const loose = [issue("auth#123"), issue("backend#307", { body: "Blocked by PoliNetworkOrg/auth#123." }), issue("web#8")];
+    const loose = [issue("auth#123"), issue("backend#307", { body: "Blocked by Acme/auth#123." }), issue("web#8")];
     const s = store(root, ...loose);
     const first = JSON.parse((await agent(s).set({ plan: "backend#306", color: "rose" })).text);
     expect(first.plan).toStartWith("Not a plan yet");
@@ -162,7 +163,7 @@ describe("lines_plan", () => {
     const linked = [
       { ...root, subIssues: { totalCount: 2 } },
       issue("auth#123", { parent: "backend#306" }),
-      issue("backend#307", { parent: "backend#306", body: "Blocked by PoliNetworkOrg/auth#123." }),
+      issue("backend#307", { parent: "backend#306", body: "Blocked by Acme/auth#123." }),
     ];
     const then = JSON.parse((await agent(s, linked).set({ plan: "backend#306" })).text);
     expect(then.plan).toMatchObject({ name: "Switches", color: "rose" });

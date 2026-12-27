@@ -354,7 +354,7 @@ const Runs = ({ m, k }: { m: Model; k: Key }) => {
     <Block title="Agents on this">
       {l.map((r) => (
         <Mini key={r.id} k={`run:${r.id}`} act={r.state === "watching" ? "wait" : r.state === "failed" && !r.unsure ? "fix" : "agent"}>
-          {KIND[r.kind]}: {face(r)[1]}
+          {KIND[r.kind]}: {face(r, m.w.box)[1]}
         </Mini>
       ))}
     </Block>
@@ -711,7 +711,7 @@ function IssueBody({ i }: { i: Issue }) {
   // With an open pull request, that is the news. Without one, the agent is all there is.
   const [act, title, why]: [Action, string, string] =
     agent && st !== "pr" && st !== "done"
-      ? [asks(agent) ? "agent" : "wait", doing(agent).text, `handed over ${age(agent.created, m.now)}`]
+      ? [asks(agent) ? "agent" : "wait", doing(agent, m.w.box).text, `handed over ${age(agent.created, m.now)}`]
       : left
         ? [left.act, left.verb, left.why]
         : B[st];

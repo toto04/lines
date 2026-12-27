@@ -1,6 +1,7 @@
 /** Turns GitHub's data into items with a plan, a CodeRabbit state and a short text. Pure functions. */
-import { MIN_SUB_ISSUES, type PlanConfig, ROADS, SPARE_COLORS, STREAMS } from "../../config/plans";
+import { type Org, perOrg } from "../shared/org";
 import type { Finding, Item, Key, OpenRoadmapRoot, Plan, PlanSetup, Pull, Rabbit, RabbitState, Review, Talk, Task } from "../shared/types";
+import { DEPS, type Layout, MIN_SUB_ISSUES, NO_LAYOUT, OTHER, type PlanConfig, SPARE_COLORS } from "./layout";
 import { LATEST, type Raw, type RawIssue, type RawPull, type RawThread, rawKey } from "./raw";
 
 const RABBIT = "coderabbitai";
@@ -17,25 +18,27 @@ export function shortTitle(t: string): string {
   return s ? s[0]?.toUpperCase() + s.slice(1) : t;
 }
 
-const ONE = String.raw`(?:https://github\.com/PoliNetworkOrg/[\w.-]+/(?:pull|issues)/\d+|[\w.-]+#\d+)`;
-const SOME = String.raw`((?:(?:both|the|pull requests?|prs?)\s+){0,2}${ONE}(?:(?:\s*,\s*|\s*,?\s+and\s+)${ONE})*)`;
 /** "is not merged", "isn't merged", "never deployed": the opposite of what it waits for. */
 const NOT = String.raw`(?:not|never|no|cannot)\b|\w+n[’']t\b`;
 /** "don't wait until …", "not after …" */
 const FREE = String.raw`(?<!(?:\bnot|n[’']t|\bnever|\bno need to)\s+)`;
 /** "after backend#1 is merged and deployed", "once you merge backend#1". The names have to stand right there, or it's about something else. */
-const AFTER = [
-  new RegExp(
-    String.raw`${FREE}\b(?:after|once|when|wait (?:until|for))\s+${SOME}\s+(?:(?!${NOT})[\w’']+\s+){0,3}(?:merged|deployed|live|released|production)\b`,
-    "gi",
-  ),
-  new RegExp(String.raw`${FREE}\b(?:after|once|when)\s+(?:you\s+)?(?:merg|deploy|releas)\w*\s+${SOME}`, "gi"),
-];
+const AFTER = perOrg((org) => {
+  const one = String.raw`(?:https://github\.com/${org.pattern}/[\w.-]+/(?:pull|issues)/\d+|[\w.-]+#\d+)`;
+  const some = String.raw`((?:(?:both|the|pull requests?|prs?)\s+){0,2}${one}(?:(?:\s*,\s*|\s*,?\s+and\s+)${one})*)`;
+  return [
+    new RegExp(
+      String.raw`${FREE}\b(?:after|once|when|wait (?:until|for))\s+${some}\s+(?:(?!${NOT})[\w’']+\s+){0,3}(?:merged|deployed|live|released|production)\b`,
+      "gi",
+    ),
+    new RegExp(String.raw`${FREE}\b(?:after|once|when)\s+(?:you\s+)?(?:merg|deploy|releas)\w*\s+${some}`, "gi"),
+  ];
+});
 /**
  * What a to-do comes after, when only its text says so: "After backend#316 is deployed: …". Only the title, the reason and
  * what stands before the first step count. A condition inside one step doesn't hold up the others.
  */
-export function afterIn(t: Pick<Task, "title" | "why" | "detail" | "gates">, known: (k: Key) => boolean): Key[] {
+export function afterIn(org: Org, t: Pick<Task, "title" | "why" | "detail" | "gates">, known: (k: Key) => boolean): Key[] {
   const intro = t.detail.split(/^\s*(?:(?:\d+[.)]|[-*+]|#+)\s|```)/m)[0] ?? "";
   // `web#2`, **web#2** and [web#2](…) are the same as web#2. A link with other words, or only #2, is where it leads.
   const text = [t.title, t.why, intro]
@@ -45,7 +48,7 @@ export function afterIn(t: Pick<Task, "title" | "why" | "detail" | "gates">, kno
     )
     .replace(/[`*<>]/g, "");
   const out = new Set<Key>();
-  for (const said of AFTER.flatMap((r) => [...text.matchAll(r)].map((m) => m[1] ?? "")))
+  for (const said of AFTER(org).flatMap((r) => [...text.matchAll(r)].map((m) => m[1] ?? "")))
     for (const m of said.matchAll(/([\w.-]+)(?:\/(?:pull|issues)\/|#)(\d+)/gi)) {
       const k = `${m[1]}#${m[2]}`;
       if (known(k) && !t.gates.includes(k)) out.add(k);
@@ -73,15 +76,16 @@ export const planId = (root: Key) => root.replace("#", "-").toLowerCase();
 const scopeOf = (title: string) => (/^\w+\(([^)]+)\)/.exec(title)?.[1] ?? /^\[([^\]·|:/]+)/.exec(title)?.[1])?.trim().toLowerCase();
 
 /** The first real sentence of a description. */
-export function excerpt(body: string | null): string {
+export function excerpt(org: Org, body: string | null): string {
   const b = (body ?? "").replace(/<!--[\s\S]*?-->|```[\s\S]*?```|<details>[\s\S]*?<\/details>/g, "");
   for (const raw of b.split("\n")) {
     if (/^\s*([#>|<!\-*[]|\d+\.|closes|fixes|part of|stacked|depends)/i.test(raw)) continue;
-    const l = raw
-      .trim()
-      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-      .replace(/[`*]/g, "")
-      .replaceAll("PoliNetworkOrg/", "");
+    const l = org.plain(
+      raw
+        .trim()
+        .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+        .replace(/[`*]/g, ""),
+    );
     if (l.length < 25) continue;
     const s = /^.{25,230}?[.!?](?=\s|$)/.exec(l);
     return s?.[0] ?? (l.length < 230 ? l : `${l.slice(0, 225).replace(/\s\S*$/, "")}…`);
@@ -90,16 +94,10 @@ export function excerpt(body: string | null): string {
 }
 
 /** The first caution or warning box in a description. */
-export function warning(body: string | null): string | null {
+export function warning(org: Org, body: string | null): string | null {
   const m = /\[!(?:CAUTION|WARNING)\][^\n]*((?:\n>[^\n]*)+)/.exec((body ?? "").replaceAll("\r", ""));
-  return (
-    m?.[1]
-      ?.replace(/\n>\s*#*/g, " ")
-      .replace(/\s+/g, " ")
-      .replaceAll("PoliNetworkOrg/", "")
-      .trim()
-      .slice(0, 260) || null
-  );
+  const text = m?.[1]?.replace(/\n>\s*#*/g, " ").replace(/\s+/g, " ");
+  return (text && org.plain(text).trim().slice(0, 260)) || null;
 }
 
 /** "Next included review available in 1 hour and 5 minutes" counts from the comment's last edit. */
@@ -245,12 +243,18 @@ export function reviewers(raws: Raw[], team: string[]): { team: string[]; review
   };
 }
 
-const MENTION = /(?:github\.com\/PoliNetworkOrg\/([\w.-]+)\/(?:issues|pull)\/(\d+))|(?:(?:PoliNetworkOrg\/)?([A-Za-z][\w.-]*))?#(\d+)/g;
+const MENTION = perOrg(
+  (org) =>
+    new RegExp(
+      String.raw`(?:github\.com/${org.pattern}/([\w.-]+)/(?:issues|pull)/(\d+))|(?:(?:${org.pattern}/)?([A-Za-z][\w.-]*))?#(\d+)`,
+      "gi",
+    ),
+);
 /** Every PR and issue that a text of `of` names, in order. */
-export function mentions(of: Raw, known: { has(k: Key): boolean }, text = of.body): Key[] {
+export function mentions(org: Org, of: Raw, known: { has(k: Key): boolean }, text = of.body): Key[] {
   const self = rawKey(of);
   const out = new Set<string>();
-  for (const [, a, b, c, d] of (text ?? "").matchAll(MENTION)) {
+  for (const [, a, b, c, d] of (text ?? "").matchAll(MENTION(org))) {
     const k = `${a ?? c ?? of.repository.name}#${b ?? d}`;
     if (k !== self && known.has(k)) out.add(k);
   }
@@ -258,24 +262,61 @@ export function mentions(of: Raw, known: { has(k: Key): boolean }, text = of.bod
 }
 /** Lines like "Part of backend#306" and "Follow-up to admin#80" say it outright. */
 const PART_OF = /^\W*(?:part of|follow[- ]?up (?:to|of|for)|continues)\b[^\n]*/gim;
-const partOf = (r: Raw, known: { has(k: Key): boolean }) => mentions(r, known, (r.body?.match(PART_OF) ?? []).join("\n"));
+const partOf = (org: Org, r: Raw, known: { has(k: Key): boolean }) => mentions(org, r, known, (r.body?.match(PART_OF) ?? []).join("\n"));
 
+/** Whether anybody has set CodeRabbit up here. Without it, nothing on the page should speak of it. */
+const usesRabbit = (raws: Raw[]) =>
+  raws.some(
+    (r) =>
+      r.__typename === "PullRequest" &&
+      ([...some(r.latestReviews), ...some(r.comments ?? { nodes: [] })].some((x) => login(x) === RABBIT) || rabbit(r).state !== "none"),
+  );
+
+/** "live-audience" is "Live audience". */
+const repoName = (repo: string) => {
+  const s = repo.replace(/[-_]+/g, " ").trim();
+  return s ? s[0]?.toUpperCase() + s.slice(1) : repo;
+};
+/** The groups for work that no plan has, in the order the page shows them, and which one a repo's work goes to. */
+function groupsOf(raws: Raw[], layout: Layout, whole: ReadonlyMap<string, string>) {
+  const byRepo = new Map(layout.groups.flatMap((p) => (p.repos ?? []).map((r) => [r, p.id] as const)));
+  const rest = byRepo.get("*");
+  const own = rest
+    ? []
+    : [...new Set(raws.map((r) => r.repository.name))]
+        .filter((r) => !byRepo.has(r) && !whole.has(r))
+        .sort((a, b) => a.localeCompare(b))
+        .map((r): PlanConfig => ({ id: `repo:${r}`, name: repoName(r), code: planCode(r), repos: [r] }));
+  for (const p of own) for (const r of p.repos ?? []) byRepo.set(r, p.id);
+  const last = [DEPS, OTHER].map((p) => layout.groups.find((g) => g.id === p.id) ?? p);
+  return {
+    groups: [...layout.groups.filter((g) => !last.includes(g)), ...own, ...last],
+    fallback: (repo: string) => byRepo.get(repo) ?? rest ?? OTHER.id,
+  };
+}
+
+export interface Setting {
+  org: Org;
+  team?: string[];
+  now?: number;
+  layout?: Layout;
+  /** What agents changed about plans. */
+  saved?: PlanSetup[];
+  /** What an order or a to-do is about. It stays while it's open, however old it is. */
+  tied?: ReadonlySet<Key>;
+}
 export function derive(
   raws: Raw[],
-  team: string[] = [],
-  now = Date.now(),
-  saved: PlanSetup[] = [],
-  /** What an order or a to-do is about. It stays while it's open, however old it is. */
-  tied: ReadonlySet<Key> = new Set(),
+  { org, team = [], now = Date.now(), layout = NO_LAYOUT, saved = [], tied = new Set() }: Setting,
 ): { plans: Plan[]; items: Item[]; openRoots: OpenRoadmapRoot[] } {
   const known = new Set(team);
   const all = new Map(raws.map((r) => [rawKey(r), r]));
   const setup = new Map(saved.map((s) => [s.id, s]));
   const roads: PlanConfig[] = [];
   const rootPlan = new Map<string, string>();
-  const byRepo = new Map<string, string>();
-  for (const p of STREAMS) for (const r of p.repos ?? []) byRepo.set(r, p.id);
-  const wholeRepo = new Map(ROADS.flatMap((p) => (p.repos ?? []).map((r) => [r, p.id] as const)));
+  const wholeRepo = new Map(layout.plans.flatMap((p) => (p.repos ?? []).map((r) => [r, p.id] as const)));
+  const { groups, fallback } = groupsOf(raws, layout, wholeRepo);
+  const hasRabbit = usesRabbit(raws);
   /** Adds a plan the way an agent has set it up. An issue that is in one already stays there. */
   const add = (p: PlanConfig) => {
     const s = setup.get(p.id);
@@ -290,7 +331,7 @@ export function derive(
       scopes: s?.scopes ?? p.scopes,
     });
   };
-  ROADS.forEach(add);
+  layout.plans.forEach(add);
 
   /** Top of an issue's tree, or a known root on the way up. */
   const rootOf = (k: string): string => {
@@ -307,7 +348,7 @@ export function derive(
   };
 
   const issues = raws.filter((r): r is RawIssue => r.__typename === "Issue");
-  const configured = new Set(ROADS.map((p) => p.id));
+  const configured = new Set(layout.plans.map((p) => p.id));
   const below = (k: Key | null) => {
     const r = k && all.get(k);
     return r && r.__typename === "Issue" ? r.subIssues.totalCount : 0;
@@ -327,8 +368,8 @@ export function derive(
     add({ id: planId(k), name, code: planCode(name), color, roots: [k], scopes: tag ? [tag] : [] });
   }
   const scopes = new Map<string, string>();
-  // What an agent chose comes first, then the config. A tag in a title only counts where nobody else wants the word.
-  for (const l of [roads.filter((p) => setup.get(p.id)?.scopes), roads.filter((p) => configured.has(p.id)), STREAMS, roads])
+  // What an agent chose comes first, then the layout. A tag in a title only counts where nobody else wants the word.
+  for (const l of [roads.filter((p) => setup.get(p.id)?.scopes), roads.filter((p) => configured.has(p.id)), groups, roads])
     for (const p of l) for (const s of p.scopes ?? []) if (!scopes.has(s)) scopes.set(s, p.id);
 
   const tree = new Map<string, string>();
@@ -336,7 +377,6 @@ export function derive(
     const plan = rootPlan.get(rootOf(rawKey(i))) ?? wholeRepo.get(i.repository.name);
     if (plan) tree.set(rawKey(i), plan);
   }
-  const fallback = (repo: string) => byRepo.get(repo) ?? "other";
   /** When the last issue of a plan's tree was closed. Nothing while one is open. */
   const treeEnded = new Map<string, string>();
   for (const i of issues) {
@@ -351,12 +391,12 @@ export function derive(
   for (const i of issues) {
     const k = rawKey(i);
     if (tree.has(k) || (known.size && !known.has(login(i)))) continue;
-    const s = scopes.get(scopeOf(i.title) ?? "") ?? partOf(i, all).flatMap((r) => tree.get(r) ?? [])[0];
+    const s = scopes.get(scopeOf(i.title) ?? "") ?? partOf(org, i, all).flatMap((r) => tree.get(r) ?? [])[0];
     if (s) loose.set(k, s);
   }
 
   const place = (p: RawPull, refs: string[], closes: string[]): [string, Pull["via"]] => {
-    if (login(p) === "dependabot" || /^\w+\(deps/.test(p.title)) return ["deps", "deps"];
+    if (login(p) === "dependabot" || /^\w+\(deps/.test(p.title)) return [DEPS.id, "deps"];
     for (const c of closes) {
       const t = tree.get(c) ?? loose.get(c);
       if (t) return [t, "closes"];
@@ -365,7 +405,7 @@ export function derive(
     if (whole) return [whole, "repo"];
     const s = scopes.get(scopeOf(p.title) ?? "");
     if (s) return [s, "scope"];
-    const said = partOf(p, all).flatMap((r) => tree.get(r) ?? [])[0];
+    const said = partOf(org, p, all).flatMap((r) => tree.get(r) ?? [])[0];
     if (said) return [said, "says"];
     // A mention is only a guess. It counts for work from the plan's own time, or one that names an old issue in passing
     // would bring a finished plan back.
@@ -390,7 +430,7 @@ export function derive(
     created: r.createdAt,
     updated: r.updatedAt,
     closed: r.closedAt,
-    excerpt: excerpt(r.body),
+    excerpt: excerpt(org, r.body),
   });
   for (const r of raws) {
     const k = rawKey(r);
@@ -414,7 +454,7 @@ export function derive(
     }
     const open = r.state === "OPEN";
     if (!(open ? tied.has(k) || recent(r.updatedAt, 200) : recent(r.mergedAt ?? r.closedAt, 30))) continue;
-    const refs = mentions(r, all);
+    const refs = mentions(org, r, all);
     const closes = some(r.closingIssuesReferences)
       .map(rawKey)
       .filter((c) => all.has(c));
@@ -445,8 +485,8 @@ export function derive(
       askedTeam: open && some(r.reviewRequests).some((q) => !q.requestedReviewer?.login),
       reviews: open ? reviews(r) : [],
       threads: open ? some(r.reviewThreads).filter((t) => !t.isResolved && t.comments.nodes[0]?.author?.login !== RABBIT).length : 0,
-      rabbit: open && login(r) !== "dependabot" ? rabbit(r) : null,
-      warning: open ? warning(r.body) : null,
+      rabbit: open && hasRabbit && login(r) !== "dependabot" ? rabbit(r) : null,
+      warning: open ? warning(org, r.body) : null,
     });
   }
   const openRoots = new Map<string, OpenRoadmapRoot>();
@@ -478,7 +518,7 @@ export function derive(
         scopes: p.scopes,
       }),
     ),
-    ...STREAMS.map((p): Plan => ({ id: p.id, name: p.name, code: p.code, road: false })),
+    ...groups.map((p): Plan => ({ id: p.id, name: p.name, code: p.code, road: false })),
   ].filter((p) => used.has(p.id));
   return { plans, items, openRoots: [...openRoots.values()] };
 }

@@ -11,7 +11,6 @@ WORKDIR /app
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=3000 LINES_DB=/data/lines.sqlite
 COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile --production && mkdir /data && chown bun:bun /data
-COPY config config
 COPY src/shared src/shared
 COPY src/server src/server
 # The one file of the dispatcher that the server uses, too.

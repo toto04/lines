@@ -1,21 +1,23 @@
 # Lines
 
-PoliNetwork's pull requests, issues and plans as a metro network, and a direct line to the agents on Naydra.
+A GitHub organization's pull requests, issues and plans as a metro network, and a direct line to your own agents.
+
+This is one person's dashboard for now. [The plan for a whole team](docs/multi-user.md) says what comes next.
 
 A solid coloured sign is something to do. A ring is a plan, a stop is an issue, a capsule is a pull request, an amber diamond is a to-do outside GitHub.
 
 ## How it fits together
 
 ```
-GitHub ──read──▶ Lines (Nayru, behind Cloudflare Access) ◀── you, on the Mac and iPhone
+GitHub ──read──▶ Lines (a container, behind Cloudflare Access) ◀── you, on the Mac and iPhone
                    ▲ poll for jobs        ▲ MCP: to-dos, notes, questions, reports
-                   └── dispatcher ──▶ T3 Code ──▶ agents (all on Naydra)
+                   └── dispatcher ──▶ T3 Code ──▶ agents (all on your box)
 ```
 
-- **Server** (`src/server`): Bun and SQLite. Reads GitHub every minute and never writes to it. It asks each repo for its latest changes and only reads those in full, about 400 of the 5,000 points an hour that GitHub allows.
+- **Server** (`src/server`): Bun and SQLite. Reads GitHub every minute and never writes to it. Each server and its database are about one organization. It asks each repo for its latest changes and only reads those in full, about 400 of the 5,000 points an hour that GitHub allows.
 - **Rules** (`src/shared/logic.ts`): what needs whom, what blocks what. The page, the widgets and the MCP server all use this one file.
 - **Page** (`src/web`): React.
-- **Dispatcher** (`src/dispatcher`): runs on Naydra and only connects outward. It starts T3 Code threads, passes your answers on, posts CodeRabbit's `review` and `resume` commands, asks people for the reviews you pick, asks them to look again when an agent has made the changes they wanted, and assigns you the issues that you hand over. It does nothing else on GitHub by itself.
+- **Dispatcher** (`src/dispatcher`): runs on the box, the machine with your agents, and only connects outward. It starts T3 Code threads, passes your answers on, posts CodeRabbit's `review` and `resume` commands, asks people for the reviews you pick, asks them to look again when an agent has made the changes they wanted, and assigns you the issues that you hand over. It does nothing else on GitHub by itself.
 
 ### The daily full read
 
@@ -63,13 +65,13 @@ An agent ends its turn when its work is posted. From then on Lines watches the p
 - **When an agent has made the changes a reviewer asked for**, Lines asks that reviewer to look again, once for each of their reviews. It waits for checks and CodeRabbit, up to 20 minutes, and asks nobody while checks fail. Agents push with your account, so the agent reports the full SHA it pushed. Dispatcher version 4 reads the PR head before delivering the round and checks the head and latest review again before sending a request. Missing evidence, changes to the PR while the request waits, or a request that failed or may have failed leave "Ask again" on your list when the PR is ready for another review.
 - **A comment after the fix** doesn't bring "Make changes" back, only a new request for changes does. If that comment is in a thread that is still open, answering it comes before asking for another look.
 - An issue takes one agent at a time. Before you send one, Lines says if somebody else is assigned or has a pull request open.
-- An agent can ask or report before Naydra has registered its thread. Lines keeps the question or report when the thread arrives. Until then an answer, or the news for its next round, waits in the queue.
-- An agent that is cancelled, or whose issue or pull request is closed, while Naydra starts it is told to stop.
-- Cancelling a run keeps its question history and drops answers that Naydra hasn't picked up yet.
+- An agent can ask or report before the box has registered its thread. Lines keeps the question or report when the thread arrives. Until then an answer, or the news for its next round, waits in the queue.
+- An agent that is cancelled, or whose issue or pull request is closed, while the box starts it is told to stop.
+- Cancelling a run keeps its question history and drops answers that the box hasn't picked up yet.
 - **An issue assigned to somebody else is theirs.** Lines takes it that they have started: it says who is on it, shows their face on the plan's map and doesn't offer it as something to start. "Take it over" asks first, and tells the agent whose it was. When you are assigned too, it's yours.
 - An open roadmap issue still holds up any issue that GitHub says is blocked by it. The roadmap stays out of the plan's issue count.
-- **Threads in T3 Code are settled** when their pull request is merged or closed, or, without one, when their issue is closed. A thread that is busy is left alone until it's free, and a new message brings it back. This needs T3 Code 0.1.18 on Naydra. Until then the threads wait in line.
-- What waited while Naydra was off and has become pointless isn't sent any more.
+- **Threads in T3 Code are settled** when their pull request is merged or closed, or, without one, when their issue is closed. A thread that is busy is left alone until it's free, and a new message brings it back. This needs T3 Code 0.1.18 on the box. Until then the threads wait in line.
+- What waited while the box was off and has become pointless isn't sent any more.
 - CodeRabbit commands go out one at a time and wait for its rate limit to lift. If a pull request closes or merges while its command is waiting, Lines drops that command and says why.
 - **What isn't over never drops out of sight**, however much has happened since: active runs, open to-dos, questions without an answer, and the runs and notes about anything still open. Only what is over is limited: the page gets the newest 100 runs, 500 to-dos, 200 questions and 300 notes. The rest stays in the database.
 
@@ -140,7 +142,9 @@ GitHub comments and review requests reach people, and a message starts an agent'
 
 Any open issue with three or more sub-issues becomes a plan. No pull request here is needed for that. What a plan holds and in which order is read from GitHub's sub-issues and "blocked by" links, and lives nowhere else.
 
-**How it looks** is up to the agents. `lines_plan` sets a name, two letters, a colour, the words that put work in it, and other roadmap issues that belong to it, and the page shows that at once. It also reads the plan from GitHub again and lists what its text says but no link does, with the commands that add the links. Whoever plans work for you should call it at the end, and for somebody else's plan it's enough to ask any agent. What it saves wins over `config/plans.ts`, which has the first plans and the repos' streams.
+**How it looks** is up to the agents. `lines_plan` sets a name, two letters, a colour, the words that put work in it, and other roadmap issues that belong to it, and the page shows that at once. It also reads the plan from GitHub again and lists what its text says but no link does, with the commands that add the links. Whoever plans work for you should call it at the end, and for somebody else's plan it's enough to ask any agent. What it saves wins over everything else.
+
+**Work without a plan** is grouped by repo, so an organization needs no setup. A database can also hold a layout: names for groups of repos, and plans that started before `lines_plan` (`src/server/layout.ts`).
 
 **What belongs to it**, in this order: the issue a pull request closes, the plan's own repo, the scope in a title (`feat(switches): …`, or `[Switches] …` for an issue by the team), a line such as "Part of backend#306" or "Follow-up to backend#307", the issues a pull request mentions, its repo. A mention alone doesn't count for work newer than the plan's last issue.
 
@@ -164,19 +168,25 @@ The server announces every change on `/api/events`, and the page then reads `/ap
 mise install
 bun install
 bun run build
-LINES_AUTH=off GITHUB_TOKEN=$(gh auth token) bun run dev     # prints the address it picked
+LINES_ORG=<organization> LINES_ME=<your login> LINES_AUTH=off GITHUB_TOKEN=$(gh auth token) bun run dev     # prints the address it picked
 bun run check && bun run typecheck && bun test
 ```
+
+The database is `data/lines.sqlite` and remembers the first two, so later starts can leave them out. For another organization, also set `LINES_DB` to another file.
 
 For live reload of the page, also run `LINES_DEV_API=<that address> bun run dev:web`.
 
 ## Deployment
 
-`docs/setup.md` has every step: GitHub token, Cloudflare Access, service tokens, Naydra. A push to `main` publishes `ghcr.io/toto04/lines`, and `compose.yml` runs it.
+`docs/setup.md` has every step: GitHub token, Cloudflare Access, service tokens, the box. A push to `main` publishes `ghcr.io/toto04/lines`, and `compose.yml` runs it.
 
-### Naydra
+**When a new version changes the database**, it first saves a copy next to it, such as `lines.sqlite.v0`. To go back, stop Lines, put the copy back in place of `lines.sqlite` (without the `-wal` and `-shm` files) and start the older version. What happened after the update is lost then. An older version that knows about this refuses a database it is too old for. The copies are never deleted: do that by hand once all is well.
 
-The dispatcher needs `LINES_URL`, `LINES_AGENT_TOKEN`, `ACCESS_CLIENT_ID` and `ACCESS_CLIENT_SECRET`, plus a logged-in `gh` and `t3` on the same machine. Start it with `node src/dispatcher/index.ts` (Node 24 or newer) or `bun run dispatcher`. It has no dependencies. It works in the clones that T3 Code knows as projects: `~/code/polinetwork/<repo>` or `~/<repo>`.
+### The box
+
+The dispatcher needs `LINES_URL`, `LINES_AGENT_TOKEN`, `ACCESS_CLIENT_ID` and `ACCESS_CLIENT_SECRET`, plus a logged-in `gh` and `t3` on the same machine. Start it with `node src/dispatcher/index.ts` (Node 24 or newer) or `bun run dispatcher`. It has no dependencies. Lines tells it which organization this is about. It works in the clones that T3 Code knows as projects, in `~/code`, `~/projects`, `~/src`, `~/dev` or `~/repos`, one folder below those, or in `~`. Only a clone whose `origin` is the organization's repo counts.
+
+The page calls the box by its hostname, until you give it a name with `LINES_BOX`.
 
 With `LINES_MCP_PORT` set, the dispatcher also serves the MCP server at `http://127.0.0.1:<port>/mcp` and adds the credentials itself, so agents on the same machine need only that address. It accepts local agents only, never browsers.
 
@@ -185,3 +195,7 @@ An agent elsewhere can use `<LINES_URL>/mcp` with three headers: `Authorization:
 ### Widgets
 
 `GET /api/widget` returns the counts, the next things to do and each plan's progress. Use `LINES_WIDGET_TOKEN` as the bearer token, plus an Access service token.
+
+## Licence
+
+There is none yet, so all rights are reserved for now.

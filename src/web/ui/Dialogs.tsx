@@ -260,7 +260,7 @@ export function Compose({ c }: { c: Composer }) {
     if (!ok) return;
     sparks();
     set({ compose: null });
-    toast(link.on ? "On its way to Naydra" : "Saved. It goes out when Naydra connects.");
+    toast(link.on ? `On its way to ${m.w.box}` : `Saved. It goes out when ${m.w.box} connects.`);
   };
   return (
     <Dialog label={who.length ? "Somebody else is on it" : "Tell an agent"} className="compose" onClose={() => set({ compose: null })}>
@@ -311,7 +311,7 @@ export function Compose({ c }: { c: Composer }) {
                     ? mine
                       ? "GitHub doesn’t let you approve your own pull request, so it only comments."
                       : "It wakes up for new commits and answers. T3 Code asks you before it approves."
-                    : "It wakes up for comments from CodeRabbit and the team, failing checks and conflicts."}
+                    : `It wakes up for comments from ${p?.rabbit ? "CodeRabbit and the team" : "the team"}, failing checks and conflicts.`}
                 </small>
               </span>
             </label>
@@ -329,7 +329,7 @@ export function Compose({ c }: { c: Composer }) {
             </button>
             <button type="submit" className="btn p a-agent" disabled={busy || !text.trim()}>
               <Icon n="send" />
-              Send to Naydra
+              Send to {m.w.box}
             </button>
           </footer>
         </form>

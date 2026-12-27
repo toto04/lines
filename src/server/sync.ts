@@ -1,9 +1,8 @@
 /** Keeps the copy of GitHub fresh and moves CodeRabbit runs along. */
 import { rabbitCommand } from "../shared/logic";
 import type { Key, Run } from "../shared/types";
-import { env } from "./env";
 import { followTick } from "./follow";
-import { changedIds, fetchAll, fetchByIds, fetchTeam, fetchTree, lookUp, pulses, quota } from "./github";
+import { changedIds, fetchAll, fetchByIds, fetchTeam, fetchTree, lookUp, pulses, type Source } from "./github";
 import { type Raw, rawKey } from "./raw";
 import type { Store } from "./store";
 
@@ -16,7 +15,7 @@ const SHAPE = "5";
 const TRIGGER_TIMEOUT = 20 * 60_000;
 
 /** Paged reads can see a moving record at both addresses. Settle disagreements by ID before writing either one. */
-async function reconcile(raws: Raw[], missing: Raw[]) {
+async function reconcile(source: Source, raws: Raw[], missing: Raw[]) {
   const check = new Set(missing.map((r) => r.id));
   const at = new Map<string, Key>();
   const idAt = new Map<Key, string>();
@@ -32,7 +31,7 @@ async function reconcile(raws: Raw[], missing: Raw[]) {
     at.set(raw.id, key);
     idAt.set(key, raw.id);
   }
-  const found = await lookUp([...check]);
+  const found = await lookUp(source, [...check]);
   const gone = [...missing, ...raws.filter((r) => check.has(r.id))].map(rawKey);
   const list = [...raws.filter((r) => !check.has(r.id)), ...found];
   idAt.clear();
@@ -54,12 +53,16 @@ export class Syncer {
   private failed: { delay: number; until: number; error: string } | null = null;
   /** What GitHub last said about an issue's links. It can count blockers that this token doesn't see, so our copy may differ for good. */
   private links = new Map<string, string>();
-  constructor(private store: Store) {}
+  constructor(
+    private store: Store,
+    private source: Source,
+    private pollSeconds = 60,
+  ) {}
 
   start() {
     const loop = async () => {
       await this.now();
-      setTimeout(loop, env.pollSeconds * 1000);
+      setTimeout(loop, this.pollSeconds * 1000);
     };
     void loop();
     setInterval(() => {
@@ -94,16 +97,16 @@ export class Syncer {
   /** Reads one issue and everything below it now. Linking issues isn't an update for GitHub, so an old one could wait a day. */
   look(root: Key): Promise<void> {
     return this.serial(async () => {
-      const found = await fetchTree(root);
+      const found = await fetchTree(this.source, root);
       const ids = new Set(found.map((r) => r.id));
       // What was taken out of it still says otherwise here.
       const gone = this.store.below(root).filter((id) => !ids.has(id));
-      if (this.store.saveRaw([...found, ...(await fetchByIds(gone))]).length) this.store.changed();
+      if (this.store.saveRaw([...found, ...(await fetchByIds(this.source, gone))]).length) this.store.changed();
     });
   }
 
   private async read() {
-    const { store } = this;
+    const { store, source } = this;
     const started = new Date();
     const at = started.toISOString();
     const full = store.get("fullAt");
@@ -118,19 +121,20 @@ export class Syncer {
     const due = !full || store.get("shape") !== SHAPE || +started - +new Date(full) > FULL_EVERY;
     let all = false;
     try {
-      if (!env.githubToken) throw new Error("GITHUB_TOKEN is not set");
+      if (!source.token) throw new Error("GITHUB_TOKEN is not set");
+      const { quota } = source;
       if (quota.remaining < 300 && new Date(quota.resetAt) > started) throw new Error(`Waiting for GitHub's quota until ${quota.resetAt}`);
       all = due && +started >= (this.failed?.until ?? 0);
       if (all) {
-        const { raws, listed, scope, missed } = await fetchAll(60);
+        const { raws, listed, scope, missed } = await fetchAll(source, 60);
         // The organization has repos, so this says something about GitHub or the token.
         const wasListed = store.get("fullListed");
         if (!listed && (store.size || Number(wasListed) || (full && wasListed === null)))
           throw new Error("GitHub listed no repositories, so Lines keeps what it had");
         const previous = new Map(Object.entries(JSON.parse(store.get("fullRepos") ?? "{}") as Record<string, string>));
         const missing = store.missing(raws, (r) => missed(r, previous.get(r.repository.name)));
-        const team = await fetchTeam(store.team, scope.keys());
-        const { list, gone } = await reconcile(raws, missing);
+        const team = await fetchTeam(source, store.team, scope.keys());
+        const { list, gone } = await reconcile(source, raws, missing);
         for (const {
           repository: { name },
         } of list) {
@@ -147,10 +151,10 @@ export class Syncer {
         error = this.failed?.error ?? null;
       } else {
         const linked = (id: string) => this.links.get(id) ?? store.links(id);
-        const [a, now] = await Promise.all([changedIds(store.stamp, linked, full), pulses(store.openPullIds())]);
+        const [a, now] = await Promise.all([changedIds(source, store.stamp, linked, full), pulses(source, store.openPullIds())]);
         const ids = new Set(a.ids);
         for (const [id, p] of now) if (this.pulse.get(id) !== p) ids.add(id);
-        diff += store.saveRaw([...a.raws, ...(await fetchByIds([...ids]))], [], { at }).length;
+        diff += store.saveRaw([...a.raws, ...(await fetchByIds(source, [...ids]))], [], { at }).length;
         for (const [id, p] of now) this.pulse.set(id, p);
         for (const [id, l] of a.links) this.links.set(id, l);
       }
@@ -184,7 +188,7 @@ export function rabbitTick(store: Store, at = Date.now()) {
   const later = (r: Run, lifts: string) =>
     store.updateRun(r.id, { state: "scheduled", notBefore: new Date(+new Date(lifts) + 60_000).toISOString() });
 
-  // A command can wait in the queue while Naydra is off. Clear it before it can hold up the next one.
+  // A command can wait in the queue while the dispatcher is off. Clear it before it can hold up the next one.
   const pending: Run[] = [];
   for (const r of runs) {
     if ((r.state === "scheduled" || r.state === "queued") && (!r.on || m.pull(r.on)?.state !== "open")) closed(r);
@@ -207,7 +211,7 @@ export function rabbitTick(store: Store, at = Date.now()) {
         unsure: !r.posted,
         error: r.posted
           ? "CodeRabbit didn't answer the comment within 20 minutes."
-          : "CodeRabbit didn't react within 20 minutes, and Naydra couldn't tell if the comment went out. Check the pull request.",
+          : `CodeRabbit didn't react within 20 minutes, and ${store.box} couldn't tell if the comment went out. Check the pull request.`,
       });
     else busy = true;
   }

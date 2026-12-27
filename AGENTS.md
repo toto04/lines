@@ -1,6 +1,8 @@
 # Lines
 
-The user's overview of PoliNetworkOrg's GitHub work, and their line to the agents on Naydra. One user for now. PoliNetwork sign-in comes later. Read `README.md` for how the parts fit together.
+The user's overview of an organization's work on GitHub, and their line to their own agents. One user and one organization for each server for now. `docs/multi-user.md` is the plan for a whole team. Read `README.md` for how the parts fit together.
+
+The instance that is in use is about PoliNetworkOrg. Its server runs on Nayru, its box is Naydra.
 
 ## Setup
 
@@ -8,7 +10,7 @@ The user's overview of PoliNetworkOrg's GitHub work, and their line to the agent
 mise install
 bun install
 bun run build
-LINES_AUTH=off GITHUB_TOKEN=$(gh auth token) bun run dev     # picks a free port and prints it
+LINES_ORG=PoliNetworkOrg LINES_ME=<login> LINES_AUTH=off GITHUB_TOKEN=$(gh auth token) bun run dev     # picks a free port and prints it
 ```
 
 There is no `compose.dev.yml`: the only store is a SQLite file in `data/`.
@@ -34,6 +36,8 @@ Look at UI changes in dark, light and at 390 px wide before you call them done.
 - When the fragments in `src/server/github.ts` ask for something new, raise `SHAPE` in `sync.ts`.
 - Only a full read removes records. When you change what `fetchAll()` reads, change `missed` there too: it says which stored records should have come back.
 - A job type the running dispatcher doesn't know has to wait for its version (`DISPATCHER` and `DISPATCHER_TIDY` in `store.ts`). The server updates first, the box later, and what the old one can do must go on.
+- No organization, person or machine is named in `src`, except in `src/server/upgrade.ts`. A test looks for them. The page takes them from `World` (`org`, `me`, `box`), and addresses on GitHub come from `Org` in `src/shared/org.ts`.
+- When stored data has to change its form, add a step to the end of `STEPS` in `src/server/upgrade.ts`. Never change one that has been deployed.
 - `src/server/derive.ts` is pure: GitHub's data and the saved plan looks in, items out.
 - A new plan needs no commit: its looks go through `lines_plan`, its contents and order stay on GitHub. Whether it's finished is worked out each time (`finished()` in `logic.ts`), never stored.
 - A to-do and the merge it belongs to are one job, and so are pull requests that go in one after the other. Whatever shows one of them has to name the next (`order()`, `turn()` and `steps()` in `logic.ts`).

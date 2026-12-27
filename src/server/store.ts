@@ -4,9 +4,12 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Observation } from "../dispatcher/dispatch";
 import { ACTIVE, connected, isActive, Model, pushedBy } from "../shared/logic";
+import { atStart, MACHINE, type Org, orgOf } from "../shared/org";
 import type { Follow, Key, MergeOrder, Note, PlanSetup, Question, Run, RunKind, Task, World } from "../shared/types";
 import { afterIn, derive, reviewers } from "./derive";
+import { type Layout, NO_LAYOUT } from "./layout";
 import { links, type Raw, rawKey, tidy } from "./raw";
+import { upgrade } from "./upgrade";
 
 /** The first dispatcher that can wake agents and ask for reviews says 2. */
 export const DISPATCHER = 2;
@@ -32,8 +35,10 @@ const TRIES = 8;
 const AWAY_AFTER = 45 * 60_000;
 export class NotFound extends Error {}
 export class Conflict extends Error {}
+/** A name fit for a sentence. */
+const BOX = /^[\p{L}\d][\p{L}\d ._’'-]{0,39}$/u;
 const now = () => new Date().toISOString();
-/** What Naydra does on GitHub by itself, where other people see it. */
+/** What the dispatcher does on GitHub by itself, where other people see it. */
 export const isCommand = (r: Pick<Run, "kind">) => r.kind === "ask-review" || r.kind === "rabbit-trigger";
 const id = (p: string) => p + crypto.randomUUID().replaceAll("-", "").slice(0, 10);
 
@@ -90,7 +95,7 @@ export interface Outgoing {
    */
   type: "say" | "stop" | "wake" | "assign" | "settle";
   text: string;
-  /** When Naydra last began a `say` or a `wake`, how often it did, and if the thread showed a question of T3 Code then. */
+  /** When the dispatcher last began a `say` or a `wake`, how often it did, and if the thread showed a question of T3 Code then. */
   tried?: string;
   tries?: number;
   asks?: boolean;
@@ -117,13 +122,27 @@ export class Store {
   private boot = crypto.randomUUID();
   sync: World["sync"] = { at: null, error: null, busy: false };
 
-  constructor(
-    path: string,
-    readonly me: string,
-  ) {
+  readonly org: Org;
+  readonly me: string;
+
+  /** The settings only have to be there the first time. After that the database knows. */
+  constructor(path: string, settings: { org?: string; me?: string } = {}) {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     this.db = new Database(path, { create: true, strict: true });
     this.db.run("PRAGMA journal_mode=WAL");
+    upgrade(this.db, path, { org: settings.org ?? "" }, () => this.tables());
+    this.org = orgOf(this.about(settings.org));
+    this.me = settings.me || this.get("me") || "";
+    if (!this.me) throw new Error("LINES_ME is not set. It's your GitHub login: Lines shows what waits for that person.");
+    this.set("me", this.me);
+    for (const r of this.db.query("SELECT json FROM gh").all() as { json: string }[]) {
+      const raw = tidy(JSON.parse(r.json) as Raw);
+      this.keepRaw(raw);
+    }
+    this.people = JSON.parse(this.get("team") ?? "[]");
+    this.sync.at = this.get("syncAt");
+  }
+  private tables() {
     this.db.run("CREATE TABLE IF NOT EXISTS gh(key TEXT PRIMARY KEY, json TEXT NOT NULL)");
     // Small documents that always load together: one table each, stored as JSON.
     for (const t of ["tasks", "runs", "questions", "notes", "outbox", "plans", "orders"])
@@ -131,12 +150,23 @@ export class Store {
     for (const [name, on] of Object.entries(INDEXES)) this.db.run(`CREATE INDEX IF NOT EXISTS ${name} ON ${on}`);
     this.db.run("CREATE TABLE IF NOT EXISTS mine(key TEXT PRIMARY KEY, text TEXT NOT NULL)");
     this.db.run("CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT NOT NULL)");
-    for (const r of this.db.query("SELECT json FROM gh").all() as { json: string }[]) {
-      const raw = tidy(JSON.parse(r.json) as Raw);
-      this.keepRaw(raw);
-    }
-    this.people = JSON.parse(this.get("team") ?? "[]");
-    this.sync.at = this.get("syncAt");
+  }
+  /** One database is about one organization: its keys don't say which one, so two would get mixed up. */
+  private about(asked = ""): string {
+    const saved = this.get("org");
+    if (!asked && !saved) throw new Error("LINES_ORG is not set. It's the name of the organization on GitHub, as in github.com/<name>.");
+    if (asked && !/^[\w-]+$/.test(asked))
+      throw new Error(`LINES_ORG is "${asked}", but it should only be the name, as in github.com/<name>.`);
+    if (asked && saved && asked.toLowerCase() !== saved.toLowerCase())
+      throw new Error(
+        `This database is about ${saved}, and LINES_ORG says ${asked}. Give each organization a database of its own (LINES_DB).`,
+      );
+    if (asked && asked !== saved) this.set("org", asked);
+    return asked || (saved as string);
+  }
+  /** What people call the machine with the agents. */
+  get box() {
+    return this.get("box") ?? MACHINE;
   }
 
   get(k: string): string | null {
@@ -296,7 +326,7 @@ export class Store {
 
   /** What an order or an open to-do is about. GitHub's side of it has to stay in view, however long nobody touches it. */
   private tied(tasks: Task[]): Set<Key> {
-    const l = tasks.flatMap((t) => (t.state === "done" ? [] : [...t.gates, ...(t.after ?? afterIn(t, (k) => this.raws.has(k)))]));
+    const l = tasks.flatMap((t) => (t.state === "done" ? [] : [...t.gates, ...(t.after ?? afterIn(this.org, t, (k) => this.raws.has(k)))]));
     for (const o of this.orders()) l.push(o.first, o.next);
     return new Set(l.filter((k) => this.githubState(k) === "OPEN"));
   }
@@ -306,7 +336,8 @@ export class Store {
     const tied = this.tied(saved);
     if (!this.derived || [...tied].some((k) => !this.derived?.tied.has(k))) {
       const raws = [...this.raws.values()];
-      this.derived = { ...derive(raws, this.people, Date.now(), this.setups(), tied), ...reviewers(raws, this.people), tied };
+      const { org, people: team, layout } = this;
+      this.derived = { ...derive(raws, { org, team, layout, saved: this.setups(), tied }), ...reviewers(raws, team), tied };
     }
     const { plans, items, team, reviewers: usual } = this.derived;
     const planOf = new Map(items.map((i) => [i.key, i.plan]));
@@ -314,7 +345,7 @@ export class Store {
     const tasks = saved.map((t) => ({
       ...t,
       plan: planOf.get(t.from ?? "") ?? t.plan,
-      after: t.after ?? afterIn(t, (k) => planOf.has(k)),
+      after: t.after ?? afterIn(this.org, t, (k) => planOf.has(k)),
     }));
     const questions = this.all<Question>("questions", 200);
     const open = new Set(items.filter((i) => (i.type === "issue" ? i.open : i.state === "open")).map((i) => i.key));
@@ -333,6 +364,8 @@ export class Store {
       (r) => isActive(r) || (r.on && open.has(r.on)) || (r.pr && open.has(r.pr)) || (r.state !== "cancelled" && unanswered.has(r.id)),
     );
     return {
+      org: this.org.name,
+      box: this.box,
       me: this.me,
       now: now(),
       version: this.version,
@@ -374,9 +407,14 @@ export class Store {
   /**
    * The dispatcher asks for work. Pages read the world again when it's back or runs another version. Its own poll waits for
    * `onChange`, which stays silent here: the poll would end itself, and the next one would do the same.
+   *
+   * `name` is what the user calls the machine. Its hostname only fills in for that.
    */
-  heard(version: string, at = Date.now()) {
-    const news = !connected(this.dispatcherAt(at), at) || this.get("dispatcherV") !== version;
+  heard(version: string, at = Date.now(), { name = "", host = "" } = {}) {
+    const said = [name, this.get("box") ? "" : host].find((s) => BOX.test(s));
+    const renamed = !!said && said !== this.get("box");
+    if (renamed) this.set("box", said);
+    const news = renamed || !connected(this.dispatcherAt(at), at) || this.get("dispatcherV") !== version;
     this.set("dispatcherAt", new Date(at).toISOString());
     this.set("dispatcherV", version);
     if (news) this.tell();
@@ -398,6 +436,9 @@ export class Store {
   }
 
   /* How plans look */
+  private get layout(): Layout {
+    return JSON.parse(this.get("layout") ?? "null") ?? NO_LAYOUT;
+  }
   setups = () => this.all<PlanSetup>("plans").reverse();
   setPlan(i: string, root: Key | null, p: Partial<Pick<PlanSetup, "name" | "code" | "color" | "scopes" | "also">>) {
     const old = this.setups().find((s) => s.id === i);
@@ -405,7 +446,7 @@ export class Store {
     this.derived = null;
     this.changed();
   }
-  /** Back to what GitHub and the config say. */
+  /** Back to what GitHub and the layout say. */
   resetPlan(i: string) {
     this.db.query("DELETE FROM plans WHERE id=?").run(i);
     this.derived = null;
@@ -533,7 +574,7 @@ export class Store {
     this.changed();
   }
   /**
-   * Naydra begins a message or a command for GitHub now. From here on it counts as possibly done, until somebody knows
+   * The dispatcher begins a message or a command for GitHub now. From here on it counts as possibly done, until somebody knows
    * better. False: nobody wants it any more.
    */
   attempt(i: string, asks?: boolean, previous?: string, observed: Observation = {}): boolean {
@@ -571,7 +612,7 @@ export class Store {
     this.updateRun(i, { state: "working", tried, tries: (r.tries ?? 0) + 1, notBefore: null, ...prior });
     return true;
   }
-  /** Naydra can't tell yet if it worked. It gets the job again in a moment, to look. */
+  /** The dispatcher can't tell yet if it worked. It gets the job again in a moment, to look. */
   lookLater(i: string) {
     const notBefore = new Date(Date.now() + LOOK_AGAIN).toISOString();
     const x = this.outbox().find((o) => o.id === i);
@@ -595,7 +636,7 @@ export class Store {
         run: x.run,
         on: this.getRun(x.run).on,
         kind: "warning",
-        text: `Naydra couldn't tell if ${what} reached the agent, so it wasn't sent again. Look in its thread in T3 Code.`,
+        text: `${atStart(this.box)} couldn't tell if ${what} reached the agent, so it wasn't sent again. Look in its thread in T3 Code.`,
       });
     })();
   }
@@ -614,7 +655,7 @@ export class Store {
   /** Messages for an agent whose thread Lines doesn't know yet. */
   private waitingFor = (run: string) => this.outbox().filter((x) => x.run === run && !x.thread && (x.type === "say" || x.type === "wake"));
   /**
-   * An agent has started, because it has asked or reported, but Naydra could never tell Lines in which thread. Only what
+   * An agent has started, because it has asked or reported, but the dispatcher could never tell Lines in which thread. Only what
    * still needs the thread counts: a run that may go on, or a message that waits for it.
    */
   lostThread(r: Run): boolean {
@@ -637,14 +678,14 @@ export class Store {
     if (tries < FINDS || (!waiting.length && !r.tried))
       return this.mark(i, { tries, notBefore: new Date(Date.now() + Math.min(36e5, LOOK_AGAIN * 2 ** (tries - 1))).toISOString() });
     if (!waiting.length) {
-      const error = "Naydra couldn't find this agent's thread in T3 Code.";
+      const error = `${atStart(this.box)} couldn't find this agent's thread in T3 Code.`;
       if (r.state === "working") this.updateRun(i, { tried: null, state: "failed", error, seen: false, notBefore: null });
       else this.mark(i, { tried: null, tries, notBefore: new Date(Date.now() + 36e5).toISOString() });
       return;
     }
     this.drop(i);
     const what = waiting.some((x) => x.type === "say") ? "your answer" : "the last message";
-    const text = `Naydra can't find this agent's thread in T3 Code, so ${what} didn't reach it.`;
+    const text = `${atStart(this.box)} can't find this agent's thread in T3 Code, so ${what} didn't reach it.`;
     if (r.state === "working") this.updateRun(i, { tried: null, state: "failed", error: text, seen: false, notBefore: null });
     else {
       this.mark(i, { tried: null, tries: 0, notBefore: null });
@@ -693,7 +734,7 @@ export class Store {
       for (const r of runs) if (r.settled) this.mark(r.id, { settled: null });
     })();
   }
-  /** It was cancelled or became pointless while Naydra started it, so nobody has told the agent. */
+  /** It was cancelled or became pointless while the dispatcher started it, so nobody has told the agent. */
   tooLate(i: string, thread: string, link: string | null) {
     return this.db.transaction(() => {
       this.drop(i);
@@ -749,7 +790,7 @@ export class Store {
     const r = this.getRun(i);
     const on = !!r.follow && !p.failed && !p.finished;
     const ended = now();
-    // A round that Naydra hasn't begun to send is still to come, so this report is about something else.
+    // A round that the dispatcher hasn't begun to send is still to come, so this report is about something else.
     const ahead = this.outbox().some((x) => x.run === i && x.type === "wake" && !x.tried);
     // It was woken because these went in first, and now it's done with that.
     const landed = p.failed || ahead ? [] : (r.follow?.landed ?? []);
@@ -794,7 +835,7 @@ export class Store {
   /** What a wake says went in first, and the agent didn't know before. */
   private told = (r: Run, was?: Follow | null) => (r.follow?.landed ?? []).filter((k) => !was?.landed?.includes(k));
   /**
-   * The user can ignore an order, and an agent can take it back, before Naydra begins to send what it led to. Then nothing
+   * The user can ignore an order, and an agent can take it back, before the dispatcher begins to send what it led to. Then nothing
    * went in "first". The agent goes back to how it was, and whatever else is new makes another round.
    */
   withdrawWakes() {
@@ -832,7 +873,7 @@ export class Store {
   /** The agent was busy with something else, or it didn't work and is worth another try. */
   notNow(o: string, at = Date.now(), error?: string) {
     const x = this.outbox().find((e) => e.id === o);
-    // Dropped while Naydra had it. The jobs behind it still have to be done.
+    // Dropped while the dispatcher had it. The jobs behind it still have to be done.
     if (!x) return;
     this.sent(o);
     this.uncheck(x);
@@ -879,7 +920,7 @@ export class Store {
       this.put("questions", done);
       if (r.state !== "cancelled")
         this.send(r, "say", `Answer to your question in Lines.\n\nYou asked: ${q.text}\nAnswer: ${text}\n\nCarry on with the task.`);
-      // Somebody waits for the thread now, so Naydra looks for it again at once.
+      // Somebody waits for the thread now, so the dispatcher looks for it again at once.
       if (!r.thread) this.mark(r.id, { tries: 0, notBefore: null });
       if (r.state === "question" && !this.hasQuestion(r.id)) this.updateRun(r.id, { state: "working" });
       else this.changed();

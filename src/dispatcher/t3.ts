@@ -1,6 +1,6 @@
 /** Starts and reads T3 Code threads with the `t3 thread` command. It runs as the same user as T3 Code, so it needs no credential. */
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { Refused, type Seen } from "./outcome.ts";
@@ -92,25 +92,54 @@ interface Listed {
 const busy = ({ thread: t }: Shown) =>
   !!t.activeRunId || t.pendingRequestCount > 0 || !["completed", "failed", "error", "interrupted", "cancelled"].includes(t.status);
 
+/** Where people keep their clones: ~/code/web, or ~/code/acme/web. */
+const PLACES = ["code", "projects", "src", "dev", "repos"];
+function usualRoots(): string[] {
+  const inside = (dir: string) => {
+    try {
+      return readdirSync(dir, { withFileTypes: true })
+        .filter((e) => !e.isFile() && !e.name.startsWith("."))
+        .map((e) => join(dir, e.name))
+        .sort();
+    } catch {
+      return [];
+    }
+  };
+  return [...PLACES.map((p) => join(homedir(), p)).flatMap((p) => [...inside(p), p]), homedir()];
+}
+
 export interface T3Options {
+  /** The organization its repos belong to. */
+  org: string;
   /** Folders that hold clones, in order of preference. */
   roots?: string[];
   scratch?: string;
   exec?: Exec;
 }
 export class T3 implements Threads {
-  private roots: string[];
+  private org: string;
+  private roots: () => string[];
   private scratch: string;
   private exec: Exec;
-  constructor(o: T3Options = {}) {
-    this.roots = o.roots ?? [join(homedir(), "code/polinetwork"), homedir()];
+  constructor(o: T3Options) {
+    this.org = o.org;
+    // Read each time: a clone can be added while the dispatcher runs.
+    this.roots = () => o.roots ?? usualRoots();
     this.scratch = o.scratch ?? join(process.env.T3CODE_HOME ?? join(homedir(), ".t3"), "scratch");
     this.exec = o.exec ?? exec;
   }
 
+  /** A folder with the right name can be somebody else's repo, or a fork. */
+  private async isClone(path: string, repo: string): Promise<boolean> {
+    const from = await this.exec(["git", "-C", path, "remote", "get-url", "origin"]).catch(() => "");
+    const [, name] = /[:/]([^:/]+\/[^:/]+?)(?:\.git)?\/?$/.exec(from.trim()) ?? [];
+    return name?.toLowerCase() === `${this.org}/${repo}`.toLowerCase();
+  }
   /** The first clone of the repo that T3 Code knows as a project. */
   private async project(repo: string): Promise<string> {
-    const clones = this.roots.map((r) => join(r, repo)).filter((p) => existsSync(join(p, ".git")));
+    const clones: string[] = [];
+    for (const path of this.roots().map((r) => join(r, repo)))
+      if (existsSync(join(path, ".git")) && (await this.isClone(path, repo))) clones.push(path);
     for (const path of clones) {
       const known = await this.exec(["t3", "thread", "list", "--project", path, "--json"]).then(
         () => true,
@@ -124,7 +153,7 @@ export class T3 implements Threads {
     throw new Refused(
       clones.length
         ? `Add ${clones[0]} as a project in T3 Code first.`
-        : `Clone ${repo} on Naydra and add it as a project in T3 Code first.`,
+        : `Clone ${this.org}/${repo} on the machine that runs your agents, for example into ~/code, and add it as a project in T3 Code first.`,
     );
   }
 

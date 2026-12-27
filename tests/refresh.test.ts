@@ -615,7 +615,7 @@ describe("the dispatcher's connection", () => {
     await waiting;
     expect(readyRemove).toHaveBeenCalledWith("abort", expect.any(Function));
     const aborted = new Request(ready.url, { signal: AbortSignal.abort() });
-    expect(await (await app(aborted)).json()).toEqual({ jobs: [], watch: [] });
+    expect(await (await app(aborted)).json()).toEqual({ org: "Acme", jobs: [], watch: [] });
   });
   test("event stream cancellation detaches the abort handler, and abort closes the stream", async () => {
     const app = serve(store());

@@ -11,8 +11,9 @@ export const env = {
   port: Number(e.PORT ?? 0),
   host: e.HOST ?? "127.0.0.1",
   db: e.LINES_DB ?? "data/lines.sqlite",
-  org: e.LINES_ORG ?? "PoliNetworkOrg",
-  me: e.LINES_ME ?? "toto04",
+  /** The organization on GitHub, and the login of the person whose work this is. A database that has been used knows both. */
+  org: e.LINES_ORG?.trim() ?? "",
+  me: e.LINES_ME?.trim() ?? "",
   githubToken: e.GITHUB_TOKEN ?? "",
   /** Repos to leave out. Private ones are always left out unless LINES_PRIVATE_REPOS=1. */
   skipRepos: list(e.LINES_SKIP_REPOS),

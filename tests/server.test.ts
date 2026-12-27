@@ -128,7 +128,7 @@ describe("runs", () => {
     const s = store(issue("web#1"));
     const { call, mcp } = setup(s);
     const run = (await call("POST", "/api/runs", { kind: "work", on: "web#1" })).body as Run;
-    const links = [{ label: "Pull request", url: "https://github.com/PoliNetworkOrg/web/pull/7#issuecomment-1" }];
+    const links = [{ label: "Pull request", url: "https://github.com/Acme/web/pull/7#issuecomment-1" }];
     expect((await mcp("lines_report", { run: run.id, summary: "Opened it.", links })).text).toContain("End your turn");
     expect(s.getRun(run.id)).toMatchObject({ state: "watching", pr: "web#7" });
   });
@@ -270,7 +270,7 @@ describe("dispatcher", () => {
       await d.batch([{ type: "launch", id: "r1", run: "r1", title: "T", text: "Do it", repo: "gone", number: 1 }]);
     expect(log).toEqual([
       ...Array(4).fill({ later: "r1" }),
-      { run: "r1", state: "failed", error: "Naydra couldn't start the agent. Could not resolve to a Repository" },
+      { run: "r1", state: "failed", error: "The agent couldn't be started. Could not resolve to a Repository" },
     ]);
   });
   test("starts threads in the right project, from the repo's default branch", async () => {

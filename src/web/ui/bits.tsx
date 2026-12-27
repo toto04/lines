@@ -51,7 +51,7 @@ export const Swap = ({ id, className, children }: { id: string; className?: stri
 
 /** What an agent does with something right now. */
 export function AgentTag({ r }: { r: Run }) {
-  const { tone, text } = doing(r);
+  const { tone, text } = doing(r, useModel().w.box);
   return (
     <span className={cx("agent-tag", tone)}>
       <Icon n="agent" />
@@ -521,7 +521,7 @@ export function Row({ d, min, side, ref }: { d: Duty; min?: boolean; side?: Reac
     <motion.article
       {...flow}
       ref={ref}
-      className={cx("row", `a-${d.act}`, min && "min", on && "sel", tag && doing(run).tone === "works" && "live")}
+      className={cx("row", `a-${d.act}`, min && "min", on && "sel", tag && doing(run, m.w.box).tone === "works" && "live")}
       data-key={d.key}
       tabIndex={0}
       onClick={(e) => select(d.key, { from: e.currentTarget })}
@@ -539,7 +539,7 @@ export function Row({ d, min, side, ref }: { d: Duty; min?: boolean; side?: Reac
           {tag && <AgentTag r={run} />}
           <span>
             {min && d.on && !byAgent && <b>{d.on} </b>}
-            {byAgent && ["works", "waits"].includes(doing(run).tone) ? about : d.why}
+            {byAgent && ["works", "waits"].includes(doing(run, m.w.box).tone) ? about : d.why}
             {!min && p?.lines ? `, ${p.lines.toLocaleString("en")} lines` : ""}
           </span>
         </div>

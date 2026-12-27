@@ -5,7 +5,9 @@ services:
     restart: unless-stopped
     environment:
       GITHUB_TOKEN: ${GITHUB_TOKEN:?}
-      LINES_ME: ${LINES_ME:-toto04}
+      # Needed for a new database, which remembers them.
+      LINES_ORG: ${LINES_ORG:-}
+      LINES_ME: ${LINES_ME:-}
       LINES_AUTH: access
       ACCESS_TEAM_DOMAIN: ${ACCESS_TEAM_DOMAIN:?}
       ACCESS_AUD: ${ACCESS_AUD:?}

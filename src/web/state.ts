@@ -1,7 +1,7 @@
 /** One store for the page: the world from the server, and where the user is in it. */
 import { useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
-import { keyUrl, Model, refText } from "../shared/logic";
+import { Model, refText } from "../shared/logic";
 import type { Action, Key, RunKind, World } from "../shared/types";
 import { createFeed, parseWorld } from "./feed";
 
@@ -210,7 +210,7 @@ function sayNews() {
   if (t) toast(`${m.when(t)}. Now by hand: ${due.length === 1 ? t.title : `${due.length} things`}`, `task:${t.id}`);
   else if (next) toast(`Merged. Next in line: ${refText(next.key)}, ${next.title}`, next.key);
 }
-export const github = (k: Key) => keyUrl(k);
+export const github = (k: Key) => s.model?.org.url(k) ?? null;
 
 /** The address the page was opened with, until it has been followed. */
 let asked: string | null = null;
