@@ -1,18 +1,13 @@
 import { resolve } from "node:path";
 import { checkEnv, env } from "./env";
-import { LIMITS } from "./http";
+import { listen } from "./http";
 import { createLines } from "./lines";
 
 checkEnv();
 // The database has the keys of the GitHub App in it, so the files that this process creates are nobody else's business.
 process.umask(0o077);
 const lines = createLines(env, resolve(import.meta.dir, "../../dist"));
-const { hostname, port } = Bun.serve({
-  port: env.port,
-  hostname: env.host,
-  ...LIMITS,
-  fetch: lines.handle,
-});
+const { hostname, port } = listen(env.port, env.host, lines.handle);
 if (lines.store) {
   console.log(`Lines for ${lines.store.org.name} on http://${hostname}:${port} (${lines.store.size} issues and PRs stored)`);
   if (lines.codes) console.log("If nobody can sign in, run `bun run code` in the container.");

@@ -66,10 +66,16 @@ No T3 Code token is needed. The dispatcher uses the `t3 thread` command as the s
 From then on, every member of the organization can sign in with GitHub, and nobody else. `LINES_EMAILS` stops counting, so look through your to-dos before: the others will see them.
 
 1. Check that `LINES_AGENT_TOKEN` and `LINES_WIDGET_TOKEN` come from `openssl rand -hex 32`. Until now nobody could try to guess them without getting past Cloudflare.
-2. In Portainer, update the stack from today's `compose.yml`, which limits the size of the log.
-3. Take **both** `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` out of the stack, and `LINES_AUTH` if it's there, then restart Lines. With only one of them left it doesn't start. Access is still in front, so nobody new gets in yet.
-4. Open Lines in a private window. After Cloudflare it should ask you to sign in with GitHub, and then show "Now".
-5. In the Cloudflare dashboard, open the domain and go to **Security rules** → **Create rule** → **Rate limiting rule**. Path equals `/auth/github`, by IP, more than 10 requests in 10 seconds, **Block**. The free plan has one such rule. It makes it harder to use up GitHub's limit for signing in.
+2. In Portainer, put today's `compose.yml` into the stack. It limits the size of the log.
+3. Take **both** `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` out of the stack, and `LINES_AUTH` if it's there, then **deploy the stack again**. A restart keeps the old values. With only one of them left, Lines doesn't start. Access is still in front, so nobody new gets in yet.
+4. Ask Lines from the local network, past Cloudflare:
+
+   ```sh
+   curl http://<Nayru>:<LINES_PORT>/api/world
+   ```
+
+   It has to answer `This browser isn't signed in`. If it says `Not signed in`, it still waits for Access: go back to step 3. Then open Lines in a private window. After Cloudflare it should ask you to sign in with GitHub, and then show "Now".
+5. In the Cloudflare dashboard, open the domain and go to **Security rules** → **Create rule** → **Rate limiting rule**. Path equals `/auth/github`, by IP, more than 3 requests in 10 seconds, **Block**. Lines asks GitHub at most 1,200 times an hour who somebody is, and with this rule one address alone can't use that up. The free plan has one such rule for the whole domain, and it counts for this path on every name under it. If the rule is already taken, go on without: Lines still protects itself.
 6. In Zero Trust, delete the Lines application under **Access controls** → **Applications**.
 7. Open a private window again: Lines should now ask you to sign in without Cloudflare's page before it. This should answer 401 and `This browser isn't signed in`:
 

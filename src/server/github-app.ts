@@ -87,8 +87,20 @@ export async function rest(path: string, token?: string, method = "GET"): Promis
 const failed = (what: string, r: { status: number; data: unknown }) =>
   new GitHubError(`${what} (${(r.data as { message?: string } | null)?.message ?? "no reason given"}, HTTP ${r.status})`);
 
+/**
+ * How often Lines asks GitHub who somebody is. Anybody can come back with a made-up code, and only GitHub can tell. It allows
+ * 2,000 of these an hour and may block an App that goes on after that, which would also end the reading. This stays below: so
+ * many at once, and one more every `EACH` milliseconds.
+ */
+const AT_ONCE = 30;
+const EACH = 3000;
+
 export class GitHubApp {
   private cached: { token: string; until: number } | null = null;
+  /** When all of `AT_ONCE` can be asked again. */
+  private askedUntil = 0;
+  /** GitHub wants to be left alone until then. */
+  private quietUntil = 0;
   constructor(private kv: Kv) {}
 
   get saved(): Saved | null {
@@ -194,9 +206,20 @@ export class GitHubApp {
   installedBy(state: string | null) {
     this.use("install", state);
   }
+  /** Counts one more question, unless there have been too many. */
+  private mayAsk(): boolean {
+    const at = Date.now();
+    const next = Math.max(this.askedUntil, at) + EACH;
+    if (at < this.quietUntil || next > at + AT_ONCE * EACH) return false;
+    this.askedUntil = next;
+    return true;
+  }
   /** Who came back. Their token is used for this one question and then thrown away. */
   async who(code: string | null, verifier?: string): Promise<Someone> {
     const s = this.need();
+    if (!code) throw new Conflict("GitHub didn't say who you are. Try again.");
+    // Without a verifier it's somebody who sets Lines up, and no stranger gets that far.
+    if (verifier && !this.mayAsk()) throw new Conflict("Too many sign-ins at once. Try again in a minute.");
     let token: string | undefined;
     try {
       const res = await fetch("https://github.com/login/oauth/access_token", {
@@ -210,6 +233,7 @@ export class GitHubApp {
         }),
         signal: AbortSignal.timeout(20_000),
       });
+      if (res.status === 403 || res.status === 429) this.quietUntil = Date.now() + (Number(res.headers.get("retry-after")) || 60) * 1000;
       token = ((await res.json()) as { access_token?: string }).access_token;
     } catch {
       // Said below.

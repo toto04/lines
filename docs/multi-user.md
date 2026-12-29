@@ -412,11 +412,12 @@ We don't build these now. We only avoid making them hard.
 | What was possible                                                      | Now                                                         |
 | ---------------------------------------------------------------------- | ----------------------------------------------------------- |
 | A very large webhook was read whole before its signature was checked   | no request may bring more than 5 MB                         |
+| Made-up sign-ins could make GitHub block the App                       | Lines limits how often it asks GitHub                       |
 | A connection could stay open for ever without saying anything          | it ends after about four minutes                            |
 | Broken requests filled the log, and nothing limited its size           | those aren't written down, and `compose.yml` limits the log |
 | A browser could be led to an address without https and read on the way | after one visit with https, it never tries without          |
 
-One thing is left, because Lines can't tell who is who before it asks GitHub: GitHub gives an App [at most 2,000 sign-ins an hour](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#about-secondary-rate-limits), and made-up ones may count. Somebody could use them up so that nobody new gets in for a while. Whoever is signed in notices nothing. A limit in front of Lines makes that harder, and the guide says how.
+One thing is left. Lines can't tell a made-up sign-in before it asks GitHub, and GitHub gives an App [at most 2,000 an hour](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#about-secondary-rate-limits) and may block one that goes on. So Lines asks at most 30 times at once and 1,200 times an hour, and stops for as long as GitHub says. Somebody can still use that up on purpose, and then nobody new gets in while they go on. Whoever is signed in stays signed in, and the reading goes on. A limit in front of Lines makes it harder, and the guide says how.
 
 ## Still to try out
 

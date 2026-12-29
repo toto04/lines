@@ -12,6 +12,9 @@ import { Conflict, NotFound } from "./errors";
  * GitHub's webhooks can be bigger than this, but the read every minute sees what they were about.
  */
 export const LIMITS = { idleTimeout: 255, maxRequestBodySize: 5_000_000 };
+/** Opens the port. */
+export const listen = (port: number, hostname: string, fetch: (req: Request) => Promise<Response>) =>
+  Bun.serve({ ...LIMITS, port, hostname, fetch });
 
 export const json = (v: unknown, status = 200, headers: Record<string, string> = {}) =>
   Response.json(v, { status, headers: { "cache-control": "no-store", ...headers } });
@@ -67,8 +70,11 @@ export function ownPage(req: Request) {
 export async function signedBody(req: Request, secrets: string[]): Promise<string> {
   const some = secrets.filter(Boolean);
   if (!some.length) throw new NotFound("Lines expects no webhooks");
+  const signature = req.headers.get("x-hub-signature-256") ?? "";
+  // Nothing is read from somebody who doesn't even try.
+  if (!/^sha256=[\da-f]{64}$/.test(signature)) throw new Denied("Bad signature");
   const body = await req.text();
-  const got = Buffer.from(req.headers.get("x-hub-signature-256") ?? "");
+  const got = Buffer.from(signature);
   const ok = some.some((s) => {
     const want = Buffer.from(`sha256=${createHmac("sha256", s).update(body).digest("hex")}`);
     return want.length === got.length && timingSafeEqual(want, got);
@@ -90,7 +96,8 @@ export async function answered(req: Request, work: (url: URL) => Promise<Respons
     if (e instanceof Conflict) return json({ error: e.message }, 409);
     if (e instanceof z.ZodError) return json({ error: z.prettifyError(e) }, 400);
     if (e instanceof SyntaxError) return json({ error: "The body isn't valid JSON" }, 400);
-    // Whoever asked has gone, or sent more than fits. Nobody reads the answer, and strangers shouldn't fill the log.
+    // Sent more than fits, or gone in the meantime. Strangers shouldn't fill the log with it. Bun has no code for the first.
+    if (e instanceof Error && /maxRequestBodySize/.test(e.message)) return json({ error: "That's too much at once" }, 413);
     if (req.signal.aborted) return json({ error: "The request ended too early" }, 400);
     console.error(e);
     return json({ error: "Something broke in Lines" }, 500);

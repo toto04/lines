@@ -48,6 +48,8 @@ export class GitHub {
   /** Its clock, compared with ours. */
   clock = 0;
   suspended = false;
+  /** For how many seconds it wants no more codes. */
+  tired = 0;
   /** Repos whose new name only the REST API knows yet: from new to old. */
   behind: Record<string, string> = {};
   /** Repos that get another name right after they have been listed: from old to new. */
@@ -104,6 +106,7 @@ export class GitHub {
     const auth = (new Headers(init.headers).get("authorization") ?? "").replace("Bearer ", "");
     const no = (status: number, message: string) => Response.json({ message }, { status });
     if (at === "POST /login/oauth/access_token") {
+      if (this.tired) return Response.json({}, { status: 429, headers: { "retry-after": String(this.tired) } });
       const { code, code_verifier: v, client_secret: s } = JSON.parse(String(init.body));
       const fits = !this.challenge || (v && createHash("sha256").update(v).digest("base64url") === this.challenge);
       this.challenge = null;

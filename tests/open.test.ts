@@ -1,12 +1,14 @@
 /** What Lines says to somebody who isn't signed in. Without Cloudflare Access in front, that is everybody. */
-import { describe, expect, test } from "bun:test";
-import { mkdirSync } from "node:fs";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
-import { LIMITS } from "../src/server/http";
-import { browser, dir, fresh, open } from "./browser";
+import { LIMITS, listen } from "../src/server/http";
+import { createLines } from "../src/server/lines";
+import { browser, dir, ENV, fresh, gh, open, running } from "./browser";
 
 fresh();
+afterEach(() => void setSystemTime());
 
 /** A Lines that works, and a stranger's browser. */
 async function stranger() {
@@ -36,13 +38,17 @@ describe("a stranger", () => {
   });
 
   test("gets the page for a folder, and no file from outside", async () => {
-    const { lines, call } = await stranger();
-    mkdirSync(join(dir, "assets"));
+    const web = join(dir, "web");
+    mkdirSync(join(web, "assets"), { recursive: true });
+    writeFileSync(join(web, "index.html"), "the page");
+    writeFileSync(join(dir, "secret.txt"), "a secret");
+    const lines = createLines({ ...ENV, db: join(dir, "lines.sqlite") }, web);
+    running.push(lines);
+    const { call } = browser(lines);
     for (const to of ["/assets", "/assets/"]) expect([to, (await call("GET", to)).text]).toEqual([to, "the page"]);
     expect((await call("GET", `/${"a".repeat(5000)}`)).text).toBe("the page");
-    // The database is right there.
-    const res = await lines.handle(new Request("http://x/..%2flines.sqlite"));
-    expect(res.status).toBe(404);
+    for (const to of ["/../secret.txt", "/..%2fsecret.txt", "/%2e%2e/secret.txt", "/..%5csecret.txt", "/assets/..%2f..%2fsecret.txt"])
+      expect([to, (await call("GET", to)).status]).toEqual([to, 404]);
   });
 
   test("can't make it write an error with an address that isn't one", async () => {
@@ -51,6 +57,59 @@ describe("a stranger", () => {
     Object.defineProperty(req, "url", { value: "http://a b/" });
     expect((await lines.handle(req)).status).toBe(400);
     expect(console.error).not.toHaveBeenCalled();
+  });
+});
+
+describe("somebody who comes back from GitHub with made-up codes", () => {
+  const TOKEN = "POST /login/oauth/access_token";
+  const asked = () => gh.calls.filter((c) => c === TOKEN).length;
+  /** The way there is real, and they keep using it. */
+  async function onTheWay() {
+    const s = await stranger();
+    const { url } = (await s.call("POST", "/api/sign-in")).data as unknown as { url: string };
+    const way = new Map(s.jar);
+    const state = new URL(url).searchParams.get("state");
+    const before = asked();
+    const again = async (code = "&code=made-up") => {
+      for (const [k, v] of way) s.jar.set(k, v);
+      return (await s.call("GET", `/auth/github?state=${state}${code}`)).to;
+    };
+    return { ...s, again, tries: () => asked() - before };
+  }
+
+  test("doesn't use up what GitHub allows, or the log, and others can sign in soon after", async () => {
+    const { again, tries, lines } = await onTheWay();
+    setSystemTime(new Date());
+    expect(await again("")).toBe("/?sign-in=github");
+    expect(tries()).toBe(0);
+    for (let i = 0; i < 50; i++) expect(await again()).toBe("/?sign-in=github");
+    expect(tries()).toBe(30);
+    expect(console.error).toHaveBeenCalledTimes(1);
+    // For an hour, without a break.
+    const start = Date.now();
+    for (let s = 1; s <= 3600; s++) {
+      setSystemTime(new Date(start + s * 1000));
+      await again();
+    }
+    expect(tries()).toBeLessThan(1500);
+    setSystemTime(new Date(start + 3604_000));
+    const marco = browser(lines);
+    expect((await marco.github()).to).toBe("/");
+  });
+
+  test("isn't passed on while GitHub wants to be left alone", async () => {
+    const { again, tries } = await onTheWay();
+    setSystemTime(new Date());
+    const start = Date.now();
+    gh.tired = 120;
+    await again();
+    gh.tired = 0;
+    setSystemTime(new Date(start + 119_000));
+    await again();
+    expect(tries()).toBe(1);
+    setSystemTime(new Date(start + 121_000));
+    await again();
+    expect(tries()).toBe(2);
   });
 });
 
@@ -74,7 +133,7 @@ describe("every answer", () => {
 describe("a request that never ends", () => {
   /** Lines on a real port. The made-up GitHub has taken the place of `fetch`, so this speaks HTTP by itself. */
   async function send(lines: Awaited<ReturnType<typeof stranger>>["lines"], ...parts: string[]) {
-    const server = Bun.serve({ ...LIMITS, port: 0, hostname: "127.0.0.1", fetch: lines.handle });
+    const server = listen(0, "127.0.0.1", lines.handle);
     try {
       return await new Promise<string>((ok, no) => {
         let got = "";
@@ -98,10 +157,15 @@ describe("a request that never ends", () => {
     const { lines } = await stranger();
     const most = LIMITS.maxRequestBodySize;
     expect(await send(lines, `${HOOK}Content-Length: ${most + 1}\r\n\r\n`)).toStartWith("HTTP/1.1 413");
-    const piece = "a".repeat(1_000_000);
-    const pieces = Array.from({ length: most / 1e6 + 1 }, () => `${piece.length.toString(16)}\r\n${piece}\r\n`);
-    expect(await send(lines, `${HOOK}Transfer-Encoding: chunked\r\n\r\n`, ...pieces)).toStartWith("HTTP/1.1 413");
+    // It says nothing about its size, and only the last letter is too much.
+    const signed = `${HOOK}X-Hub-Signature-256: sha256=${"0".repeat(64)}\r\nTransfer-Encoding: chunked\r\n\r\n`;
+    expect(await send(lines, signed, `${most.toString(16)}\r\n${"a".repeat(most)}\r\n`, "1\r\na\r\n")).toStartWith("HTTP/1.1 413");
     expect(console.error).not.toHaveBeenCalled();
+  });
+  test("isn't waited for when it has no signature", async () => {
+    const { lines } = await stranger();
+    // It announces 100 bytes that never come.
+    expect(await send(lines, `${HOOK}Content-Length: 100\r\n\r\n`)).toStartWith("HTTP/1.1 401");
   });
   test("ends after a silence that is longer than the dispatcher's", () => {
     // 0 would be never. The poll is answered after 25 seconds.
