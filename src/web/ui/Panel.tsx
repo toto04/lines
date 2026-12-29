@@ -27,6 +27,7 @@ import {
   rabbitText,
   Strip,
   Swap,
+  Take,
   useNow,
 } from "./bits";
 import { SHEET, sparksFrom, useSwipeAway } from "./effects";
@@ -220,6 +221,37 @@ function RabbitCard({ p }: { p: Pull }) {
   );
 }
 
+/** Who has a to-do and what it waits for, next to what it holds up. `known`: the page says already what comes first. */
+function standing(m: Model, t: Task, known = false): string {
+  const rest = t.state === "asked" ? `waits on ${t.asks}` : (!known && m.order(t).first.length && m.when(t)) || t.why;
+  const who = m.isTheirs(t) ? `${t.assignee} has it` : t.assignee ? "" : "Nobody has it yet";
+  return [who, rest].filter(Boolean).join(t.state === "asked" ? " and " : ". ");
+}
+/** A to-do next to what it holds up, with the one thing that the user can do about it. */
+function Hand({ t, known }: { t: Task; known?: boolean }) {
+  const m = useModel();
+  return (
+    <div>
+      <Go k={`task:${t.id}`}>
+        <Mark k={`task:${t.id}`} />
+        <span>
+          <b>{t.title}</b>
+          <small>{standing(m, t, known)}</small>
+        </span>
+      </Go>
+      {!t.assignee ? (
+        <Take t={t} />
+      ) : (
+        !["wait", "done"].includes(m.taskAct(t)) && (
+          <button type="button" className="btn" onClick={(e) => void finish(t, e.currentTarget)}>
+            <Icon n="done" />
+            Done
+          </button>
+        )
+      )}
+    </div>
+  );
+}
 /** Another pull request that goes before or after this one, and why. */
 function Neighbour({ k, p }: { k: Key; p: Pull }) {
   const m = useModel();
@@ -276,26 +308,7 @@ function Around({ p }: { p: Pull }) {
         {l.map((k) => {
           const t = m.task(k);
           if (!t) return <Neighbour key={k} k={k} p={p} />;
-          const act = m.taskAct(t);
-          return (
-            <div key={t.id}>
-              <Go k={`task:${t.id}`}>
-                <Mark k={`task:${t.id}`} />
-                <span>
-                  <b>{t.title}</b>
-                  <small>
-                    {t.state === "asked" ? `waits on ${t.who}` : act === "wait" && m.order(t).first[0] !== p.key ? m.when(t) : t.why}
-                  </small>
-                </span>
-              </Go>
-              {act !== "wait" && (
-                <button type="button" className="btn" onClick={(e) => void finish(t, e.currentTarget)}>
-                  <Icon n="done" />
-                  Done
-                </button>
-              )}
-            </div>
-          );
+          return <Hand key={t.id} t={t} known={m.order(t).first[0] === p.key} />;
         })}
       </section>
     );
@@ -474,6 +487,7 @@ function PersonBody({ u }: { u: string }) {
         </Block>
       )}
       {list("Is waiting on", d.wait)}
+      {list("By hand, after a merge", d.later)}
       {list("Can wait", d.parked)}
       {plans.length > 0 && (
         <Block title="Works on">
@@ -493,13 +507,21 @@ function PersonBody({ u }: { u: string }) {
 function TaskBody({ t }: { t: Task }) {
   const m = useModel();
   const k = `task:${t.id}`;
-  const you = t.who.toLowerCase() === "you";
+  const mine = t.assignee === m.w.me;
+  const theirs = m.isTheirs(t);
   const move = async (state: "todo" | "asked") => {
     if (await send(`tasks/${t.id}`, { state })) toast(state === "asked" ? "Moved to “You’re waiting on”" : "Back on your list");
   };
+  const free = async () => {
+    if (await send(`tasks/${t.id}/free`, { from: t.assignee })) toast("Nobody has it now, so anyone can take it");
+  };
+  const writer = t.by === m.w.me ? "you" : t.by;
+  const added = t.origin === "agent" ? `, added by ${writer === "you" ? "your" : `${writer}’s`} agent` : `, added by ${writer}`;
   const { first, done, dropped, next, missed } = m.order(t);
   const act = m.taskAct(t);
   const later = t.state === "todo" && first.length > 0;
+  // The title says who has it, so this is left to say. On the user's own ones it's the title.
+  const ask = !mine && t.asks && t.state !== "done" && (t.state === "asked" ? `Waits on ${t.asks}` : `${t.asks} has to be asked`);
   const from = t.from && ![...first, ...done, ...dropped, ...next, ...missed].includes(t.from) ? [{ k: t.from, rel: "comes from" }] : [];
   const steps: Step[] = [
     ...from,
@@ -513,29 +535,37 @@ function TaskBody({ t }: { t: Task }) {
   ];
   return (
     <>
-      <Kind>Outside GitHub{t.origin === "agent" && ", added by an agent"}</Kind>
+      <Kind>Outside GitHub{added}</Kind>
       <h2>{t.title}</h2>
       <Banner
         act={act}
+        who={theirs ? (t.assignee ?? undefined) : undefined}
         title={
           t.state === "done"
-            ? "Done"
-            : t.state === "asked"
-              ? `Waiting on ${t.who}`
-              : later
-                ? "Not yet"
-                : you
-                  ? "Do by hand"
-                  : `Ask ${t.who}`
+            ? theirs
+              ? `Done by ${t.assignee}`
+              : "Done"
+            : theirs
+              ? `${t.assignee} has it`
+              : !t.assignee
+                ? "Nobody has it yet"
+                : t.state === "asked"
+                  ? `Waiting on ${t.asks}`
+                  : later
+                    ? "Not yet"
+                    : t.asks
+                      ? `Ask ${t.asks}`
+                      : "Do by hand"
         }
       >
-        {(t.state === "todo" && m.when(t)) || t.why}
+        {[ask, (t.state === "todo" && m.when(t)) || t.why].filter(Boolean).join(". ")}
       </Banner>
       {t.state === "todo" && m.when(t) && t.why && <p>{t.why}</p>}
       {t.state !== "done" && [...first, ...next].filter((g) => m.pull(g)).map((g) => <PullLine key={g} m={m} k={g} />)}
       {t.detail && <Md text={t.detail} />}
       <div className="btns">
-        {!you && t.state === "todo" && (
+        {!t.assignee && <Take t={t} main />}
+        {mine && t.asks && t.state === "todo" && (
           <>
             <HandOff k={k} label="Have an agent prepare it" />
             <button type="button" className="btn" onClick={() => void move("asked")}>
@@ -543,15 +573,21 @@ function TaskBody({ t }: { t: Task }) {
             </button>
           </>
         )}
-        {t.state !== "done" && (
+        {mine && t.state !== "done" && (
           <button type="button" className="btn" onClick={(e) => void finish(t, e.currentTarget)}>
             <Icon n="done" />
             Done
           </button>
         )}
-        {t.state !== "todo" && (
+        {mine && t.state !== "todo" && (
           <button type="button" className="btn" onClick={() => void move("todo")}>
             Back to to-do
+          </button>
+        )}
+        {t.state !== "done" && (mine || (theirs && m.w.admin)) && (
+          <button type="button" className="btn" onClick={() => void free()}>
+            <Icon n="back" />
+            {mine ? "Give it back" : "Free it"}
           </button>
         )}
       </div>
@@ -601,7 +637,7 @@ function PullBody({ p }: { p: Pull }) {
   const steps: Step[] = [
     ...before.map((k) => {
       const t = m.task(k);
-      return { k, rel: t ? needs(t) : m.between(k, p.key)?.must ? "has to be merged first" : "goes first", dash: true };
+      return { k, rel: t ? needs(m, t) : m.between(k, p.key)?.must ? "has to be merged first" : "goes first", dash: true };
     }),
     { k: p.key, rel: `this pull request, ${refText(p.key)}`, me: true },
     ...p.closes.map((c) => ({ k: c, rel: "closes" })),
@@ -686,7 +722,11 @@ function PullBody({ p }: { p: Pull }) {
     </>
   );
 }
-const needs = (t: Task) => (t.who.toLowerCase() === "you" ? "has to be done by hand first" : `needs an answer from ${t.who}`);
+const needs = (m: Model, t: Task) => {
+  if (!t.assignee) return "nobody has it yet, and it has to be done first";
+  if (m.isTheirs(t)) return `${t.assignee} has to do it first`;
+  return t.asks ? `needs an answer from ${t.asks}` : "has to be done by hand first";
+};
 function IssueBody({ i }: { i: Issue }) {
   const m = useModel();
   const st = m.state(i);
@@ -721,7 +761,7 @@ function IssueBody({ i }: { i: Issue }) {
       .filter((b) => !m.isOpen(b))
       .slice(0, 3)
       .map((b) => ({ k: b, rel: "came after" })),
-    ...gates.map((t) => ({ k: `task:${t.id}`, rel: needs(t), dash: true })),
+    ...gates.map((t) => ({ k: `task:${t.id}`, rel: needs(m, t), dash: true })),
     { k: i.key, rel: `this issue, ${refText(i.key)}`, me: true },
     ...m.solving(i.key).map((p) => ({ k: p.key, rel: p.state === "open" ? "being solved by" : p.merged ? "solved by" : "tried in" })),
     ...m
@@ -751,6 +791,17 @@ function IssueBody({ i }: { i: Issue }) {
             <PullLine key={p} m={m} k={p} />
           ))}
         </Block>
+      )}
+      {gates.length > 0 && (
+        <section className="by-hand now">
+          <header>
+            <h3>Before it can go on</h3>
+            <p>Something outside GitHub holds it up.</p>
+          </header>
+          {gates.map((t) => (
+            <Hand key={t.id} t={t} />
+          ))}
+        </section>
       )}
       {i.excerpt && <p>{i.excerpt}</p>}
       {left ? (

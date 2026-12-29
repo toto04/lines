@@ -186,7 +186,7 @@ export function Agents() {
   const old = some("reported", "failed", "cancelled")
     .filter((r) => (r.seen || r.state === "cancelled") && !m.needsAnswer(r))
     .slice(0, 12);
-  const by = m.w.tasks.filter((t) => t.origin === "agent" && t.state !== "done");
+  const by = m.w.tasks.filter((t) => t.origin === "agent" && t.by === m.w.me && t.state !== "done");
   const cards = (l: Run[]) => (
     <div className="cards">
       <Flow>
@@ -250,7 +250,7 @@ export function Agents() {
           </motion.p>
         )}
         {by.length > 0 && (
-          <Section key="todos" title="To-dos from agents">
+          <Section key="todos" title="To-dos from your agents">
             <div className="glass list">
               <Flow>
                 {by.map((t) => (

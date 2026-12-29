@@ -279,14 +279,18 @@ function Order({ k }: { k: Key }) {
   const p = m.pull(k);
   const t = m.task(k);
   const l: [string, Key][] = [];
+  const byHand = (when: string, x: Key) => {
+    const has = m.task(x)?.assignee;
+    return has === m.w.me ? `${when}, by hand` : has ? `${when} ${has}, by hand` : `${when}, by hand (nobody has it yet)`;
+  };
   // Further down the line. The panel has all of it.
   let later = 0;
   if (p) {
     const { before, after, next } = m.steps(p);
     later = after.length - next.length;
     // Only the better order: without it the merge would have to wait, and this row would be further down.
-    for (const x of before) l.push([m.task(x) ? "First, by hand" : m.between(x, p.key)?.must ? "First merge" : "Better first", x]);
-    for (const x of next) l.push([m.task(x) ? "Then, by hand" : "Then merge", x]);
+    for (const x of before) l.push([m.task(x) ? byHand("First", x) : m.between(x, p.key)?.must ? "First merge" : "Better first", x]);
+    for (const x of next) l.push([m.task(x) ? byHand("Then", x) : "Then merge", x]);
   } else if (t)
     for (const g of m.order(t).next) {
       const q = m.pull(g);
@@ -310,6 +314,24 @@ function Order({ k }: { k: Key }) {
     </div>
   );
 }
+/** Takes a to-do that nobody has, wherever it's shown. */
+export const Take = ({ t, main }: { t: Task; main?: boolean }) => (
+  <button
+    type="button"
+    className={cx("btn", main && "p a-hand")}
+    title={t.title}
+    onClick={async (e) => {
+      e.stopPropagation();
+      const sparks = sparksFrom(e.currentTarget, "--decide");
+      if (!(await send(`tasks/${t.id}/take`))) return;
+      sparks();
+      toast("It’s yours now", `task:${t.id}`);
+    }}
+  >
+    <Icon n="hand" />
+    I’ll do it
+  </button>
+);
 /** Marks a to-do as done, wherever it's shown. */
 export async function finish(t: Task, el: Element) {
   const sparks = sparksFrom(el, "--decide");
@@ -511,6 +533,8 @@ export function Row({ d, min, side, ref }: { d: Duty; min?: boolean; side?: Reac
   const p = m.pull(d.key);
   const t = m.task(d.key);
   const run = m.agentsOn(d.key)[0];
+  // All that a pull request waits for, and anybody could do it.
+  const free = min && p && d.act === "wait" && m.need(p)?.act === "wait" ? m.gatesOn(p.key).find((x) => !x.assignee) : undefined;
   const answering = d.act === "agent" ? (m.run(d.key) ?? run) : undefined;
   // A question says itself who asks, and in the row of its own run nobody else does.
   const tag = run && !(d.act === "agent" && d.key.startsWith("run:"));
@@ -570,6 +594,7 @@ export function Row({ d, min, side, ref }: { d: Duty; min?: boolean; side?: Reac
       </div>
       <div className="e">
         {side}
+        {free && <Take t={free} />}
         {p?.rabbit && <RabbitBadge r={p.rabbit} />}
         {p && (
           <Go k={`person:${p.author}`} title={p.author}>

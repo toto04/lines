@@ -3,7 +3,7 @@
  * first one that is missing, a copy of the file is saved next to it, and either all steps work or none.
  */
 import type { Database } from "bun:sqlite";
-import { existsSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, renameSync, rmSync } from "node:fs";
 import type { Layout } from "./layout";
 
 /** What the settings say. The upgrade only fills in what they leave out. */
@@ -121,8 +121,32 @@ const owners: Step = (db, h) => {
   db.run("DELETE FROM kv WHERE k IN ('lastSeen','awaySince','box','dispatcherV','dispatcherAt')");
 };
 
+/**
+ * Until version 3, a to-do was always the user's, and `who` said "You" or whom they had to ask. Now it says both: who does it,
+ * and who has to answer. All that exist are the first person's.
+ */
+const todos: Step = (db, h) => {
+  const me = h.me || (db.query("SELECT v FROM kv WHERE k='me'").get() as { v: string } | null)?.v || "";
+  const first = db.query("SELECT login FROM users ORDER BY login=?1 COLLATE NOCASE DESC, created, rowid LIMIT 1").get(me);
+  // Nobody is here yet, so there is no to-do either.
+  if (!first) return;
+  const { login } = first as { login: string };
+  const save = db.query("UPDATE tasks SET json=? WHERE id=?");
+  for (const r of db.query("SELECT id, json FROM tasks").all() as { id: string; json: string }[]) {
+    const { who, kind: _, origin, state, ...t } = JSON.parse(r.json) as Record<string, string | null>;
+    const asks = !who || ["you", login.toLowerCase()].includes(who.toLowerCase()) ? null : who;
+    const now = {
+      ...{ assignee: login, asks, by: login },
+      // Without anybody who has to answer, there is nothing to wait for.
+      state: state === "asked" && !asks ? "todo" : state,
+      origin: origin === "you" ? "person" : origin,
+    };
+    save.run(JSON.stringify({ ...t, ...now }), r.id);
+  }
+};
+
 /** Only ever add to the end. */
-const STEPS: Step[] = [names, owners];
+const STEPS: Step[] = [names, owners, todos];
 
 /** The step this file is at. A new one has everything already. */
 function stepOf(db: Database, path: string): number {
@@ -141,6 +165,8 @@ function save(db: Database, path: string, at: number): string {
   const usual = process.umask(0o077);
   try {
     db.query("VACUUM INTO ?").run(copy);
+    // Some file systems have rules of their own for new files, and then the umask counts for nothing.
+    chmodSync(copy, 0o600);
   } catch (e) {
     rmSync(copy, { force: true });
     throw e;

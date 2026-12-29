@@ -152,11 +152,11 @@ describe("runs", () => {
   test("agents add to-dos once, and mistakes are explained", async () => {
     const s = store(issue("admin#146", { subs: 1 }), issue("admin#1", { parent: "admin#146" }));
     const { mcp } = setup(s);
-    const todo = { title: "Ask about art. 11", who: "Direttivo", why: "It blocks the next step", on: "admin#1", gates: ["admin#1"] };
+    const todo = { title: "Ask about art. 11", asks: "Direttivo", why: "It blocks the next step", on: "admin#1", gates: ["admin#1"] };
     expect((await mcp("lines_todo", todo)).error).toBe(false);
     expect(await mcp("lines_todo", todo)).toMatchObject({ error: true });
     expect((await mcp("lines_todo", { ...todo, title: "Other", on: "admin#99" })).text).toContain("isn't in Lines");
-    expect(s.first.world().tasks).toMatchObject([{ kind: "decide", plan: "people", origin: "agent" }]);
+    expect(s.first.world().tasks).toMatchObject([{ assignee: "me", asks: "Direttivo", by: "me", plan: "people", origin: "agent" }]);
     const m = s.first.model();
     expect(m.duties("me").todo.map((d) => d.verb)).toEqual(["Ask Direttivo"]);
     expect(m.state(m.issue("admin#1") as never)).toBe("blocked");

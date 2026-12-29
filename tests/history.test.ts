@@ -42,8 +42,9 @@ const task = (id: string, n: number, o: Partial<Task> = {}): Task => ({
   title: id,
   why: "",
   detail: "",
-  who: "You",
-  kind: "hand",
+  assignee: "me",
+  asks: null,
+  by: "me",
   plan: "other",
   from: null,
   gates: [],
@@ -119,7 +120,7 @@ const app = (s: Store) => {
 
 /** An agent adds a to-do. */
 async function todo(s: Store, title: string) {
-  const params = { name: "lines_todo", arguments: { title, who: "You", why: "" } };
+  const params = { name: "lines_todo", arguments: { title, why: "" } };
   const { body } = await app(s)("POST", "mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params });
   return body.result;
 }
@@ -334,7 +335,7 @@ describe("the oldest", () => {
       s.db,
       "tasks",
       task("decide", 0, { state: "todo", gates: ["web#1"] }),
-      task("asked", 1, { state: "asked", who: "anna" }),
+      task("asked", 1, { state: "asked", asks: "anna" }),
       ...later(task),
     );
     const m = s.first.model();

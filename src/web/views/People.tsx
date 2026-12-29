@@ -7,7 +7,10 @@ export function People() {
   const m = useModel();
   const week = new Date(m.now - 7 * 864e5).toISOString();
   const mine = m.duties(m.w.me).todo;
-  const names = [...new Set(m.pulls.flatMap((p) => [p.author, ...p.requested]))].filter((u) => u !== DEPENDABOT && u !== "ghost");
+  const doing = m.w.tasks.flatMap((t) => (t.state !== "done" && t.assignee) || []);
+  const names = [...new Set([...m.pulls.flatMap((p) => [p.author, ...p.requested]), ...doing])].filter(
+    (u) => u !== DEPENDABOT && u !== "ghost",
+  );
   const rows = names
     .map((u) => {
       const own = m.pulls.filter((p) => p.author === u);
@@ -84,7 +87,7 @@ export function People() {
                     <Mini key={t.key} k={t.key} act={t.act} />
                   ))}
                   {!x.d.todo.length && !x.owe.length && (
-                    <span className="soft">{x.d.parked.length ? plural(x.d.parked.length, "parked PR") : "Nothing to do on open PRs"}</span>
+                    <span className="soft">{x.d.parked.length ? plural(x.d.parked.length, "parked PR") : "Nothing to do right now"}</span>
                   )}
                   {x.d.todo.length > 4 && <span className="soft">and {x.d.todo.length - 4} more</span>}
                 </div>

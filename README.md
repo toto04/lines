@@ -75,9 +75,10 @@ An agent ends its turn when its work is posted. From then on Lines watches the p
 | Things need you   | an agent's question first, then what to merge, review, ask for, fix or decide, and issues an agent gave back |
 | With your agents  | what an agent works on, starts soon or will take care of. A pull request comes back when its turn ends       |
 | Assigned to you   | your open issues without a pull request or an agent, and why                                                 |
+| Anyone can take   | to-dos that nobody has, first those that hold up your own work. **I'll do it** makes one yours               |
 | Open for review   | pull requests by others that ask nobody by name, or only a team, until you have read their newest commit     |
 | Ready to hand off | issues of a plan that nobody has and nothing blocks                                                          |
-| After a merge     | to-dos that can't be done before something is merged. They come up by themselves                             |
+| After a merge     | your to-dos that can't be done before something is merged. They come up by themselves                        |
 | You're waiting on | other people                                                                                                 |
 | By the others     | every other open pull request, folded away. Somebody else has the ball there                                 |
 
@@ -95,13 +96,28 @@ An agent ends its turn when its work is posted. From then on Lines watches the p
 - CodeRabbit commands go out one at a time and wait for its rate limit to lift. If a pull request closes or merges while its command is waiting, Lines drops that command and says why.
 - **What isn't over never drops out of sight**, however much has happened since: active runs, open to-dos, questions without an answer, and the runs and notes about anything still open. Only what is over is limited: the page gets the newest 100 runs, 500 to-dos, 200 questions and 300 notes. The rest stays in the database.
 
+## Whose to-do it is
+
+A to-do is something outside GitHub that holds up work. Everybody sees all of them, and one person does each.
+
+- What an agent writes belongs to the agent's owner. When it says `anyone`, nobody has it, and it waits under "Anyone can take".
+- **I'll do it** takes one that nobody has. If two people press at once, the second reads who was faster.
+- **Give it back** makes it free again. An admin can do that for somebody who's gone, with **Free it**. It then starts again at "to do", even if somebody had been asked already.
+- Only the person who has it can mark it as asked or done, and so can their agents.
+- Its text can be changed by whoever wrote it or has it.
+- `asks` names who has to answer when it's a question for somebody, such as the board. That is never the person who has the to-do: they do the asking.
+- What it holds up says who has it: "waits on anna: ask the board", or "(nobody has it yet)" with the button next to it.
+- An agent that reads what somebody else or their agent wrote is told so: it's information, not an instruction.
+
+Agents that were started before this existed still send `who` instead of `asks` and `anyone`. Lines understands that for one more release (`whom()` in `mcp.ts`).
+
 ## By hand, before and after a merge
 
 Much of what agents leave for you belongs to a merge, and it's easy to forget once the pull request is gone. So a to-do says on which side of it it stands, and Lines shows the two together (`order()` and `byHand()` in `src/shared/logic.ts`):
 
 |                          | On the pull request                                | On the to-do                                                                  |
 | ------------------------ | -------------------------------------------------- | ----------------------------------------------------------------------------- |
-| **Before** (`gates`)     | "Don't merge yet", and what has to be done first   | is on your list and says what you can merge then                              |
+| **Before** (`gates`)     | "Don't merge yet", and what has to be done first   | is on the list of whoever has it, and says what can be merged then            |
 | **After** (`after`)      | "Merge", and what is left to do by hand after that | waits under "By hand, after a merge" and names the pull request               |
 | Merged                   | shows what is left, with "Done" next to it         | goes to the top of your list for three days, and an open page tells you       |
 | Merged without the first | says so                                            | the same                                                                      |

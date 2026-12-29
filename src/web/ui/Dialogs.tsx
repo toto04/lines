@@ -95,9 +95,10 @@ export function Finder() {
             side: m.finished(p.id) ? "finished plan" : "plan",
             run: () => select(`plan:${p.id}`),
           });
-      for (const u of new Set(m.pulls.map((p) => p.author)))
+      for (const u of new Set([...m.pulls.map((p) => p.author), ...m.w.tasks.flatMap((t) => t.assignee ?? [])]))
         if (hit(u)) out.push({ id: u, mark: <Face u={u} size={26} />, name: u, side: "person", run: () => select(`person:${u}`) });
-      for (const t of m.w.tasks) if (hit(`${t.title} ${t.who}`)) out.push(thing(`task:${t.id}`, "outside GitHub"));
+      for (const t of m.w.tasks)
+        if (hit(`${t.title} ${t.asks ?? ""} ${t.assignee ?? ""}`)) out.push(thing(`task:${t.id}`, "outside GitHub"));
       out.push(
         ...m.w.items
           .filter((i) => hit(`${i.key} ${i.title} ${i.author} ${m.plans.get(i.plan)?.name}`))

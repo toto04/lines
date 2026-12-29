@@ -5,7 +5,7 @@
  */
 import type { Database } from "bun:sqlite";
 import type { Observation } from "../dispatcher/dispatch";
-import { connected, isActive, Model, pushedBy } from "../shared/logic";
+import { connected, isActive, Model, pushedBy, uniq } from "../shared/logic";
 import { atStart, finder, MACHINE } from "../shared/org";
 import type { Follow, Key, MergeOrder, Note, Question, Run, RunKind, Task, World } from "../shared/types";
 import { afterIn } from "./derive";
@@ -176,6 +176,7 @@ export class Person {
       org: this.org.name,
       box: this.box,
       me: this.login,
+      admin: this.admin,
       now: now(),
       version: this.version,
       sync: this.sync,
@@ -275,20 +276,54 @@ export class Person {
   }
 
   /* To-dos outside GitHub */
-  addTask(
-    t: Pick<Task, "title" | "why" | "detail" | "who" | "kind" | "plan" | "from" | "gates" | "after" | "message" | "origin" | "run">,
-  ): Task {
-    const full: Task = { ...t, id: newId("t"), state: "todo", created: now(), updated: now() };
-    this.shared.put("tasks", full);
-    this.store.changed();
-    return full;
+  addTask(t: Omit<Task, "id" | "state" | "by" | "also" | "created" | "updated">): Task {
+    return this.saveTask({ ...t, id: newId("t"), by: this.login, state: "todo", created: now(), updated: now() });
   }
-  getTask = (i: string) => this.asTask(this.shared.one<Task>("tasks", i));
-  updateTask(i: string, p: Partial<Pick<Task, "title" | "why" | "detail" | "message" | "state" | "gates" | "after">>): Task {
-    const t = { ...this.shared.one<Task>("tasks", i), ...p, updated: now() };
-    this.shared.put("tasks", t);
+  private saveTask(t: Task): Task {
+    this.shared.put("tasks", { ...t, updated: now() } as Task);
     this.store.changed();
     return this.asTask(t);
+  }
+  getTask = (i: string) => this.asTask(this.shared.one<Task>("tasks", i));
+  /**
+   * How far a to-do is, only whoever has it can say. What it says can also be changed by whoever wrote it. Others can't, or
+   * their words would reach somebody's agent as that person's own.
+   */
+  updateTask(i: string, p: Partial<Pick<Task, "title" | "why" | "detail" | "message" | "state" | "gates" | "after">>): Task {
+    const old = this.shared.one<Task>("tasks", i);
+    const { state = old.state, ...text } = p;
+    if (state !== old.state && old.assignee !== this.login)
+      throw new Conflict(
+        old.assignee
+          ? `${old.assignee} has this to-do, so only they can say how far it is`
+          : "Nobody has this to-do yet. Somebody has to take it in Lines first",
+      );
+    if (state === "asked" && !old.asks) throw new Conflict("Nobody has to be asked for this to-do. It's done by hand");
+    const says = Object.keys(text).length > 0;
+    if (says && old.by !== this.login && old.assignee !== this.login)
+      throw new Conflict(`Only ${uniq([old.by, old.assignee ?? old.by]).join(" and ")} can change what this to-do says`);
+    const also = says && old.by !== this.login ? { also: uniq([...(old.also ?? []), this.login]) } : {};
+    return this.saveTask({ ...old, ...text, ...also, state });
+  }
+  /** "I'll do it". The first one gets it. */
+  takeTask(i: string): Task {
+    const t = this.shared.one<Task>("tasks", i);
+    if (t.assignee === this.login) return this.asTask(t);
+    if (t.assignee) throw new Conflict(`${t.assignee} has just taken this`);
+    return this.saveTask({ ...t, assignee: this.login });
+  }
+  /**
+   * Whoever has it gives it back, or an admin does it for them. `from`: who had it on the page where that was pressed. It can
+   * be somebody else's by now.
+   */
+  freeTask(i: string, from: string): Task {
+    const t = this.shared.one<Task>("tasks", i);
+    if (t.state === "done") throw new Conflict("This is done already");
+    if (!t.assignee) return this.asTask(t);
+    if (t.assignee !== from) throw new Conflict(`${t.assignee} has this now`);
+    if (t.assignee !== this.login && !this.admin) throw new Conflict(`Only ${t.assignee} or an admin can give this back`);
+    // Whoever takes it next hasn't asked anybody.
+    return this.saveTask({ ...t, assignee: null, state: "todo" });
   }
   /* Which pull request goes first */
   private allOrders = () => this.shared.all<MergeOrder>("orders");

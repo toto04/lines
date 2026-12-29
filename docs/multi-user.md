@@ -2,7 +2,7 @@
 
 The plan for taking Lines from one person's dashboard to something any GitHub organization can use. PoliNetwork is the first one, on Nayru until it has proven itself.
 
-Status: [phase 1](#1-no-names-in-the-code) and [phase 2](#2-the-github-app) run. [Phase 3](#3-people) is next. The rest isn't built. [How it should feel](#how-it-should-feel) is agreed, and everything else follows from it.
+Status: [phase 1](#1-no-names-in-the-code) and [phase 2](#2-the-github-app) run. Of [phase 3](#3-people), whose is what and the shared to-dos are built. The rest isn't. [How it should feel](#how-it-should-feel) is agreed, and everything else follows from it.
 
 ## What Lines is, and isn't
 
@@ -263,11 +263,12 @@ Still behind Cloudflare Access. The data comes first and the sign-in last, so no
 
 **3.2 Shared to-dos.**
 
-- [ ] The split of `who`. All to-dos that exist become yours. `kind` goes, because `asks` says the same.
-- [ ] Take, give back, and free for admins. Only the person who has a to-do can mark it as asked or done, and so can their agents. One that is given back starts again at "to do".
-- [ ] "Anyone can take" on "Now", who has it on what it holds up, and everybody's to-dos on "People".
-- [ ] `lines_todo` says whom to ask and if anyone can do it. Agents that were started before still send `who`, so that is understood for one more release.
-- [ ] Agents read what somebody else or their agent wrote marked as such: it's information, not an instruction.
+- [x] The split of `who`. All to-dos that exist become yours. `kind` goes, because `asks` says the same.
+- [x] Take, give back, and free for admins. Only the person who has a to-do can mark it as asked or done, and so can their agents. One that is given back starts again at "to do".
+- [x] "Anyone can take" on "Now", who has it on what it holds up, and everybody's to-dos on "People".
+- [x] `lines_todo` says whom to ask and if anyone can do it. Agents that were started before still send `who`, so that is understood for one more release.
+- [x] Agents read what somebody else or their agent wrote marked as such: it's information, not an instruction.
+- [x] The text of a to-do can only be changed by whoever wrote it or has it, and it keeps the names of both. Otherwise somebody's agent could put words into another person's to-do, unmarked.
 
 **3.3 Each other's agents.**
 

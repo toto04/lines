@@ -214,7 +214,7 @@ describe("lines_plan", () => {
 
 test("a to-do follows its issue into a new plan", () => {
   const s = store(issue("backend#307"));
-  const t = { why: "x", detail: "", who: "You", kind: "hand", gates: [], message: null, origin: "you", run: null } as const;
+  const t = { why: "x", detail: "", assignee: "me", asks: null, gates: [], message: null, origin: "person", run: null } as const;
   s.first.addTask({ ...t, title: "Try it", plan: "platform", from: "backend#307", gates: [] });
   s.saveRaw(switches);
   expect(s.first.model().w.tasks[0]?.plan).toBe("backend-306");

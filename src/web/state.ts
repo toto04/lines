@@ -45,10 +45,10 @@ export interface State {
 }
 
 const PREFS = "lines-prefs";
-const CACHE = "lines-world-2";
-const forgetCache = () => {
+const CACHE = "lines-world-3";
+const forgetCache = (name = CACHE) => {
   try {
-    localStorage.removeItem(CACHE);
+    localStorage.removeItem(name);
   } catch {
     // The browser may have disabled storage.
   }
@@ -187,7 +187,7 @@ let news: { tasks: string[]; pulls: Key[] } | null = null;
 function remind(was: Model, m: Model) {
   const tasks = m.w.tasks.filter((t) => {
     const old = was.tasks.get(t.id);
-    return old && was.order(old).first.length && !m.order(t).first.length;
+    return old && t.assignee === m.w.me && was.order(old).first.length && !m.order(t).first.length;
   });
   const pulls = m.pulls.filter((p) => {
     const old = was.pull(p.key);
@@ -203,7 +203,9 @@ function remind(was: Model, m: Model) {
 function sayNews() {
   const m = s.model;
   if (!news || !m || document.hidden) return;
-  const due = news.tasks.flatMap((i) => m.tasks.get(i) ?? []).filter((t) => t.state === "todo" && !m.order(t).first.length);
+  const due = news.tasks
+    .flatMap((i) => m.tasks.get(i) ?? [])
+    .filter((t) => t.assignee === m.w.me && t.state === "todo" && !m.order(t).first.length);
   const next = news.pulls.flatMap((k) => m.pull(k) ?? []).find((p) => p.state === "open" && !m.turn(p).first.length);
   news = null;
   const t = due[0];
@@ -292,6 +294,8 @@ export function start() {
   const first = location.hash.slice(1).split("/")[0];
   const view = first === "status" ? first : VIEWS.find((v) => v.id === first)?.id;
   if (view) set({ view });
+  // Its to-dos don't say who has them.
+  forgetCache("lines-world-2");
   try {
     const old = localStorage.getItem(CACHE);
     if (old) take(parseWorld(old), true);

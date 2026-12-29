@@ -70,10 +70,13 @@ const Body = {
   watch: z.object({ on: z.boolean() }),
   answer: z.object({ text: z.string().min(1).max(2000) }),
   task: z.object({ state: z.enum(["todo", "asked", "done"]) }),
+  free: z.object({ from: z.string() }),
   order: z.object({ ignored: z.boolean() }),
   addTask: z.object({
     title: z.string().min(2).max(120),
-    who: z.string().min(1).max(40).default("You"),
+    asks: z.string().min(1).max(40).nullable().default(null),
+    /** Nobody has it then, until somebody takes it. */
+    anyone: z.boolean().default(false),
     why: z.string().max(160).default(""),
     detail: z.string().max(6000).default(""),
     from: z
@@ -168,6 +171,8 @@ export const ROUTES = {
   "POST /api/runs/:id/watch": ["user"],
   "POST /api/tasks": ["user"],
   "POST /api/tasks/:id": ["user"],
+  "POST /api/tasks/:id/take": ["user"],
+  "POST /api/tasks/:id/free": ["user"],
   "POST /api/orders/:id": ["user"],
   "POST /api/questions/:id/answer": ["user"],
   "PUT /api/mine": ["user"],
@@ -426,6 +431,8 @@ export function createApp(o: AppOptions) {
     const m = my.model();
     if (b.on && m.title(b.on) === undefined) throw new NotFound(`${b.on} isn't in Lines`);
     if (b.kind === "work" && b.on && m.issue(b.on)?.open === false) throw new Conflict("This issue is closed already");
+    const t = b.on ? m.task(b.on) : undefined;
+    if (t && t.assignee !== my.login) throw new Conflict(t.assignee ? `${t.assignee} has this to-do` : "Take this to-do first");
     if (b.kind === "rabbit-trigger") {
       const p = b.on ? m.pull(b.on) : undefined;
       if (p?.state !== "open") throw new Conflict("Only open pull requests can be reviewed");
@@ -579,10 +586,10 @@ export function createApp(o: AppOptions) {
   }
 
   async function addTask({ my, req }: Call): Promise<Response> {
-    const b = await read(req, Body.addTask);
+    const { anyone, ...b } = await read(req, Body.addTask);
     const plan = b.plan ?? (b.from ? my.model().planOf(b.from) : undefined) ?? "other";
-    const kind = b.who.toLowerCase() === "you" ? "hand" : "decide";
-    return json(my.addTask({ ...b, plan, kind, gates: [], message: null, origin: "you", run: null }), 201);
+    const assignee = anyone ? null : my.login;
+    return json(my.addTask({ ...b, plan, assignee, gates: [], message: null, origin: "person", run: null }), 201);
   }
 
   const handlers: Record<Route, (c: Call) => Response | Promise<Response>> = {
@@ -614,6 +621,8 @@ export function createApp(o: AppOptions) {
     "POST /api/runs/:id/watch": async ({ my, req, id }) => json(watch(my, id, (await read(req, Body.watch)).on)),
     "POST /api/tasks": addTask,
     "POST /api/tasks/:id": async ({ my, req, id }) => json(my.updateTask(id, await read(req, Body.task))),
+    "POST /api/tasks/:id/take": ({ my, id }) => json(my.takeTask(id)),
+    "POST /api/tasks/:id/free": async ({ my, req, id }) => json(my.freeTask(id, (await read(req, Body.free)).from)),
     "POST /api/orders/:id": async ({ my, req, id }) => json(my.ignoreOrder(id, (await read(req, Body.order)).ignored)),
     "POST /api/questions/:id/answer": async ({ my, req, id }) => json(my.answer(id, (await read(req, Body.answer)).text)),
     "PUT /api/mine": async ({ my, req }) => {

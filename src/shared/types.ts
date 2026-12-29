@@ -146,9 +146,14 @@ export interface Task {
   title: string;
   why: string;
   detail: string;
-  /** Who has to act or answer: "You", "Board", "Legal", a login… */
-  who: string;
-  kind: "decide" | "hand";
+  /** The login of whoever does it. Nobody: anybody can take it. */
+  assignee: string | null;
+  /** Who has to be asked: "Board", "Legal", a login… Nobody: it's done by hand. */
+  asks: string | null;
+  /** The login of whoever wrote it, themselves or through their agent. */
+  by: string;
+  /** Who else has changed what it says since. */
+  also?: string[];
   plan: string;
   /** The issue or PR it comes from. */
   from: Key | null;
@@ -160,7 +165,7 @@ export interface Task {
   message: string | null;
   state: "todo" | "asked" | "done";
   /** "agent" when one wrote it. */
-  origin: "agent" | "you" | "import";
+  origin: "agent" | "person" | "import";
   run: string | null;
   created: string;
   updated: string;
@@ -300,6 +305,8 @@ export interface World {
   box: string;
   /** Whose dashboard this is. */
   me: string;
+  /** They can free a to-do that somebody else has. */
+  admin?: boolean;
   now: string;
   version: number;
   sync: { at: string | null; error: string | null; busy: boolean };

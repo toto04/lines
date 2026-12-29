@@ -145,11 +145,23 @@ export class Store {
     const login = asked || this.get("me");
     if (!login) throw new Error("LINES_ME is not set. It's your GitHub login: Lines shows what waits for that person.");
     this.set("me", login);
-    const { id } = (this.db.query("SELECT id FROM users WHERE login=?").get(login) ??
-      this.db.query("SELECT id FROM users ORDER BY created, rowid LIMIT 1").get() ??
-      this.insert(login, true)) as { id: string };
-    this.db.query("UPDATE users SET login=? WHERE id=?").run(login, id);
-    return id;
+    const u = (this.db.query("SELECT id, login FROM users WHERE login=?").get(login) ??
+      this.db.query("SELECT id, login FROM users ORDER BY created, rowid LIMIT 1").get() ??
+      this.insert(login, true)) as Account;
+    if (u.login !== login) this.rename(u, login);
+    return u.id;
+  }
+  /** To-dos name people by their login, as GitHub does. */
+  private rename(u: Account, login: string) {
+    const now = (x: string) => (x === u.login ? login : x);
+    this.db.query("UPDATE users SET login=? WHERE id=?").run(login, u.id);
+    for (const t of this.shared.where<Task>("tasks", "TRUE"))
+      this.shared.put("tasks", {
+        ...t,
+        by: now(t.by),
+        assignee: t.assignee && now(t.assignee),
+        ...(t.also ? { also: t.also.map(now) } : {}),
+      } as Task);
   }
 
   /* People */

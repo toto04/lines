@@ -159,7 +159,7 @@ function two() {
   marco.seen();
   // Everybody sees these. Which of Marco's runs they come from is his.
   const task = marco.addTask({
-    ...{ title: "Ask the board", why: "", detail: "", who: "You", kind: "hand", plan: "other", from: "web#1", gates: [] },
+    ...{ title: "Ask the board", why: "", detail: "", assignee: null, asks: "Board", plan: "other", from: "web#1", gates: [] },
     ...{ message: null, origin: "agent", run: `${MARK}-done` },
   });
   marco.putOrders([["web#2", "web#4"]], "both change it", false, `${MARK}-done`);
@@ -226,7 +226,9 @@ describe("what one person has", () => {
       "POST /api/runs/:id/keep": (id) => [[`/api/runs/${id("done")}/keep`, { method: "POST" }]],
       "POST /api/runs/:id/watch": (id) => [true, false].map((on) => [`/api/runs/${id("done")}/watch`, { body: { on } }]),
       "POST /api/tasks": () => [["/api/tasks", { body: { title: "Mine too", from: "web#1" } }]],
+      "POST /api/tasks/:id/take": () => [[`/api/tasks/${x.task}/take`, { method: "POST" }]],
       "POST /api/tasks/:id": () => [[`/api/tasks/${x.task}`, { body: { state: "asked" } }]],
+      "POST /api/tasks/:id/free": () => [[`/api/tasks/${x.task}/free`, { body: { from: "anna" } }]],
       "POST /api/orders/:id": () => [true, false].map((ignored) => [`/api/orders/${x.order}`, { body: { ignored } }]),
       "POST /api/questions/:id/answer": (id) =>
         ["open", "answered"].map((i) => [`/api/questions/${id(i)}/answer`, { body: { text: "Yes" } }]),
@@ -263,8 +265,8 @@ describe("what one person has", () => {
     const ways: Record<string, { with?: object[]; without?: object[] }> = {
       lines_context: { without: [{}, ...["web#1", "web#2", "web#3", "web#4", "web#5"].map((key) => ({ key }))] },
       lines_todo: {
-        with: [{ run, title: "Do it", who: "You", why: "" }],
-        without: [{ title: "Do that", who: "You", why: "", on: "web#1" }],
+        with: [{ run, title: "Do it", why: "" }],
+        without: [{ title: "Do that", why: "", on: "web#1" }],
       },
       lines_update_todo: { without: [{ id: x.task, why: "Because" }] },
       lines_merge_order: {
@@ -344,7 +346,7 @@ describe("side by side", () => {
     marco.note("web#1", "Again");
     marco.updateRun(`${MARK}-done`, { seen: true });
     expect([told, anna.tag]).toEqual([{ marco: 2, anna: 0 }, tag]);
-    anna.updateTask(task, { state: "done" });
+    anna.takeTask(task);
     expect(told).toEqual({ marco: 3, anna: 1 });
     expect(anna.tag).not.toBe(tag);
   });
@@ -550,15 +552,69 @@ describe("a database from when there was only one person", () => {
     expect([s.first.login, s.first.admin]).toEqual(["marco", true]);
     s.db.close();
   });
+  test("keeps its to-dos as the first person's, with whoever has to answer", () => {
+    const { path, db, write } = old("todos.sqlite", { me: "Marco" });
+    const todo = (id: string, o: object) => ({
+      ...{ id, created: at(0), updated: at(1), title: id, why: "", detail: "", plan: "other", from: null, gates: ["web#1"] },
+      ...{ message: null, state: "todo", origin: "agent", run: null, kind: "hand", who: "You", ...o },
+    });
+    write(
+      "tasks",
+      todo("hand", {}),
+      todo("done", { state: "done", origin: "you" }),
+      todo("asked", { state: "asked", kind: "decide", who: "Direttivo", after: ["web#2"], run: "r" }),
+      todo("self", { state: "asked", who: "marco" }),
+    );
+    db.close();
+    for (let i = 0; i < 2; i++) {
+      const s = new Store(path);
+      const said = { by: "Marco", assignee: "Marco", gates: ["web#1"], updated: at(1) };
+      expect(Object.fromEntries(s.first.world().tasks.map((t) => [t.id, t]))).toMatchObject({
+        hand: { ...said, asks: null, state: "todo", origin: "agent" },
+        done: { ...said, asks: null, state: "done", origin: "person" },
+        asked: { ...said, asks: "Direttivo", state: "asked", after: ["web#2"] },
+        self: { ...said, asks: null, state: "todo" },
+      });
+      const { n } = s.db.query("SELECT count(*) AS n FROM tasks WHERE json LIKE '%\"who\"%' OR json LIKE '%\"kind\"%'").get() as {
+        n: number;
+      };
+      expect(n).toBe(0);
+      s.db.close();
+    }
+  });
+  test("goes on from version 2 with the to-dos of whoever the settings name", () => {
+    const path = join(dir, "two.sqlite");
+    let s = new Store(path, SETTINGS);
+    s.addUser("anna");
+    const doc = { id: "t", created: at(0), title: "t", gates: [], who: "Board", kind: "decide", state: "todo", origin: "agent" };
+    s.db.query("INSERT INTO tasks VALUES(?,?,?)").run(doc.id, doc.created, JSON.stringify(doc));
+    s.db.run("PRAGMA user_version=2");
+    s.db.close();
+    s = new Store(path, { me: "Anna" });
+    // The name they have now, in all of it.
+    expect(s.first.getTask("t")).toMatchObject({ assignee: "Anna", by: "Anna", asks: "Board" });
+    expect(readdirSync(dir)).toContain("two.sqlite.v2");
+    s.db.close();
+  });
   test("another login in the settings is the same person, unless somebody else has that one", () => {
     const path = join(dir, "login.sqlite");
     let s = new Store(path, SETTINGS);
     const { id } = s.first;
     s.first.note("web#1", "Mine");
     const anna = s.addUser("anna").id;
+    const todo = (title: string) => ({
+      ...{ title, why: "", detail: "", assignee: "me", asks: null, plan: "other", from: null, gates: [], message: null },
+      ...{ origin: "agent" as const, run: null },
+    });
+    const own = s.first.addTask(todo("Own")).id;
+    const hers = s.as(anna).addTask(todo("Hers")).id;
+    s.first.updateTask(hers, { why: "Because" });
     s.db.close();
     s = new Store(path, { me: "renamed" });
     expect([s.first.id, s.first.login, s.first.world().mine]).toEqual([id, "renamed", { "web#1": "Mine" }]);
+    // Their to-dos come along.
+    expect(s.first.getTask(own)).toMatchObject({ assignee: "renamed", by: "renamed" });
+    expect(s.first.getTask(hers)).toMatchObject({ assignee: "renamed", by: "anna", also: ["renamed"] });
     s.db.close();
     s = new Store(path, { me: "Anna" });
     expect([s.first.id, s.as(id).login, s.first.world().mine]).toEqual([anna, "renamed", {}]);

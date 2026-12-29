@@ -657,15 +657,15 @@ describe("the page's recovery", () => {
       localStorage: {
         getItem: (key: string) => {
           if (fail.read) throw new DOMException("Storage is disabled", "SecurityError");
-          return key === "lines-world-2" ? cached : null;
+          return key === "lines-world-3" ? cached : null;
         },
         setItem: (key: string, value: string) => {
           if (fail.write) throw new DOMException("Storage is full", "QuotaExceededError");
-          if (key === "lines-world-2") cached = value;
+          if (key === "lines-world-3") cached = value;
         },
-        removeItem: () => {
+        removeItem: (key: string) => {
           if (fail.read) throw new DOMException("Storage is disabled", "SecurityError");
-          cached = null;
+          if (key === "lines-world-3") cached = null;
         },
       },
       location: { hash: "" },

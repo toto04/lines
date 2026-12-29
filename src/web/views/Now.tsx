@@ -3,7 +3,7 @@ import type { Ref } from "react";
 import { age, DEPENDABOT, type Duty, plural } from "../../shared/logic";
 import type { Action } from "../../shared/types";
 import { select, set, toPlan, useModel, useUI } from "../state";
-import { Chain, Flaps, Flow, flow, HandOff, HaveReviewed, Item, planStyle, Ring, Row, Section, Sign, Strip } from "../ui/bits";
+import { Chain, Flaps, Flow, flow, HandOff, HaveReviewed, Item, planStyle, Ring, Row, Section, Sign, Strip, Take } from "../ui/bits";
 import { Icon } from "../ui/icons";
 import { Network } from "../ui/Network";
 import { Pattern } from "../ui/Pattern";
@@ -104,7 +104,9 @@ export function Now() {
             ))}
             {!list.length && (
               <motion.p key="empty" {...flow} className="empty">
-                {filter ? "Nothing left here." : "Nothing here. Take something from “Ready to hand off”."}
+                {filter
+                  ? "Nothing left here."
+                  : `Nothing here. Take something from “${d.free.length ? "Anyone can take" : "Ready to hand off"}”.`}
               </motion.p>
             )}
           </Flow>
@@ -132,6 +134,18 @@ export function Now() {
                 {d.mine.map((x) => (
                   <ReadyRow key={x.key} k={x.key} weight={x.weight} act={x.act} why={x.why} />
                 ))}
+              </Flow>
+            </div>
+          </Section>
+        )}
+        {!filter && d.free.length > 0 && (
+          <Section key="free" title="Anyone can take" side={<span className="soft">outside GitHub, and nobody has it</span>}>
+            <div className="rows">
+              <Flow>
+                {d.free.map((x) => {
+                  const t = m.task(x.key);
+                  return <Row key={x.key} d={x} min side={t && <Take t={t} />} />;
+                })}
               </Flow>
             </div>
           </Section>
