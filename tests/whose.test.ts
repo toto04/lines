@@ -160,6 +160,9 @@ function two() {
   });
   marco.note("web#1", `${MARK} my own words`);
   s.sessions.make(marco.id);
+  s.db.run("INSERT INTO tokens(id,hash,owner,kind,name,created) VALUES(?,?,?,'widget',?,?)", [
+    ...[`${MARK}-token`, `${MARK} hash`, marco.id, `${MARK} phone`, new Date().toISOString()],
+  ]);
   marco.heard("5", Date.now(), { name: `${MARK} box` });
   marco.seen(Date.parse("2001-02-03T04:05:06Z"));
   marco.seen();
@@ -174,7 +177,7 @@ function two() {
 }
 /** All rows that belong to somebody. */
 const rows = (s: Store, my: Person) =>
-  [...OWNED, "mine", "boxes", "sessions"]
+  [...OWNED, "mine", "boxes", "sessions", "tokens"]
     .map((t) => s.db.query(`SELECT * FROM ${t} WHERE owner=?`).all(my.id))
     .concat([s.db.query("SELECT * FROM users WHERE id=?").all(my.id)]);
 /** The time that Marco was away counts as private too. */
@@ -188,6 +191,7 @@ describe("what one person has", () => {
     expect([w.questions.length, w.notes.length, w.mine["web#1"], w.box]).toEqual([2, 1, `${MARK} my own words`, `${MARK} box`]);
     expect(w.awaySince).toBe("2001-02-03T04:05:06.000Z");
     expect([w.tasks[0]?.run, w.orders?.[0]?.runs]).toEqual([`${MARK}-done`, [`${MARK}-done`]]);
+    expect(JSON.parse((await his.ask("/api/account")).text).tokens).toMatchObject([{ id: `${MARK}-token`, name: `${MARK} phone` }]);
     const { jobs } = JSON.parse((await his.ask("/api/dispatch/poll?v=5", { role: "agent" })).text) as { jobs: Job[] };
     expect(jobs.map((j) => j.type).sort()).toEqual(["ask-review", "find", "launch", "say"]);
     expect((await his.tool("lines_context", { key: "web#1" })).text).toContain(`${MARK} note`);
@@ -200,7 +204,8 @@ describe("what one person has", () => {
     const ways: Record<keyof typeof ROUTES, (id: (what: string) => string) => [path: string, o?: Send][]> = {
       "GET /api/widget": () => (["user", "agent", "widget"] as const).map((role) => ["/api/widget", { role }]),
       // Each of its tools has a test of its own below.
-      "POST /mcp": () => [["/mcp", { role: "agent", body: { jsonrpc: "2.0", id: 1, method: "tools/list" } }]],
+      "POST /mcp": () =>
+        (["agent", "mcp"] as const).map((role) => ["/mcp", { role, body: { jsonrpc: "2.0", id: 1, method: "tools/list" } }]),
       "GET /api/dispatch/poll": () => ["1", "3", "5"].map((v) => [`/api/dispatch/poll?v=${v}`, { role: "agent" }]),
       "POST /api/dispatch/attempt": (id) =>
         ["say", "queued", "unsure"].map((i) => ["/api/dispatch/attempt", { role: "agent", body: { id: id(i) } }]),
@@ -220,6 +225,8 @@ describe("what one person has", () => {
       "POST /api/members/:id": () => [],
       "GET /api/account": () => [["/api/account"]],
       "POST /api/account/sign-out": () => [false, true].map((everywhere) => ["/api/account/sign-out", { body: { everywhere } }]),
+      "POST /api/tokens": () => ["widget", "agent"].map((kind) => ["/api/tokens", { body: { kind, name: "My phone" } }]),
+      "POST /api/tokens/:id/revoke": (id) => [[`/api/tokens/${id("token")}/revoke`, { method: "POST" }]],
       "POST /api/seen": () => [["/api/seen", { method: "POST" }]],
       "POST /api/sync": () => [["/api/sync", { method: "POST" }]],
       // The same issue and pull requests that Marco's agents are on.
@@ -251,11 +258,13 @@ describe("what one person has", () => {
       for (const [n, [path, o]] of real.entries()) {
         const got = await x.hers.ask(path, o);
         const [otherPath, other] = none[n] as [string, Send?];
-        const names = route.includes("dispatch/") || /\/(runs|questions)\/:id/.test(route);
+        const names = route.includes("dispatch/") || /\/(runs|questions|tokens)\/:id/.test(route);
         if (names && !route.startsWith("GET")) {
           const same = await x.hers.ask(otherPath, other);
           expect([route, got.status, got.text.replaceAll(`${MARK}-`, "none-")]).toEqual([route, same.status, same.text]);
-        } else expect([route, leaks(got.text + got.headers)]).toEqual([route, false]);
+        }
+        // A new token is random, so it can have the mark in it by chance.
+        else expect([route, leaks(got.text.replace(/"token":"[\w-]{43}"/, "") + got.headers)]).toEqual([route, false]);
         // A route that isn't there has nothing to leak, and proves nothing.
         if (!names) expect([route, got.status < 400]).toEqual([route, true]);
       }
@@ -278,7 +287,7 @@ describe("what one person has", () => {
     ] as [string, Send?][])
       expect([path, (await x.hers.ask(path, o)).status]).toEqual([path, 403]);
     expect(rows(x.s, x.marco)).toEqual(before);
-    expect(JSON.parse((await x.hers.ask("/api/account")).text)).toEqual({ signOut: true, members: null });
+    expect(JSON.parse((await x.hers.ask("/api/account")).text)).toEqual({ signOut: true, tokens: [], members: null });
 
     x.s.change(x.marco, x.anna.id, { admin: true });
     for (const path of ["/api/status", "/api/account", "/api/world"]) {
@@ -337,7 +346,7 @@ describe("what one person has", () => {
     const tables = (s.db.query("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]).map((t) => t.name);
     const owned = tables.filter((t) => s.db.query("SELECT 1 FROM pragma_table_info(?) WHERE name='owner'").get(t));
     // A table that loses its owner, or gets one, is a decision.
-    expect(owned.sort()).toEqual(["boxes", "mine", "notes", "outbox", "questions", "runs", "sessions"]);
+    expect(owned.sort()).toEqual(["boxes", "mine", "notes", "outbox", "questions", "runs", "sessions", "tokens"]);
     // `users` has everybody, and a person only reads their own row. `kv` has the settings and the App's keys.
     expect(tables.filter((t) => !owned.includes(t)).sort()).toEqual(["gh", "kv", "orders", "plans", "tasks", "users"]);
   });

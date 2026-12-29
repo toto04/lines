@@ -7,10 +7,10 @@ import type { Database } from "bun:sqlite";
 import type { Observation } from "../dispatcher/dispatch";
 import { agentsOf, connected, hasAgent, isActive, Model, pushedBy, uniq } from "../shared/logic";
 import { atStart, finder, MACHINE } from "../shared/org";
-import type { Busy, Follow, Item, Key, MergeOrder, Note, Question, Run, RunKind, Task, World } from "../shared/types";
+import type { Busy, Follow, Item, Key, MergeOrder, Note, Question, Run, RunKind, Task, TokenKind, World } from "../shared/types";
 import { afterIn } from "./derive";
 import { Docs, field, isOpen, NO_THREAD, newId, now, type Owned, type Shared, THREAD_TARGET, UNSETTLED, UNSURE } from "./docs";
-import { Conflict } from "./errors";
+import { Conflict, NotFound } from "./errors";
 import type { Account, Store } from "./store";
 
 /** The first dispatcher that can wake agents and ask for reviews says 2. */
@@ -115,6 +115,19 @@ export class Person {
   finder = () => this.store.finder();
   setPlan: Store["setPlan"] = (...a) => this.store.setPlan(...a);
   resetPlan: Store["resetPlan"] = (...a) => this.store.resetPlan(...a);
+
+  /* Their tokens */
+  tokens = () => this.store.tokens.of(this.id);
+  /** The token itself. Nobody can read it again after this. */
+  makeToken(kind: TokenKind, name: string): string {
+    const token = this.store.tokens.make(this.id, kind, name);
+    this.tell();
+    return token;
+  }
+  revokeToken(id: string) {
+    if (!this.store.tokens.revoke(this.id, id)) throw new NotFound(`There is no token ${id}`);
+    this.tell();
+  }
 
   /* Who waits for news */
   onChange(f: () => void) {

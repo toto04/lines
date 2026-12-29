@@ -86,6 +86,18 @@ describe("who may do what", () => {
       await jwt({ email: "me@example.org" }, { exp: "-1m" }),
     ])
       expect(await role(bad)).toMatch(/isn't valid/);
+    // Nobody can try out tokens that people made without getting past Access first.
+    const asked: string[] = [];
+    const theirs = (jwt?: string, bearer = "one-of-theirs") =>
+      front(
+        new Request("http://x/", { headers: { ...(jwt && { "cf-access-jwt-assertion": jwt }), authorization: `Bearer ${bearer}` } }),
+        (t) => (asked.push(t), t === "one-of-theirs" ? { whose: "marco" } : null),
+      ).catch((e: Error) => e.message);
+    expect(await theirs()).toMatch(/Not signed in/);
+    expect(await theirs(service, AGENT)).toBe("agent");
+    expect(asked).toEqual([]);
+    expect(await theirs(service)).toEqual({ whose: "marco" });
+    expect(await theirs(service, "nobodys")).toBe("Unknown token");
   });
   test("tokens stay in their lane", async () => {
     const { call, agent } = setup(store());

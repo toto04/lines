@@ -36,7 +36,7 @@ Do this before the hostname points at Lines.
 2. Copy the Client ID and the Client Secret now. The secret is shown only once.
 3. Back in the Lines application, add a second policy: action **Service Auth**, include → selector **Service Token** → `naydra`. With **Allow** instead, Cloudflare would send Naydra to the sign-in page.
 
-Make another one, `widgets`, when the iPhone and Mac widgets exist, so you can revoke it alone.
+Make another one, `widgets`, when the iPhone and Mac widgets exist, so you can revoke it alone. The same goes for an agent on another machine. Lines' own token for either comes from your page in Lines, behind your face at the top right.
 
 ## 5. Start it
 

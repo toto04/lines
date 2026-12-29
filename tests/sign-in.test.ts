@@ -7,7 +7,7 @@ import { GitHubApp } from "../src/server/github-app";
 import { checkMembers } from "../src/server/members";
 import type { Person } from "../src/server/person";
 import { Store } from "../src/server/store";
-import type { Task } from "../src/shared/types";
+import type { Task, TokenKind } from "../src/shared/types";
 import { browser, dir, ENV, fresh, gh, HOME, open, running, until } from "./browser";
 import { dispatcher } from "./helpers";
 
@@ -221,6 +221,203 @@ describe("signing out", () => {
     await marco.call("POST", "/api/account/sign-out", { everywhere: true });
     l.store.changed();
     expect((await r.read()).done).toBe(true);
+  });
+});
+
+describe("a token", () => {
+  type Browser = ReturnType<typeof browser>;
+  const bearer = (token: string) => ({ authorization: `Bearer ${token}` });
+  const make = async (b: Browser, kind: TokenKind, name = "Phone") => {
+    const r = await b.call("POST", "/api/tokens", { kind, name });
+    expect(r.status).toBe(201);
+    return (r.data as { token: string }).token;
+  };
+  /** Without any cookies. */
+  const ask = (l: Awaited<ReturnType<typeof ready>>, token: string, method: string, to: string, body?: unknown) =>
+    browser(l.lines).call(method, to, body, {
+      ...bearer(token),
+      ...{ accept: "application/json, text/event-stream", "content-type": "application/json" },
+    });
+  const tool = (name: string, args: object) => ({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
+
+  test("opens only what it is for, as the person whose it is", async () => {
+    const l = await ready();
+    const marco = await l.join("marco");
+    const [widget, agent] = [await make(marco, "widget"), await make(marco, "agent")];
+    const opens = async (token: string) => {
+      const to: string[] = [];
+      for (const [method, path, body] of [
+        ["GET", "/api/widget"],
+        ["POST", "/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" }],
+        ["GET", "/api/dispatch/poll?v=5"],
+        ["POST", "/api/dispatch/sent", { id: "x" }],
+        ["GET", "/api/dispatch/anything"],
+        ["GET", "/api/world"],
+        ["GET", "/api/events"],
+        ["GET", "/api/account"],
+        ["GET", "/api/status"],
+        ["GET", "/api/setup"],
+        ["GET", "/"],
+        ["POST", "/api/tokens", { kind: "agent", name: "More" }],
+        ["POST", `/api/tokens/${l.as("marco").tokens()[0]?.id}/revoke`],
+        ["POST", "/api/runs", { kind: "custom", on: null, brief: "x" }],
+      ] as [string, string, object?][]) {
+        const { status } = await ask(l, token, method, path, body);
+        if (status < 400) to.push(path);
+        else expect([path, [401, 403].includes(status)]).toEqual([path, true]);
+      }
+      return to;
+    };
+    expect([await opens(widget), await opens(agent)]).toEqual([["/api/widget"], ["/mcp"]]);
+    expect(l.as("marco").tokens()).toHaveLength(2);
+
+    await ask(l, agent, "POST", "/mcp", tool("lines_note", { on: "web#1", kind: "finding", text: "Only for Marco" }));
+    expect((await marco.world()).notes.map((n) => n.text)).toEqual(["Only for Marco"]);
+    expect((await l.world()).notes).toEqual([]);
+    // The widget counts what waits for him, and not for Anna.
+    l.as("marco").addTask(todo({ assignee: "marco", title: "His own" }));
+    expect((await ask(l, widget, "GET", "/api/widget")).text).toContain("His own");
+    expect((await ask(l, await make(l, "widget"), "GET", "/api/widget")).text).not.toContain("His own");
+  });
+
+  test("is shown once, and the database only has a hash of it", async () => {
+    const l = await ready();
+    const token = await make(l, "widget", "  iPhone ");
+    const { tokens, ...rest } = await l.account();
+    expect(tokens).toMatchObject([{ kind: "widget", name: "iPhone", used: null }]);
+    expect(Object.keys(tokens[0] as object).sort()).toEqual(["created", "id", "kind", "name", "used"]);
+    expect(JSON.stringify([tokens, rest, await l.world()])).not.toContain(token);
+    l.store.db.run("PRAGMA wal_checkpoint(TRUNCATE)");
+    expect(readFileSync(join(dir, "lines.sqlite")).includes(token)).toBe(false);
+    for (const body of [{ kind: "box", name: "x" }, { kind: "widget", name: " " }, { kind: "widget" }])
+      expect((await l.call("POST", "/api/tokens", body)).status).toBe(400);
+  });
+
+  test("says when it was last used, to the minute", async () => {
+    const l = await ready();
+    const token = await make(l, "widget");
+    const used = async () => (await l.account()).tokens[0]?.used;
+    const set = (t: string) => l.store.db.run("UPDATE tokens SET used=?", [t]);
+    await ask(l, token, "GET", "/api/widget");
+    expect(Date.now() - Date.parse((await used()) as string)).toBeLessThan(10_000);
+    const justNow = new Date(Date.now() - 20_000).toISOString();
+    set(justNow);
+    await ask(l, token, "GET", "/api/widget");
+    expect(await used()).toBe(justNow);
+    // An hour ago, and an hour ahead of a clock that was wrong.
+    for (const off of [-36e5, 36e5]) {
+      const then = new Date(Date.now() + off).toISOString();
+      set(then);
+      await ask(l, token, "GET", "/api/widget");
+      expect(Math.abs(Date.now() - Date.parse((await used()) as string))).toBeLessThan(10_000);
+    }
+  });
+
+  test("isn't used by what it may not open", async () => {
+    const l = await ready();
+    const token = await make(l, "widget");
+    for (const [method, path] of [
+      ["POST", "/mcp"],
+      ["GET", "/api/world"],
+      ["GET", "/api/nothing"],
+    ] as const)
+      expect((await ask(l, token, method, path)).status).toBe(403);
+    expect((await l.account()).tokens[0]?.used).toBeNull();
+  });
+
+  test("opens nothing from the moment it is revoked, and the others go on", async () => {
+    const l = await ready();
+    const marco = await l.join("marco");
+    const [one, other, annas] = [await make(marco, "agent", "One"), await make(marco, "widget", "Other"), await make(l, "widget")];
+    const id = l
+      .as("marco")
+      .tokens()
+      .find((t) => t.name === "One")?.id;
+    // Not even an admin can do it for somebody else.
+    expect((await l.call("POST", `/api/tokens/${id}/revoke`)).status).toBe(404);
+    // What it sends takes its time, and is too late.
+    let go = () => {};
+    const body = new ReadableStream({
+      start(c) {
+        go = () => {
+          c.enqueue(new TextEncoder().encode(JSON.stringify(tool("lines_note", { on: "web#1", kind: "finding", text: "Too late" }))));
+          c.close();
+        };
+      },
+    });
+    const headers = { ...bearer(one), accept: "application/json, text/event-stream", "content-type": "application/json" };
+    const late = l.lines.handle(new Request(`${HOME}/mcp`, { method: "POST", headers, body }));
+    await until(() => !!l.as("marco").tokens()[1]?.used);
+    expect((await marco.call("POST", `/api/tokens/${id}/revoke`)).status).toBe(200);
+    go();
+    const res = await late;
+    expect([res.status, await res.json()]).toEqual([401, { error: "This token was revoked" }] as never);
+    expect((await marco.world()).notes).toEqual([]);
+    expect((await ask(l, one, "POST", "/mcp", {})).status).toBe(401);
+    expect((await marco.call("POST", `/api/tokens/${id}/revoke`)).status).toBe(404);
+    for (const t of [other, annas]) expect((await ask(l, t, "GET", "/api/widget")).status).toBe(200);
+    expect((await marco.account()).tokens.map((t) => t.name)).toEqual(["Other"]);
+  });
+
+  test("ends with the account, and doesn't come back with it", async () => {
+    const l = await ready();
+    const marco = await l.join("marco");
+    for (const out of ["left", "removed"] as const) {
+      const token = await make(marco, "widget");
+      expect((await ask(l, token, "GET", "/api/widget")).status).toBe(200);
+      l.store.leave(l.as("marco").id, out);
+      expect((await ask(l, token, "GET", "/api/widget")).status).toBe(401);
+      if (out === "removed") l.store.change(l.store.first, l.as("marco").id, { out: false });
+      await marco.github("marco");
+      expect((await marco.account()).tokens).toEqual([]);
+      expect((await ask(l, token, "GET", "/api/widget")).status).toBe(401);
+    }
+  });
+
+  test("that was left behind doesn't come back with the account either", async () => {
+    const l = await ready();
+    const marco = await l.join("marco");
+    const { id } = l.as("marco");
+    for (const out of ["left", "removed"] as const) {
+      l.store.leave(id, out);
+      // As if it was made at that very moment, or an older Lines ran then.
+      const token = l.store.tokens.make(id, "agent", "Left behind");
+      expect((await ask(l, token, "POST", "/mcp", {})).status).toBe(403);
+      // Who left only has to sign in again. Whom an admin removed can't before an admin says so.
+      if (out === "removed") l.store.change(l.store.first, id, { out: false });
+      else await marco.github("marco");
+      expect(l.as("marco").out).toBeFalsy();
+      expect((await ask(l, token, "POST", "/mcp", {})).status).toBe(401);
+      expect(l.as("marco").tokens()).toEqual([]);
+    }
+    // Signing in on another browser is no reason to lose any.
+    await marco.github("marco");
+    const kept = await make(marco, "widget");
+    await marco.github("marco");
+    expect((await ask(l, kept, "GET", "/api/widget")).status).toBe(200);
+  });
+
+  test("never makes room for another one by itself", async () => {
+    const l = await ready();
+    const marco = await l.join("marco");
+    for (let i = 0; i < 20; i++) await make(l, "widget", `No. ${i}`);
+    expect((await l.call("POST", "/api/tokens", { kind: "widget", name: "One more" })).status).toBe(409);
+    expect((await l.account()).tokens).toHaveLength(20);
+    await make(marco, "widget");
+    await l.call("POST", `/api/tokens/${(await l.account()).tokens[0]?.id}/revoke`);
+    await make(l, "widget", "One more");
+  });
+
+  test("on one page is news for the other pages of the same person only", async () => {
+    const l = await ready();
+    const marco = await l.join("marco");
+    const [before, his] = [(await l.world()).version, (await marco.world()).version];
+    await make(marco, "widget");
+    const after = (await marco.world()).version;
+    expect(after).toBeGreaterThan(his);
+    expect((await l.world()).version).toBe(before);
+    await marco.call("POST", `/api/tokens/${(await marco.account()).tokens[0]?.id}/revoke`);
+    expect((await marco.world()).version).toBeGreaterThan(after);
   });
 });
 
