@@ -21,6 +21,8 @@ export interface Caller {
   user: string;
   /** For what stays open for long: it would still be let in now. */
   still?: () => boolean;
+  /** For a token that somebody made: writes down that it was used, once it's clear that it may do this. */
+  opened?: () => void;
 }
 export class Denied extends Error {
   constructor(
@@ -106,7 +108,10 @@ export const createAuth =
   ({ front, door, codes, store }: AuthOptions) =>
   async (req: Request): Promise<Caller> => {
     const at = await front(req, (token) => store()?.tokens.who(token) ?? null);
-    if (typeof at === "object") return { role: at.kind === "agent" ? "mcp" : at.kind, user: at.owner, still: at.still };
+    if (typeof at === "object") {
+      const { kind, owner, still, opened } = at;
+      return { role: kind === "agent" ? "mcp" : kind, user: owner, still, opened };
+    }
     const s = store();
     if (at !== "browser") {
       if (!s) throw new Denied("Lines isn't set up yet");

@@ -313,6 +313,18 @@ describe("a token", () => {
     }
   });
 
+  test("isn't used by what it may not open", async () => {
+    const l = await ready();
+    const token = await make(l, "widget");
+    for (const [method, path] of [
+      ["POST", "/mcp"],
+      ["GET", "/api/world"],
+      ["GET", "/api/nothing"],
+    ] as const)
+      expect((await ask(l, token, method, path)).status).toBe(403);
+    expect((await l.account()).tokens[0]?.used).toBeNull();
+  });
+
   test("opens nothing from the moment it is revoked, and the others go on", async () => {
     const l = await ready();
     const marco = await l.join("marco");
@@ -360,6 +372,29 @@ describe("a token", () => {
       expect((await marco.account()).tokens).toEqual([]);
       expect((await ask(l, token, "GET", "/api/widget")).status).toBe(401);
     }
+  });
+
+  test("that was left behind doesn't come back with the account either", async () => {
+    const l = await ready();
+    const marco = await l.join("marco");
+    const { id } = l.as("marco");
+    for (const out of ["left", "removed"] as const) {
+      l.store.leave(id, out);
+      // As if it was made at that very moment, or an older Lines ran then.
+      const token = l.store.tokens.make(id, "agent", "Left behind");
+      expect((await ask(l, token, "POST", "/mcp", {})).status).toBe(403);
+      // Who left only has to sign in again. Whom an admin removed can't before an admin says so.
+      if (out === "removed") l.store.change(l.store.first, id, { out: false });
+      else await marco.github("marco");
+      expect(l.as("marco").out).toBeFalsy();
+      expect((await ask(l, token, "POST", "/mcp", {})).status).toBe(401);
+      expect(l.as("marco").tokens()).toEqual([]);
+    }
+    // Signing in on another browser is no reason to lose any.
+    await marco.github("marco");
+    const kept = await make(marco, "widget");
+    await marco.github("marco");
+    expect((await ask(l, kept, "GET", "/api/widget")).status).toBe(200);
   });
 
   test("never makes room for another one by itself", async () => {

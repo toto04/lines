@@ -283,11 +283,8 @@ const feed = createFeed({
   },
   heard: (heard) => set({ heard }),
 });
-/** `again`: read the world after it, to see what it did. */
-export const send = async (path: string, body?: unknown, method = "POST", again = true): Promise<boolean> =>
-  (await ask(path, body, method, again)) !== null;
-/** The same, for when the answer matters. null: it didn't work, and the user knows. */
-export async function ask<T extends object>(path: string, body?: unknown, method = "POST", again = false): Promise<T | null> {
+/** null: it didn't work, and the user knows. */
+async function call(path: string, body: unknown, method: string): Promise<Response | null> {
   try {
     const res = await fetch(`/api/${path}`, {
       method,
@@ -308,11 +305,26 @@ export async function ask<T extends object>(path: string, body?: unknown, method
       toast(e?.error ?? "That didn’t work. Try again.");
       return null;
     }
-    const answer = (await res.json()) as T;
-    if (again) await feed.load();
-    return answer;
+    return res;
   } catch {
     toast("No connection to Lines. Nothing was sent.");
+    return null;
+  }
+}
+/** `again`: read the world after it, to see what it did. */
+export async function send(path: string, body?: unknown, method = "POST", again = true): Promise<boolean> {
+  const ok = !!(await call(path, body, method));
+  if (ok && again) await feed.load();
+  return ok;
+}
+/** For when the answer matters. null: there is none, and the user knows. */
+export async function ask<T extends object>(path: string, body: unknown): Promise<T | null> {
+  const res = await call(path, body, "POST");
+  if (!res) return null;
+  try {
+    return (await res.json()) as T;
+  } catch {
+    toast("The answer got lost on the way. Look if it worked before you try again.");
     return null;
   }
 }

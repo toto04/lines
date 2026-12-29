@@ -24,18 +24,20 @@ export class Tokens {
       .run(newId("tok_"), hash(token), owner, kind, name, now());
     return token;
   }
-  /** Whose it is and what it's for. `still`: nobody has revoked it in the meantime. */
-  who(token: string): { owner: string; kind: TokenKind; still: () => boolean } | null {
+  /** Whose it is and what it's for. `still`: nobody has revoked it in the meantime. `opened`: call it when it did open something. */
+  who(token: string): { owner: string; kind: TokenKind; still: () => boolean; opened: () => void } | null {
     const find = () =>
       this.db.query("SELECT id, owner, kind, used FROM tokens WHERE hash=?").get(hash(token)) as
         | (Pick<Token, "id" | "kind" | "used"> & { owner: string })
         | null;
     const t = find();
     if (!t) return null;
-    // Also when the clock was set back since.
-    if (!t.used || Math.abs(Date.now() - Date.parse(t.used)) >= USED_EVERY)
-      this.db.query("UPDATE tokens SET used=? WHERE id=?").run(now(), t.id);
-    return { owner: t.owner, kind: t.kind, still: () => !!find() };
+    const opened = () => {
+      // Also when the clock was set back since.
+      if (!t.used || Math.abs(Date.now() - Date.parse(t.used)) >= USED_EVERY)
+        this.db.query("UPDATE tokens SET used=? WHERE id=?").run(now(), t.id);
+    };
+    return { owner: t.owner, kind: t.kind, still: () => !!find(), opened };
   }
   of(owner: string): Token[] {
     return this.db

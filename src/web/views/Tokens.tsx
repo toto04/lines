@@ -25,8 +25,9 @@ export function Tokens({ tokens, look }: { tokens: Token[]; look: () => Promise<
     if (got) {
       setMade({ token: got.token, kind, name: name.trim() });
       setName("");
-      await look();
     }
+    // Also if the answer got lost: the list then says that there is one.
+    await look();
     setBusy(false);
   };
   return (
@@ -101,15 +102,17 @@ export function Tokens({ tokens, look }: { tokens: Token[]; look: () => Promise<
           )}
         </Flow>
       </div>
-      {tokens.length > 0 && (
-        <div className="members glass card">
-          <Flow>
-            {tokens.map((t) => (
-              <Row key={t.id} t={t} look={look} />
-            ))}
-          </Flow>
-        </div>
-      )}
+      <Flow>
+        {tokens.length > 0 && (
+          <Item key="all" className="members glass card">
+            <Flow>
+              {tokens.map((t) => (
+                <Row key={t.id} t={t} look={look} />
+              ))}
+            </Flow>
+          </Item>
+        )}
+      </Flow>
     </Section>
   );
 }

@@ -702,7 +702,7 @@ export function createApp(o: AppOptions) {
       return file(o.dist, url.pathname);
     }
 
-    const { role, user, still } = await o.auth(req);
+    const { role, user, still, opened } = await o.auth(req);
     const { route, id } = routeOf(req, url);
     const may: readonly (Role | "admin")[] = route ? ROUTES[route] : url.pathname.startsWith("/api/dispatch/") ? ["agent"] : ["user"];
     if (role === "setup") {
@@ -721,6 +721,7 @@ export function createApp(o: AppOptions) {
     allowed();
     if (role === "user" && req.method !== "GET") ownPage(req);
     if (!route) return missing();
+    opened?.();
     // What a request brings along, and what GitHub has to say, can take a while. Somebody who was let in before that may not be
     // any more.
     const whole = req.body ? new Request(req, { body: await req.arrayBuffer() }) : req;

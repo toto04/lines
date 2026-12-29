@@ -251,6 +251,7 @@ export class Store {
         this.add(u);
       }
       if (u.login !== login) this.rename(u, login);
+      if (u.out) this.tokens.revokeAll(u.id);
       const now = { github: id, out: null, admin: trusted ? 1 : u.admin };
       this.db.query("UPDATE users SET github=?, out=NULL, admin=? WHERE id=?").run(now.github, now.admin, u.id);
       Object.assign(u, now);
@@ -266,7 +267,8 @@ export class Store {
     this.changed();
   }
   /**
-   * They can't use Lines any more: nobody is signed in as them, their tokens open nothing, their box gets nothing, and what their agents were on is free.
+   * They can't use Lines any more: nobody is signed in as them, their tokens open nothing, their box gets nothing, and
+   * what their agents were on is free.
    * Whom an admin removes isn't one any more either, also if they get back in.
    */
   leave(id: string, out: Out) {
@@ -293,8 +295,12 @@ export class Store {
     if (p.admin && (p.out ?? !!u.out)) throw new Conflict(`${u.login} can't use Lines`);
     if (p.out) this.leave(id, "removed");
     else if (p.out === false && u.out) {
-      this.db.query("UPDATE users SET out=NULL WHERE id=?").run(id);
-      u.out = null;
+      this.together(() => {
+        // One can be left: made while they were leaving, or from when an older Lines ran that doesn't know tokens.
+        this.tokens.revokeAll(id);
+        this.db.query("UPDATE users SET out=NULL WHERE id=?").run(id);
+        u.out = null;
+      });
     }
     if (p.admin !== undefined) {
       this.db.query("UPDATE users SET admin=? WHERE id=?").run(Number(p.admin), id);

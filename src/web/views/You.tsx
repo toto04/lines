@@ -23,9 +23,9 @@ export function You() {
       setFailed(true);
     }
   }, []);
-  // Whatever happens to an account gives the world a new version.
+  // Whatever happens to an account gives the world a new version. When a token was last used doesn't, so also with the clock.
   // biome-ignore lint/correctness/useExhaustiveDependencies: it's the reason to ask again
-  useEffect(() => void look(), [look, m.w.version]);
+  useEffect(() => void look(), [look, m.w.version, m.now]);
 
   const out = async (everywhere: boolean) => {
     setBusy(true);
