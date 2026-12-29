@@ -8,7 +8,7 @@
 import { isActive, type Model } from "../shared/logic";
 import { atStart } from "../shared/org";
 import type { Follow, Pull, Review, Run } from "../shared/types";
-import type { Store } from "./store";
+import type { Person } from "./person";
 
 const MIN = 60_000;
 /** People and CodeRabbit write several comments in a row, and commits come in groups. One round for all of them. */
@@ -127,37 +127,37 @@ export function wakeText(m: Model, r: Run, p: Pull, list: string[]): string {
   ].join("\n\n");
 }
 
-export function followTick(store: Store, at = Date.now()) {
-  const m = store.model();
+export function followTick(my: Person, at = Date.now()) {
+  const m = my.model();
   const me = m.w.me;
 
   // Runs find their pull request by its branch. Its author has to be the user: anybody can give a branch that name in a fork.
   const mine = new Map(m.pulls.filter((p) => p.author === me && p.branch.startsWith("lines/")).map((p) => [p.branch.slice(6), p]));
-  for (const r of store.withoutPull([...mine.keys()])) {
+  for (const r of my.withoutPull([...mine.keys()])) {
     const p = mine.get(r.id);
     if (!p) continue;
     const late = r.state === "reported" && !!r.follow && p.state === "open";
-    store.updateRun(r.id, { pr: p.key, ...(late ? { state: "watching" as const } : {}) });
+    my.updateRun(r.id, { pr: p.key, ...(late ? { state: "watching" as const } : {}) });
   }
 
   // What waited for the dispatcher while it was off can be pointless by the time it's back.
   const closed = (k: string | null) => {
-    const state = k && store.githubState(k);
+    const state = k && my.githubState(k);
     return state === "MERGED" ? "merged" : state === "CLOSED" ? "closed" : "open";
   };
-  for (const x of store.outbox()) {
+  for (const x of my.outbox()) {
     if (x.type !== "wake" && x.type !== "say") continue;
-    const r = store.getRun(x.run);
+    const r = my.getRun(x.run);
     if (x.type === "say") {
       // Older versions left answers to cancelled runs in the queue.
-      if (r.state === "cancelled") store.sent(x.id);
+      if (r.state === "cancelled") my.sent(x.id);
     } else if (!isActive(r) || closed(r.pr) !== "open") {
       // An agent can also finish while its wake waits, for example because the user wrote in its thread.
-      store.sent(x.id);
-      if (isActive(r)) store.updateRun(r.id, { state: "reported", follow: null });
+      my.sent(x.id);
+      if (isActive(r)) my.updateRun(r.id, { state: "reported", follow: null });
     }
   }
-  for (const r of store.activeRuns()) {
+  for (const r of my.activeRuns()) {
     if (r.state !== "queued" || r.thread) continue;
     const how = ["review", "look-after", "rabbit-fix", "ask-review"].includes(r.kind)
       ? closed(r.on)
@@ -165,22 +165,22 @@ export function followTick(store: Store, at = Date.now()) {
         ? closed(r.on)
         : "open";
     if (how !== "open")
-      store.updateRun(r.id, {
+      my.updateRun(r.id, {
         state: "reported",
         follow: null,
         summary: `It was ${how} before ${m.w.box} could start, so no agent went out.`,
       });
   }
 
-  store.withdrawWakes();
+  my.withdrawWakes();
 
-  for (const r of store.runs()) {
+  for (const r of my.runs()) {
     if (r.kind !== "ask-review" || !(r.state === "working" || (r.state === "failed" && r.unsure))) continue;
     // GitHub's own list settles it, whatever the dispatcher could or couldn't say.
     if (r.on && m.pull(r.on)?.requested.includes(r.brief))
-      store.updateRun(r.id, { state: "reported", summary: `Asked ${r.brief} for a review.`, error: null, unsure: false, seen: true });
+      my.updateRun(r.id, { state: "reported", summary: `Asked ${r.brief} for a review.`, error: null, unsure: false, seen: true });
     else if (r.state === "working" && at - +new Date(r.updated) > ASK_TIMEOUT)
-      store.updateRun(r.id, {
+      my.updateRun(r.id, {
         state: "failed",
         unsure: true,
         error: `${atStart(m.w.box)} couldn't tell if the request went out. Check the pull request before you ask again.`,
@@ -188,7 +188,7 @@ export function followTick(store: Store, at = Date.now()) {
       });
   }
 
-  const active = store.activeRuns();
+  const active = my.activeRuns();
 
   let awake = active.filter((r) => r.follow?.rounds && ["queued", "working"].includes(r.state)).length;
   // Oldest first, so that everybody gets a turn.
@@ -196,37 +196,37 @@ export function followTick(store: Store, at = Date.now()) {
     const f = r.follow;
     const p = r.pr ? m.pull(r.pr) : undefined;
     if (!f) {
-      store.updateRun(r.id, { state: "reported" });
+      my.updateRun(r.id, { state: "reported" });
       continue;
     }
     if (!p) {
       // Lines has read GitHub since the report, and there is no pull request. If one appears later, watching starts then.
-      if (store.sync.at && +new Date(store.sync.at) > +new Date(r.updated) + MIN) store.updateRun(r.id, { state: "reported" });
+      if (my.sync.at && +new Date(my.sync.at) > +new Date(r.updated) + MIN) my.updateRun(r.id, { state: "reported" });
       continue;
     }
     const approved = f.as === "reviewer" && p.reviews.some((v) => v.by === me && v.state === "APPROVED" && v.decided > f.from);
     if (p.state !== "open" || approved || p.outside || (f.as === "author" && p.author !== me)) {
-      store.updateRun(r.id, { state: "reported", follow: null });
+      my.updateRun(r.id, { state: "reported", follow: null });
       continue;
     }
     // They were asked again, the agent has answered, and GitHub took the request off.
     if (f.asked && !m.askedAgain(p)) {
-      store.markAsked(r, false);
+      my.markAsked(r, false);
       continue;
     }
     if (m.w.dispatcher.old || awake >= MAX_AWAKE || (r.notBefore && +new Date(r.notBefore) > at)) continue;
     // One at a time: a review of half a fix helps nobody.
     const other = (x: Run) => x.id !== r.id && x.pr === p.key && ["queued", "working"].includes(x.state) && x.kind !== "ask-review";
-    if (store.activeRuns().some(other)) continue;
+    if (my.activeRuns().some(other)) continue;
     // What the agents did in the last round has to be in the copy of GitHub first. Otherwise it looks like news.
-    if ((f.since || f.rounds || f.nudge) && store.sync.at && store.sync.at < r.updated) continue;
+    if ((f.since || f.rounds || f.nudge) && my.sync.at && my.sync.at < r.updated) continue;
     const list = news(m, p, f);
     if (!list.length) continue;
     // Right after the user asked, there is nothing to wait for.
     const quiet = at - Math.max(+new Date(p.updated), +new Date(p.lastCommit ?? 0));
     if ((f.since || f.rounds) && (quiet < SETTLE || (p.rabbit?.state === "running" && quiet < RABBIT_WAIT))) continue;
     if (f.rounds >= MAX_ROUNDS) {
-      store.updateRun(r.id, {
+      my.updateRun(r.id, {
         state: "reported",
         follow: null,
         error: `Stopped after ${MAX_ROUNDS} rounds, and there is still something new. Have a look before it goes on.`,
@@ -234,7 +234,7 @@ export function followTick(store: Store, at = Date.now()) {
       });
       continue;
     }
-    store.wake(
+    my.wake(
       r.id,
       {
         ...f,
@@ -252,23 +252,23 @@ export function followTick(store: Store, at = Date.now()) {
     );
     awake++;
   }
-  againTick(store, at);
-  settleTick(store);
+  againTick(my, at);
+  settleTick(my);
 }
 
 /** An agent has made the changes a reviewer asked for. GitHub doesn't tell them, so Lines asks them to look again. */
-function againTick(store: Store, at: number) {
-  const m = store.model();
+function againTick(my: Person, at: number) {
+  const m = my.model();
   for (const job of m.w.runs) {
     const request = job.reviewRequest;
     if (job.kind !== "ask-review" || job.state !== "queued" || request === "manual") continue;
-    if (!stillAsks(m, job, at)) store.updateRun(job.id, { state: "cancelled", seen: true, reviewRequest: "discarded" });
+    if (!stillAsks(m, job, at)) my.updateRun(job.id, { state: "cancelled", seen: true, reviewRequest: "discarded" });
   }
   for (const p of m.pulls) {
     if (!p.head) continue;
     for (const v of p.reviews) {
       if (canAskAgain(m, p, v, at))
-        store.addRun({ kind: "ask-review", on: p.key, title: p.title, brief: v.by, reviewRequest: { head: p.head, at: v.at } });
+        my.addRun({ kind: "ask-review", on: p.key, title: p.title, brief: v.by, reviewRequest: { head: p.head, at: v.at } });
     }
   }
 }
@@ -299,26 +299,26 @@ function canAskAgain(m: Model, p: Pull, v: Review, at: number, job?: Run): boole
  * T3 Code settles a thread when the pull request of its own branch is merged. It can't know about reviews, pull requests
  * from another branch, or issues that were closed another way. Lines does.
  */
-function settleTick(store: Store) {
+function settleTick(my: Person) {
   const threads = new Map<string, Run[]>();
-  for (const r of store.unsettled()) {
+  for (const r of my.unsettled()) {
     if (!r.thread) continue;
     const runs = threads.get(r.thread);
     if (runs) runs.push(r);
     else threads.set(r.thread, [r]);
   }
   for (const runs of threads.values()) {
-    if (canSettle(store, runs)) store.settle(runs);
+    if (canSettle(my, runs)) my.settle(runs);
   }
 }
 
-export function canSettle(store: Store, runs: Run[]): boolean {
-  if (runs.some((r) => isActive(r) || (r.state !== "cancelled" && store.hasQuestion(r.id)))) return false;
+export function canSettle(my: Person, runs: Run[]): boolean {
+  if (runs.some((r) => isActive(r) || (r.state !== "cancelled" && my.hasQuestion(r.id)))) return false;
   const targets = runs.flatMap((r) => r.pr ?? r.on ?? []);
   return (
     targets.length > 0 &&
     targets.every((key) => {
-      const state = store.githubState(key);
+      const state = my.githubState(key);
       return state === "CLOSED" || state === "MERGED";
     })
   );

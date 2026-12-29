@@ -7,7 +7,7 @@ import { T3, type Threads } from "../src/dispatcher/t3";
 import { createApp, type Job } from "../src/server/app";
 import { followTick } from "../src/server/follow";
 import type { Run } from "../src/shared/types";
-import { pull, store } from "./helpers";
+import { dispatcher, pull, signedIn, store } from "./helpers";
 
 const now = () => new Date().toISOString();
 
@@ -32,7 +32,7 @@ class Rig {
   time = Date.now();
   private app = createApp({
     store: this.s,
-    auth: async (r) => (r.url.includes("dispatch") ? "agent" : "user"),
+    auth: signedIn(this.s, (r) => (r.url.includes("dispatch") ? "agent" : "user")),
     poke: () => {},
     look: async () => {},
     dist: "/no",
@@ -42,7 +42,7 @@ class Rig {
   constructor() {
     setSystemTime(this.time);
     this.s.setTeam(["me", "anna", "bruno"]);
-    this.s.set("dispatcherV", "5");
+    dispatcher(this.s, "5");
     this.lines = {
       poll: () => this.call("GET", `poll?v=${this.version}`) as never,
       update: async (u) => void (await this.call("POST", "update", u)),
@@ -135,13 +135,13 @@ class Rig {
       // The loop waits and asks again.
     }
   }
-  run = (id: string) => this.s.getRun(id);
+  run = (id: string) => this.s.first.getRun(id);
   /** An agent that has started, and an answer on its way to it. */
   async answer() {
     const id = await this.order("custom", null, { brief: "Do a small task" });
     await this.turn();
-    const q = this.s.ask(this.run(id), "Which colour?", []);
-    this.s.answer(q.id, "Blue");
+    const q = this.s.first.ask(this.run(id), "Which colour?", []);
+    this.s.first.answer(q.id, "Blue");
     return id;
   }
 }
@@ -290,7 +290,7 @@ describe("a command for GitHub", () => {
       const id = await order(x, c);
       x.before[c.route] = new Error("HTTP 502: Bad Gateway");
       await x.turn();
-      x.s.cancelRun(id);
+      x.s.first.cancelRun(id);
       x.before = {};
       for (let i = 0; i < 4; i++) await x.turn();
       expect(c.out(x)).toHaveLength(0);
@@ -326,10 +326,10 @@ describe("a command for GitHub", () => {
     await x.turn();
     x.time += 6 * 60_000;
     setSystemTime(x.time);
-    followTick(x.s);
+    followTick(x.s.first);
     expect(x.run(id)).toMatchObject({ state: "failed", unsure: true });
     x.s.saveRaw([pull("web#1", { author: "me", requested: ["anna"] })]);
-    followTick(x.s);
+    followTick(x.s.first);
     expect(x.run(id)).toMatchObject({ state: "reported", error: null, unsure: false });
   });
   test.each(COMMANDS)("$type can still be confirmed after Naydra was away past the timeout", async (c) => {
@@ -354,10 +354,10 @@ describe("a message for a thread", () => {
   /** An agent whose pull request has failing checks, so Lines wakes it. */
   async function woken(x: Rig) {
     const id = await x.order("look-after", "web#1");
-    x.s.updateRun(id, { thread: "th" });
+    x.s.first.updateRun(id, { thread: "th" });
     x.s.saveRaw([pull("web#1", { author: "me", checks: "FAILURE" })]);
-    followTick(x.s);
-    expect(x.s.outbox()).toMatchObject([{ type: "wake", run: id }]);
+    followTick(x.s.first);
+    expect(x.s.first.outbox()).toMatchObject([{ type: "wake", run: id }]);
     return id;
   }
   const KINDS = [
@@ -375,17 +375,17 @@ describe("a message for a thread", () => {
       x.version = 5;
       x.restart();
       await x.turn();
-      expect([x.heard.length, x.s.outbox().length]).toEqual([1, 0]);
+      expect([x.heard.length, x.s.first.outbox().length]).toEqual([1, 0]);
     });
     test("is only acknowledged again when that is what failed", async () => {
       const x = new Rig();
       const id = await make(x);
       x.missed = ["sent"];
       await x.turn();
-      expect([x.heard.length, x.s.outbox().length]).toEqual([1, 1]);
+      expect([x.heard.length, x.s.first.outbox().length]).toEqual([1, 1]);
       // The agent is quick, and its turn is over already.
       await x.turn(5);
-      expect([x.heard.length, x.s.outbox().length]).toEqual([1, 0]);
+      expect([x.heard.length, x.s.first.outbox().length]).toEqual([1, 0]);
       expect(x.run(id).state).toBe("working");
     });
     test("is found in the thread when Naydra restarts before the acknowledgement", async () => {
@@ -395,7 +395,7 @@ describe("a message for a thread", () => {
       await x.turn();
       x.restart();
       await x.turn(5);
-      expect([x.heard.length, x.s.outbox().length]).toEqual([1, 0]);
+      expect([x.heard.length, x.s.first.outbox().length]).toEqual([1, 0]);
     });
     test("that may still be in T3 Code's queue waits until the thread is free", async () => {
       const x = new Rig();
@@ -405,10 +405,10 @@ describe("a message for a thread", () => {
       x.restart();
       x.thread = { running: true, waiting: false, shows: false };
       for (let i = 0; i < 20; i++) await x.turn(120);
-      expect([x.heard.length, x.s.outbox().length]).toEqual([1, 1]);
+      expect([x.heard.length, x.s.first.outbox().length]).toEqual([1, 1]);
       x.thread = { running: false, waiting: false, shows: true };
       await x.turn();
-      expect([x.heard.length, x.s.outbox().length]).toEqual([1, 0]);
+      expect([x.heard.length, x.s.first.outbox().length]).toEqual([1, 0]);
     });
     test("is found when T3 Code's answer got lost", async () => {
       const x = new Rig();
@@ -417,7 +417,7 @@ describe("a message for a thread", () => {
       await x.turn();
       x.after = {};
       for (let i = 0; i < 3; i++) await x.turn();
-      expect([x.heard.length, x.s.outbox().length]).toEqual([1, 0]);
+      expect([x.heard.length, x.s.first.outbox().length]).toEqual([1, 0]);
     });
     test("goes out again once it's certain that it didn't arrive", async () => {
       const x = new Rig();
@@ -426,12 +426,12 @@ describe("a message for a thread", () => {
       await x.turn();
       x.before = {};
       await x.turn(35);
-      expect([x.heard.length, x.s.outbox().length]).toEqual([0, 1]);
+      expect([x.heard.length, x.s.first.outbox().length]).toEqual([0, 1]);
       // Until then the agent isn't taken for one that ended without a report.
       for (let i = 0; i < 3; i++) await x.d.watch([{ run: id, thread: "th", waiting: false, link: true }]);
       expect(x.run(id).state).toBe("working");
       await x.turn(35);
-      expect([x.heard.length, x.s.outbox().length]).toEqual([1, 0]);
+      expect([x.heard.length, x.s.first.outbox().length]).toEqual([1, 0]);
     });
     test("that T3 Code certainly doesn't take is tried again at once, then the run has failed", async () => {
       const x = new Rig();
@@ -441,7 +441,7 @@ describe("a message for a thread", () => {
       expect(x.run(id).state).toBe("working");
       await x.turn(1);
       expect(x.run(id)).toMatchObject({ state: "failed", error: expect.stringContaining("was not found") });
-      expect([x.heard.length, x.s.outbox().length]).toEqual([0, 0]);
+      expect([x.heard.length, x.s.first.outbox().length]).toEqual([0, 0]);
     });
     test("that was sent has never failed, however long Lines can't be told", async () => {
       const x = new Rig();
@@ -450,7 +450,7 @@ describe("a message for a thread", () => {
       for (let i = 0; i < 9; i++) await x.turn();
       expect(x.run(id)).toMatchObject({ state: "working", error: null });
       await x.turn();
-      expect([x.heard.length, x.s.outbox().length]).toEqual([1, 0]);
+      expect([x.heard.length, x.s.first.outbox().length]).toEqual([1, 0]);
     });
     test("from a dispatcher before attempts is looked up by its successor", async () => {
       const x = new Rig();
@@ -460,17 +460,24 @@ describe("a message for a thread", () => {
       x.heard.push(job?.text as string);
       x.version = 5;
       await x.turn();
-      expect([x.heard.length, x.s.outbox().length]).toEqual([1, 0]);
+      expect([x.heard.length, x.s.first.outbox().length]).toEqual([1, 0]);
     });
   });
   test("a message being checked holds the next answer to that thread but leaves other threads free", async () => {
     const x = new Rig();
     const id = await x.answer();
-    const second = x.s.ask(x.run(id), "Which shape?", []);
-    x.s.answer(second.id, "Round");
-    const other = x.s.addRun({ kind: "custom", on: null, title: "Other", brief: "Do another task", thread: "other", state: "working" });
-    const there = x.s.ask(other, "Which size?", []);
-    x.s.answer(there.id, "Small");
+    const second = x.s.first.ask(x.run(id), "Which shape?", []);
+    x.s.first.answer(second.id, "Round");
+    const other = x.s.first.addRun({
+      kind: "custom",
+      on: null,
+      title: "Other",
+      brief: "Do another task",
+      thread: "other",
+      state: "working",
+    });
+    const there = x.s.first.ask(other, "Which size?", []);
+    x.s.first.answer(there.id, "Small");
     x.before.say = new Error("Could not reach the T3 Code server");
     const { jobs } = await x.lines.poll();
     expect(jobs.map((j) => j.run)).toEqual([id, other.id]);
@@ -494,8 +501,8 @@ describe("a message for a thread", () => {
     x.version = 4;
     await x.turn(6 * 3600 + 1);
     expect(x.heard).toHaveLength(1);
-    expect(x.s.outbox()).toEqual([]);
-    expect(x.s.world().notes).toMatchObject([{ run: id, kind: "warning" }]);
+    expect(x.s.first.outbox()).toEqual([]);
+    expect(x.s.first.world().notes).toMatchObject([{ run: id, kind: "warning" }]);
   });
   test("an old dispatcher might have answered a hidden T3 Code question before upgrading", async () => {
     const x = new Rig();
@@ -507,8 +514,8 @@ describe("a message for a thread", () => {
     x.version = 5;
     await x.turn(70);
     expect(x.heard).toHaveLength(1);
-    expect(x.s.outbox()).toEqual([]);
-    expect(x.s.world().notes).toMatchObject([{ run: id, kind: "warning" }]);
+    expect(x.s.first.outbox()).toEqual([]);
+    expect(x.s.first.world().notes).toMatchObject([{ run: id, kind: "warning" }]);
   });
   test("that answered a question of T3 Code can't be found after a restart: it isn't repeated, and the user is told", async () => {
     const x = new Rig();
@@ -519,8 +526,8 @@ describe("a message for a thread", () => {
     x.restart();
     x.thread.waiting = false;
     for (let i = 0; i < 4; i++) await x.turn();
-    expect([x.heard.length, x.s.outbox().length]).toEqual([1, 0]);
-    expect(x.s.world().notes).toMatchObject([{ run: id, kind: "warning", text: expect.stringContaining("your answer") }]);
+    expect([x.heard.length, x.s.first.outbox().length]).toEqual([1, 0]);
+    expect(x.s.first.world().notes).toMatchObject([{ run: id, kind: "warning", text: expect.stringContaining("your answer") }]);
     expect(x.run(id).state).toBe("working");
   });
   test("an answer may have satisfied a T3 Code question that appeared after the status check", async () => {
@@ -532,8 +539,8 @@ describe("a message for a thread", () => {
     x.restart();
     x.thread.running = false;
     for (let i = 0; i < 4; i++) await x.turn();
-    expect([x.heard.length, x.s.outbox().length]).toEqual([1, 0]);
-    expect(x.s.world().notes).toMatchObject([{ run: id, kind: "warning", text: expect.stringContaining("your answer") }]);
+    expect([x.heard.length, x.s.first.outbox().length]).toEqual([1, 0]);
+    expect(x.s.first.world().notes).toMatchObject([{ run: id, kind: "warning", text: expect.stringContaining("your answer") }]);
   });
   test("a thread deleted after a possible delivery leaves the message outcome unknown", async () => {
     const x = new Rig();
@@ -544,8 +551,8 @@ describe("a message for a thread", () => {
     x.before.look = new Error("Thread th is no longer available");
     for (let i = 0; i < 6; i++) await x.turn();
     expect(x.heard).toHaveLength(1);
-    expect(x.s.outbox()).toEqual([]);
-    expect(x.s.world().notes).toMatchObject([{ run: id, kind: "warning", text: expect.stringContaining("couldn't tell") }]);
+    expect(x.s.first.outbox()).toEqual([]);
+    expect(x.s.first.world().notes).toMatchObject([{ run: id, kind: "warning", text: expect.stringContaining("couldn't tell") }]);
   });
   test("a confirmed refusal is recorded even if the acknowledgement's reply is lost", async () => {
     const x = new Rig();
@@ -556,7 +563,7 @@ describe("a message for a thread", () => {
     await x.turn();
     x.restart();
     await x.turn();
-    expect(x.s.outbox()).toEqual([]);
+    expect(x.s.first.outbox()).toEqual([]);
     expect(x.run(id)).toMatchObject({ state: "failed", error: expect.stringContaining("was not found") });
   });
   test("isn't sent any more when the user cancels while nobody knows", async () => {
@@ -564,11 +571,11 @@ describe("a message for a thread", () => {
     const id = await x.answer();
     x.before.say = new Error("t3 stopped with null");
     await x.turn();
-    x.s.cancelRun(id);
+    x.s.first.cancelRun(id);
     x.before = {};
     for (let i = 0; i < 4; i++) await x.turn();
     expect(x.heard).toEqual([]);
-    expect(x.s.outbox()).toEqual([]);
+    expect(x.s.first.outbox()).toEqual([]);
   });
   test("holds back only what comes after it for the same agent", async () => {
     const x = new Rig();
@@ -684,7 +691,7 @@ describe("a dispatcher from before attempts", () => {
     });
     expect(x.run(id)).toMatchObject({ state: "working", error: null });
     x.s.saveRaw([pull("web#1", { author: "me", requested: ["anna"] })]);
-    followTick(x.s);
+    followTick(x.s.first);
     expect(x.run(id)).toMatchObject({ state: "reported", error: null });
   });
   test("still reports what GitHub refused", async () => {

@@ -175,7 +175,7 @@ async function lines() {
       return rows;
     },
     shown: () =>
-      s
+      s.first
         .world()
         .items.map((i) => i.key)
         .sort(),
@@ -315,7 +315,7 @@ describe("what is only out of sight stays", () => {
     await x.nextDay();
     expect(x.s.sync.error).toBeNull();
     expect(x.keys()).toEqual(ALL);
-    expect(x.s.world().items.find((i) => i.key === "web#1")?.title).toBe("Changed meanwhile");
+    expect(x.s.first.world().items.find((i) => i.key === "web#1")?.title).toBe("Changed meanwhile");
   });
 
   test("an issue appears at both addresses when it moves between repository reads", async () => {
@@ -486,7 +486,7 @@ describe("a full read that isn't complete changes nothing", () => {
       await x.after(2 * MIN);
       expect(x.s.sync.error).toBeNull();
       expect(x.keys()).toEqual(ALL.filter((k) => k !== "web#1"));
-      expect(x.s.world().items.find((i) => i.key === "web#2")?.title).toBe("Changed");
+      expect(x.s.first.world().items.find((i) => i.key === "web#2")?.title).toBe("Changed");
     });
 
   test("GitHub suddenly lists no repositories", async () => {
@@ -517,7 +517,7 @@ describe("a full read that isn't complete changes nothing", () => {
     test(`SQLite refuses to write ${key}`, async () => {
       base();
       const x = await lines();
-      const snapshot = () => [x.keys(), x.s.world().items, x.s.team, x.s.db.query("SELECT * FROM kv").all()];
+      const snapshot = () => [x.keys(), x.s.first.world().items, x.s.team, x.s.db.query("SELECT * FROM kv").all()];
       const was = snapshot();
       const stamp = x.s.stamp("api#1");
       x.s.db.run(`CREATE TRIGGER no BEFORE INSERT ON kv WHEN NEW.k='${key}' BEGIN SELECT RAISE(ABORT, 'refused'); END`);
@@ -547,7 +547,7 @@ describe("a full read that isn't complete changes nothing", () => {
     await x.nextDay();
     expect(x.s.sync.error).toBe("refused");
     expect(x.keys()).toEqual(ALL);
-    expect(x.s.world().items.find((i) => i.key === "web#1")?.title).not.toBe("Changed");
+    expect(x.s.first.world().items.find((i) => i.key === "web#1")?.title).not.toBe("Changed");
     x.s.db.run("DROP TRIGGER no");
     await x.after(2 * MIN);
     expect(x.keys()).toEqual(WEB);
@@ -630,10 +630,10 @@ describe("a full read that isn't complete changes nothing", () => {
     await x.after(MIN);
     expect(x.s.get("shape")).toBe("3");
     expect(x.s.get("fullAt")).toBe(full);
-    expect(x.s.world().items.find((i) => i.key === "web#1")?.title).not.toBe("Changed");
+    expect(x.s.first.world().items.find((i) => i.key === "web#1")?.title).not.toBe("Changed");
     await x.after(MIN);
     expect(x.s.sync.error).toContain("Something went wrong");
-    expect(x.s.world().items.find((i) => i.key === "web#1")?.title).toBe("Changed");
+    expect(x.s.first.world().items.find((i) => i.key === "web#1")?.title).toBe("Changed");
     gh.spoil = (_, a) => a;
     await x.after(MIN);
     expect(x.s.sync.error).toBeNull();
@@ -658,7 +658,7 @@ describe("a full read that isn't complete changes nothing", () => {
         continue;
       }
       expect(x.s.sync.at).toBe(new Date(time).toISOString());
-      expect(x.s.world().items.find((n) => n.key === "web#1")?.title).toBe(`Minute ${i}`);
+      expect(x.s.first.world().items.find((n) => n.key === "web#1")?.title).toBe(`Minute ${i}`);
     }
     expect(tries).toBe(5);
   });
@@ -673,19 +673,19 @@ test("the minute's read isn't stopped by a record that is gone, and removes noth
   expect(gh.calls).toContain("pulse");
   expect(x.s.sync.error).toBeNull();
   expect(x.keys()).toEqual(ALL);
-  expect(x.s.world().items.find((i) => i.key === "web#1")?.title).toBe("Newer");
+  expect(x.s.first.world().items.find((i) => i.key === "web#1")?.title).toBe("Newer");
 });
 
 test("what Lines keeps for itself outlives its issue", async () => {
   base();
   const x = await lines();
   const { s } = x;
-  const run = s.addRun({ kind: "work", on: "api#1", title: "Do it", brief: "" });
-  s.updateRun(run.id, { state: "working", thread: "thread-1" });
-  s.ask(s.getRun(run.id), "Which one?", ["A", "B"]);
-  s.addNote({ run: run.id, on: "api#1", kind: "finding", text: "Worth knowing" });
-  s.note("api#1", "My own words");
-  s.addTask({
+  const run = s.first.addRun({ kind: "work", on: "api#1", title: "Do it", brief: "" });
+  s.first.updateRun(run.id, { state: "working", thread: "thread-1" });
+  s.first.ask(s.first.getRun(run.id), "Which one?", ["A", "B"]);
+  s.first.addNote({ run: run.id, on: "api#1", kind: "finding", text: "Worth knowing" });
+  s.first.note("api#1", "My own words");
+  s.first.addTask({
     title: "Ask Anna",
     why: "",
     detail: "",
@@ -698,7 +698,7 @@ test("what Lines keeps for itself outlives its issue", async () => {
     origin: "agent",
     run: run.id,
   } as never);
-  s.assign(s.getRun(run.id));
+  s.first.assign(s.first.getRun(run.id));
   const own = () => ["runs", "questions", "notes", "tasks", "outbox", "mine"].map((t) => s.db.query(`SELECT * FROM ${t}`).all());
   const was = own();
   expect(was.every((t) => t.length)).toBe(true);
@@ -706,7 +706,7 @@ test("what Lines keeps for itself outlives its issue", async () => {
   await x.nextDay();
   expect(x.keys()).toEqual(WEB);
   expect(own()).toEqual(was);
-  expect(s.world().mine).toEqual({ "api#1": "My own words" });
+  expect(s.first.world().mine).toEqual({ "api#1": "My own words" });
 });
 
 test("a plan refresh waits for a full read of the same cache", async () => {

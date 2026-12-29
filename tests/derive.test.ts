@@ -40,7 +40,7 @@ test("an old open blocker still blocks", () => {
     issue("admin#1", { parent: "admin#146", blockedBy: ["web#9"] }),
     issue("web#9", { updated: "2020-01-01T00:00:00Z" }),
   );
-  const m = new Model(s.world());
+  const m = new Model(s.first.world());
   expect(m.state(m.issue("admin#1") as never)).toBe("blocked");
 });
 test("CodeRabbit's states", () => {
@@ -109,10 +109,10 @@ describe("what a to-do comes after, when only its text says so", () => {
 test("a request to a whole team isn't nobody, and names nobody either", () => {
   const p = pull("web#1", { author: "anna" });
   p.reviewRequests.nodes = [{ requestedReviewer: {} }];
-  const m = store(p).model();
+  const m = store(p).first.model();
   expect(m.board().unasked).toMatchObject([{ key: "web#1", why: expect.stringContaining("only a team was asked") }]);
   const own = pull("web#2", { author: "me" });
   own.reviewRequests.nodes = [{ requestedReviewer: null }];
-  expect(store(own).model().board().todo).toMatchObject([{ verb: "Ask for review", why: "only a team was asked" }]);
+  expect(store(own).first.model().board().todo).toMatchObject([{ verb: "Ask for review", why: "only a team was asked" }]);
   expect(m.pull("web#1")?.requested).toEqual([]);
 });

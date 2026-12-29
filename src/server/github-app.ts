@@ -3,8 +3,9 @@
  * token. It can only read. Its keys are in the database and never leave the server.
  */
 import { createPrivateKey, randomBytes, sign } from "node:crypto";
+import { Conflict } from "./errors";
 import { GitHubError } from "./github";
-import { Conflict, type Kv } from "./store";
+import type { Kv } from "./store";
 
 const API = "https://api.github.com";
 /** No code, and nothing to write. */

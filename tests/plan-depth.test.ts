@@ -6,7 +6,7 @@ test("a plan works out shared depths once and keeps its travel order", () => {
   const m = store(
     issue("admin#146"),
     ...layers.flatMap((keys, i) => keys.map((k) => issue(k, { parent: "admin#146", blockedBy: layers[i - 1] }))).reverse(),
-  ).model();
+  ).first.model();
   const blockers = spyOn(m, "blockers");
   const line = m.line("people");
   expect(line.map((s) => [s.issue.key, s.state, s.depth])).toEqual(
@@ -25,7 +25,7 @@ test("a cycle has stable depths whichever plan is read first", () => {
     issue("web#3", { parent: "admin#146", blockedBy: ["web#1"] }),
   );
   const read = (a: string, b: string) => {
-    const m = s.model();
+    const m = s.first.model();
     return Object.fromEntries([...m.line(a), ...m.line(b)].map((s) => [s.issue.key, s.depth]));
   };
   const depths = read("people", "assoc");

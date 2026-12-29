@@ -8,13 +8,21 @@ import { createAuth } from "../src/server/auth";
 import type { Store } from "../src/server/store";
 import { rabbitTick } from "../src/server/sync";
 import type { Run, World } from "../src/shared/types";
-import { issue, LIMITED, pull, store } from "./helpers";
+import { dispatcher, issue, LIMITED, pull, store } from "./helpers";
 
 const AGENT = "agent-token-agent-token-agent";
 const WIDGET = "widget-token-widget-token-wid";
 const conf = { team: "team.example", aud: "aud-1", emails: [], agentToken: AGENT, widgetToken: WIDGET };
 function setup(s: Store, auth = createAuth({ ...conf, mode: "off" })) {
-  const app = createApp({ store: s, auth, poke: () => {}, look: async () => {}, dist: "/nonexistent", webhookSecret: "hook", pollMs: 20 });
+  const app = createApp({
+    store: s,
+    auth: async (r) => ({ role: await auth(r), user: s.first.id }),
+    poke: () => {},
+    look: async () => {},
+    dist: "/nonexistent",
+    webhookSecret: "hook",
+    pollMs: 20,
+  });
   const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = { "x-lines": "1" }) => {
     const res = await app(
       new Request(`http://x${path}`, {
@@ -108,21 +116,21 @@ describe("runs", () => {
     await call("POST", "/api/dispatch/update", { run: run.id, state: "working", thread: "th1" }, agent);
 
     const q = JSON.parse((await mcp("lines_ask", { run: run.id, question: "Which one?", options: ["A", "B"] })).text) as { id: string };
-    expect(s.getRun(run.id).state).toBe("question");
+    expect(s.first.getRun(run.id).state).toBe("question");
     expect((await call("POST", `/api/questions/${q.id}/answer`, { text: "A" })).status).toBe(200);
     expect((await call("POST", `/api/questions/${q.id}/answer`, { text: "B" })).status).toBe(409);
     const next = ((await call("GET", "/api/dispatch/poll", undefined, agent)).body as { jobs: Job[] }).jobs;
     expect(next).toMatchObject([{ type: "say", thread: "th1" }]);
     expect(next[0]?.text).toContain("Answer: A");
     await call("POST", "/api/dispatch/sent", { id: next[0]?.id }, agent);
-    expect(s.outbox()).toEqual([]);
+    expect(s.first.outbox()).toEqual([]);
 
     await mcp("lines_report", { run: run.id, summary: "Reviewed. Two findings posted." });
     // The dispatcher notices the end later. It must not replace the agent's report.
     await call("POST", "/api/dispatch/update", { run: run.id, state: "reported", summary: "last message" }, agent);
-    expect(s.getRun(run.id)).toMatchObject({ state: "watching", summary: "Reviewed. Two findings posted.", seen: false });
+    expect(s.first.getRun(run.id)).toMatchObject({ state: "watching", summary: "Reviewed. Two findings posted.", seen: false });
     await mcp("lines_report", { run: run.id, summary: "Everything is fixed.", finished: true });
-    expect(s.getRun(run.id)).toMatchObject({ state: "reported", summary: "Everything is fixed." });
+    expect(s.first.getRun(run.id)).toMatchObject({ state: "reported", summary: "Everything is fixed." });
   });
   test("a report says which pull request came out of it", async () => {
     const s = store(issue("web#1"));
@@ -130,7 +138,7 @@ describe("runs", () => {
     const run = (await call("POST", "/api/runs", { kind: "work", on: "web#1" })).body as Run;
     const links = [{ label: "Pull request", url: "https://github.com/Acme/web/pull/7#issuecomment-1" }];
     expect((await mcp("lines_report", { run: run.id, summary: "Opened it.", links })).text).toContain("End your turn");
-    expect(s.getRun(run.id)).toMatchObject({ state: "watching", pr: "web#7" });
+    expect(s.first.getRun(run.id)).toMatchObject({ state: "watching", pr: "web#7" });
   });
   test("a cancelled run stops its thread and refuses more notes", async () => {
     const s = store();
@@ -138,7 +146,7 @@ describe("runs", () => {
     const run = (await call("POST", "/api/runs", { kind: "custom", on: null, brief: "Do a thing" })).body as Run;
     await call("POST", "/api/dispatch/update", { run: run.id, state: "working", thread: "th" }, agent);
     await call("POST", `/api/runs/${run.id}/cancel`, {});
-    expect(s.outbox()).toMatchObject([{ type: "stop", thread: "th" }]);
+    expect(s.first.outbox()).toMatchObject([{ type: "stop", thread: "th" }]);
     expect(await mcp("lines_note", { run: run.id, kind: "progress", text: "still going" })).toMatchObject({ error: true });
   });
   test("agents add to-dos once, and mistakes are explained", async () => {
@@ -148,8 +156,8 @@ describe("runs", () => {
     expect((await mcp("lines_todo", todo)).error).toBe(false);
     expect(await mcp("lines_todo", todo)).toMatchObject({ error: true });
     expect((await mcp("lines_todo", { ...todo, title: "Other", on: "admin#99" })).text).toContain("isn't in Lines");
-    expect(s.world().tasks).toMatchObject([{ kind: "decide", plan: "people", origin: "agent" }]);
-    const m = s.model();
+    expect(s.first.world().tasks).toMatchObject([{ kind: "decide", plan: "people", origin: "agent" }]);
+    const m = s.first.model();
     expect(m.duties("me").todo.map((d) => d.verb)).toEqual(["Ask Direttivo"]);
     expect(m.state(m.issue("admin#1") as never)).toBe("blocked");
   });
@@ -158,16 +166,16 @@ describe("runs", () => {
 test("says on the issue when GitHub doesn't let the user be assigned", async () => {
   const s = store(issue("web#1"));
   const { call, agent } = setup(s);
-  s.set("dispatcherV", "3");
+  dispatcher(s, "3");
   const run = (await call("POST", "/api/runs", { kind: "work", on: "web#1" })).body as Run;
   await call("POST", "/api/dispatch/update", { run: run.id, state: "working", thread: "th" }, agent);
   for (let i = 0; i < 8; i++) {
-    const [o] = s.outbox();
+    const [o] = s.first.outbox();
     expect(o?.type).toBe("assign");
     await call("POST", "/api/dispatch/sent", { id: o?.id, busy: true, error: "No access" }, agent);
   }
-  expect(s.outbox()).toEqual([]);
-  expect(s.model().notesOn("web#1")).toMatchObject([{ kind: "warning", text: expect.stringContaining("No access") }]);
+  expect(s.first.outbox()).toEqual([]);
+  expect(s.first.model().notesOn("web#1")).toMatchObject([{ kind: "warning", text: expect.stringContaining("No access") }]);
 });
 
 describe("CodeRabbit triggers", () => {
@@ -182,8 +190,8 @@ describe("CodeRabbit triggers", () => {
     expect((await call("GET", "/api/dispatch/poll", undefined, agent)).body as { jobs: Job[] }).toMatchObject({ jobs: [] });
 
     const later = +t0 + 62 * 60_000;
-    rabbitTick(s, later);
-    expect([s.getRun(a.id).state, s.getRun(b.id).state]).toEqual(["queued", "scheduled"]);
+    rabbitTick(s.first, later);
+    expect([s.first.getRun(a.id).state, s.first.getRun(b.id).state]).toEqual(["queued", "scheduled"]);
     const { jobs } = (await call("GET", "/api/dispatch/poll", undefined, agent)).body as { jobs: Job[] };
     expect(jobs).toMatchObject([{ type: "comment", repo: "web", number: 1, text: "@coderabbitai review" }]);
     // Asked again before CodeRabbit reacts: the comment must not go out twice.
@@ -191,12 +199,12 @@ describe("CodeRabbit triggers", () => {
 
     // Somebody else used the review: back to waiting.
     s.saveRaw([limited("web#1", new Date(later))]);
-    rabbitTick(s, later + 60_000);
-    expect(s.getRun(a.id).state).toBe("scheduled");
+    rabbitTick(s.first, later + 60_000);
+    expect(s.first.getRun(a.id).state).toBe("scheduled");
     // Then it works.
     s.saveRaw([pull("web#1", { rabbit: { title: "Finished", open: 3 } })]);
-    rabbitTick(s, later + 120_000);
-    expect(s.getRun(a.id)).toMatchObject({ state: "reported" });
+    rabbitTick(s.first, later + 120_000);
+    expect(s.first.getRun(a.id)).toMatchObject({ state: "reported" });
   });
   test("a paused review is resumed, and silence is reported", async () => {
     const s = store(pull("web#1", { rabbit: { title: "Review paused", resolved: 1 } }));
@@ -205,18 +213,18 @@ describe("CodeRabbit triggers", () => {
     expect(((await call("GET", "/api/dispatch/poll", undefined, agent)).body as { jobs: Job[] }).jobs[0]?.text).toBe(
       "@coderabbitai resume",
     );
-    rabbitTick(s, Date.now() + 21 * 60_000);
-    expect(s.getRun(r.id).state).toBe("failed");
+    rabbitTick(s.first, Date.now() + 21 * 60_000);
+    expect(s.first.getRun(r.id).state).toBe("failed");
   });
 });
 
 test("time away starts at the last visit and stays put while you look around", () => {
   const s = store();
   const t = Date.now();
-  s.seen(t - 5 * 36e5);
-  s.seen(t);
-  s.seen(t + 60_000);
-  expect((s.world() as World).awaySince).toBe(new Date(t - 5 * 36e5).toISOString());
+  s.first.seen(t - 5 * 36e5);
+  s.first.seen(t);
+  s.first.seen(t + 60_000);
+  expect((s.first.world() as World).awaySince).toBe(new Date(t - 5 * 36e5).toISOString());
 });
 
 describe("dispatcher", () => {

@@ -65,7 +65,7 @@ export function createLines(env: Env, dist: string) {
     connected = () => syncer.connected();
     handle = createApp({
       store: s,
-      auth,
+      auth: async (req) => ({ role: await auth(req), user: s.first.id }),
       poke: () => syncer.now(),
       hooked: (ids) => syncer.soon(ids),
       look: (root) => syncer.look(root),

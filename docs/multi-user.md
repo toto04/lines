@@ -133,7 +133,7 @@ GitHub ──App: reads, webhooks──▶ Lines ◀── everybody, each with 
 
 ### People
 
-- **An account is a GitHub account**, kept by its number, because logins can change. `me` in the rules stays the login.
+- **An account is a GitHub account**, recognized by its number, because logins can change. What somebody has belongs to the account's own id: the first one is older than sign-in, and Lines doesn't know its number yet. `me` in the rules stays the login.
 - **With GitHub sign-in**, members of the organization get in. Lines checks that at sign-in, and asks the App for the list of members every hour. If GitHub doesn't answer in full, nobody loses anything.
 - **With OIDC**, the provider decides who gets in, and GitHub only proves which account is theirs. An admin can require a claim to have a value. For PoliNetwork that is `lines:use` in `polinetwork_permissions`.
 - **GitHub tokens of people are never kept.** Lines asks GitHub who it is and throws the token away.
@@ -161,10 +161,10 @@ One SQLite file, as today.
 
 | What                         | Change                                                                                               |
 | ---------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `users`                      | new: GitHub number, login, OIDC subject, admin, last confirmed, away times                           |
+| `users`                      | new: an id of its own, login, admin, away times. GitHub number, OIDC subject, last confirmed: in 3.4 |
 | `sessions`, `tokens`         | new: hashes only. A token belongs to a person and is for a box, a widget or an agent elsewhere       |
 | `boxes`                      | new: owner, name, version, last seen, repos. Takes over `dispatcherAt` and `dispatcherV`             |
-| `runs`, `questions`, `notes` | get `owner`                                                                                          |
+| `runs`, `questions`, `notes` | get `owner`, and so does the queue for the box (`outbox`)                                            |
 | `mine`                       | key becomes person and item                                                                          |
 | `tasks`                      | `who` becomes `assignee` (a login or nobody) and `asks` ("Direttivo", or nobody). `by`: who wrote it |
 | `orders`                     | `runs` stays on the server. `ignored` says who                                                       |
@@ -256,10 +256,10 @@ Still behind Cloudflare Access. The data comes first and the sign-in last, so no
 
 **3.1 Whose is what.** Nothing changes for you.
 
-- [ ] `users`, with you as the first one and admin. Runs, questions, notes, private notes, away times and the box get an owner.
-- [ ] Everything personal is only reachable through one object for one person, `store.as(user)`. The page's API, the MCP server, `follow.ts`, the CodeRabbit queue and the dispatcher's poll get that object instead of the store. Somebody else's run answers like one that never existed.
-- [ ] The tag that says if a page is up to date names the person too. Otherwise a browser could keep the world of whoever was signed in before.
-- [ ] The test for "Done when" below. It puts a mark into every private field of one person and asks for everything as the other. A new route or tool that it doesn't know makes it fail.
+- [x] `users`, with you as the first one and admin. Runs, questions, notes, private notes, away times and the box get an owner.
+- [x] Everything personal is only reachable through one object for one person, `store.as(user)`. The page's API, the MCP server, `follow.ts`, the CodeRabbit queue and the dispatcher's poll get that object instead of the store. Somebody else's run answers like one that never existed.
+- [x] The tag that says if a page is up to date names the person too. Otherwise a browser could keep the world of whoever was signed in before.
+- [x] The test for "Done when" below (`tests/whose.test.ts`). It puts a mark into every private field of one person and asks for everything as the other. A new route or tool that it doesn't know makes it fail.
 
 **3.2 Shared to-dos.**
 

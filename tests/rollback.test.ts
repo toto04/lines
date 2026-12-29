@@ -9,7 +9,7 @@ const rows = (s: Store) =>
   Object.fromEntries(
     (s.db.query("SELECT key,json FROM gh").all() as { key: string; json: string }[]).map((r) => [r.key, JSON.parse(r.json)]),
   );
-const titles = (s: Store) => Object.fromEntries(s.world().items.map((i) => [i.key, i.title]));
+const titles = (s: Store) => Object.fromEntries(s.first.world().items.map((i) => [i.key, i.title]));
 /** SQLite refuses this row, so the whole write is rolled back. */
 const refuse = (s: Store, key: string) => {
   for (const on of ["INSERT", "UPDATE"])

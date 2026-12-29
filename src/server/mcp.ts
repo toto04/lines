@@ -6,8 +6,9 @@ import { COMMIT_SHA, listed, type Model } from "../shared/logic";
 import { finder } from "../shared/org";
 import type { Key, Pull, Run, Task } from "../shared/types";
 import { afterIn } from "./derive";
+import { Conflict, NotFound } from "./errors";
+import type { Person } from "./person";
 import { checkPlan, PlanInput, setUpPlan } from "./plans";
-import { Conflict, NotFound, type Store } from "./store";
 
 const instructions = (
   org: string,
@@ -127,8 +128,8 @@ interface Hooks {
   /** Reads an issue and everything below it now. */
   look: (root: Key) => Promise<void>;
 }
-function build(store: Store, { poke, look }: Hooks): McpServer {
-  const s = new McpServer({ name: "lines", version: "1.0.0" }, { instructions: instructions(store.org.name) });
+function build(my: Person, { poke, look }: Hooks): McpServer {
+  const s = new McpServer({ name: "lines", version: "1.0.0" }, { instructions: instructions(my.org.name) });
   const ok = (v: unknown) => ({ content: [{ type: "text" as const, text: typeof v === "string" ? v : JSON.stringify(v, null, 1) }] });
   /** Mistakes an agent can correct come back as text, not as a protocol error. */
   const safe =
@@ -141,22 +142,22 @@ function build(store: Store, { poke, look }: Hooks): McpServer {
         throw e;
       }
     };
-  const theRun = (i?: string): Run | null => (i ? store.getRun(i) : null);
+  const theRun = (i?: string): Run | null => (i ? my.getRun(i) : null);
   const known = (k?: string | null) => {
-    if (k && !store.model().byKey.has(k)) throw new NotFound(`${k} isn't in Lines. Check the repo name and number.`);
+    if (k && !my.model().byKey.has(k)) throw new NotFound(`${k} isn't in Lines. Check the repo name and number.`);
     return k ?? null;
   };
   /** An agent speaks of the pull request it has just opened before Lines has read it. A read under way may be too early for it. */
   const met = async (...keys: (string | undefined)[]) => {
-    for (let n = 0; n < 2 && keys.some((k) => k && !store.model().byKey.has(k)); n++) await poke();
+    for (let n = 0; n < 2 && keys.some((k) => k && !my.model().byKey.has(k)); n++) await poke();
     for (const k of keys) known(k);
   };
   /** Also counts what Lines reads in the text, because that holds things up in the same way. */
   const oneOrder = (t: Pick<Task, "title" | "why" | "detail" | "gates" | "after">, id?: string) => {
     const both = t.gates.find((k) => t.after?.includes(k));
     if (both) throw new Conflict(`${both} can't be in both: "gates" is merged after this to-do, "after" before it.`);
-    const m = store.model();
-    const after = t.after ?? afterIn(store.org, t, finder(m.byKey));
+    const m = my.model();
+    const after = t.after ?? afterIn(my.org, t, finder(m.byKey));
     for (const g of t.gates)
       for (const a of after)
         if (m.leads(g, a, id && `task:${id}`))
@@ -178,7 +179,7 @@ function build(store: Store, { poke, look }: Hooks): McpServer {
       annotations: { readOnlyHint: true },
     },
     safe(({ key: k }: { key?: string }) => {
-      const m = store.model();
+      const m = my.model();
       if (k) return context(m, k);
       const d = m.duties(m.w.me);
       const line = (x: { key: string; verb: string; why: string }) => ({ key: x.key, title: m.title(x.key), action: x.verb, why: x.why });
@@ -238,10 +239,10 @@ function build(store: Store, { poke, look }: Hooks): McpServer {
       await met(a.on, ...a.gates, ...(a.after ?? []));
       oneOrder(a);
       const from = a.on ?? r?.on ?? null;
-      const m = store.model();
+      const m = my.model();
       const twin = m.w.tasks.find((t) => t.state !== "done" && t.from === from && t.title.toLowerCase() === a.title.toLowerCase());
       if (twin) throw new Conflict(`This to-do already exists: ${twin.id}`);
-      const t = store.addTask({
+      const t = my.addTask({
         title: a.title,
         why: a.why,
         detail: a.detail,
@@ -255,7 +256,7 @@ function build(store: Store, { poke, look }: Hooks): McpServer {
         origin: "agent",
         run: r?.id ?? null,
       });
-      const { first, next } = store.model().order(store.world().tasks.find((x) => x.id === t.id) ?? t);
+      const { first, next } = my.model().order(my.world().tasks.find((x) => x.id === t.id) ?? t);
       return {
         id: t.id,
         status: first.length ? `Kept for later: it comes up when ${first.join(" and ")} is merged` : "On the user's list",
@@ -283,12 +284,12 @@ function build(store: Store, { poke, look }: Hooks): McpServer {
     safe(async ({ id, ...p }: { id: string } & Partial<Pick<Task, "title" | "why" | "detail" | "gates" | "after" | "state">>) => {
       await met(...(p.gates ?? []), ...(p.after ?? []));
       const set = Object.fromEntries(Object.entries(p).filter(([, v]) => v !== undefined));
-      const old = store.getTask(id);
+      const old = my.getTask(id);
       // Marking it as done is always possible, whatever its order looks like. One that comes back counts again, and what
       // was said in the meantime can be the other way round.
       const back = old.state === "done" && !!p.state && p.state !== "done";
       if (back || ["title", "why", "detail", "gates", "after"].some((k) => k in set)) oneOrder({ ...old, ...set }, id);
-      store.updateTask(id, set);
+      my.updateTask(id, set);
       return "Updated";
     }),
   );
@@ -322,13 +323,13 @@ function build(store: Store, { poke, look }: Hooks): McpServer {
       if (r) alive(r);
       if (new Set(order).size < order.length) throw new Conflict("A pull request can only be in the list once.");
       await met(...order);
-      const m = store.model();
+      const m = my.model();
       const wrong = order.filter((k) => !m.pull(k));
       if (wrong.length) throw new Conflict(`${wrong.join(", ")} isn't a pull request. The order of issues is "blocked by" on GitHub.`);
       const pairs = order.slice(1).map((k, n) => [order[n] as Key, k] as const);
       if (rule === "none") {
         const old = pairs.flatMap(([a, b]) => m.said(a, b));
-        store.dropOrders(old);
+        my.dropOrders(old.map((o) => o.id));
         return old.length ? "Taken back. Each can be merged when it's ready." : "There was no order between them.";
       }
       const over = order.filter((k) => !m.isOpen(k));
@@ -341,7 +342,7 @@ function build(store: Store, { poke, look }: Hooks): McpServer {
               `Lines has it the other way round: ${b} goes before ${a}${o ? ` because ${o.why}` : ", with other steps in between"}. If that is wrong, ${o ? 'take it back with rule "none" first' : "look at both with lines_context"}. If you aren't sure, ask the user.`,
             );
           }
-      const saved = store.putOrders(pairs, why.trim().replace(/\.$/, ""), rule === "must", r?.id ?? null);
+      const saved = my.putOrders(pairs, why.trim().replace(/\.$/, ""), rule === "must", r?.id ?? null);
       const off = saved.filter((o) => o.ignored).map((o) => `${o.first} before ${o.next}`);
       if (off.length) return `Saved, but the user has decided not to follow this: ${off.join(", ")}. Leave it at that.`;
       return `The user sees that the order is ${listed(order)}.`;
@@ -356,7 +357,7 @@ function build(store: Store, { poke, look }: Hooks): McpServer {
         "Changes how a plan looks in Lines and what belongs to it, at once. Without settings it only checks the plan. It reads the issues from GitHub first and answers with what is still missing there, such as sub-issues that aren't linked. What a plan contains and in which order comes from GitHub alone.",
       inputSchema: PlanInput.shape,
     },
-    safe(async (a: z.infer<typeof PlanInput>) => checkPlan(store, await setUpPlan(store, look, a))),
+    safe(async (a: z.infer<typeof PlanInput>) => checkPlan(my, await setUpPlan(my, look, a))),
   );
 
   s.registerTool(
@@ -374,7 +375,7 @@ function build(store: Store, { poke, look }: Hooks): McpServer {
     safe((a: { run?: string; on?: string; kind: "progress" | "finding" | "warning"; text: string }) => {
       const r = theRun(a.run);
       if (r) alive(r);
-      store.addNote({ run: r?.id ?? null, on: known(a.on) ?? r?.on ?? null, kind: a.kind, text: a.text });
+      my.addNote({ run: r?.id ?? null, on: known(a.on) ?? r?.on ?? null, kind: a.kind, text: a.text });
       return "Saved";
     }),
   );
@@ -396,9 +397,9 @@ function build(store: Store, { poke, look }: Hooks): McpServer {
       },
     },
     safe((a: { run: string; question: string; options: string[] }) => {
-      const r = store.getRun(a.run);
+      const r = my.getRun(a.run);
       alive(r);
-      const q = store.ask(r, a.question, a.options);
+      const q = my.ask(r, a.question, a.options);
       return {
         id: q.id,
         status: "Asked. End your turn now; the answer will arrive as a message here.",
@@ -414,7 +415,7 @@ function build(store: Store, { poke, look }: Hooks): McpServer {
       inputSchema: { id: z.string().max(40) },
       annotations: { readOnlyHint: true },
     },
-    safe(({ id }: { id: string }) => ({ answer: store.getQuestion(id).answer ?? null })),
+    safe(({ id }: { id: string }) => ({ answer: my.getQuestion(id).answer ?? null })),
   );
 
   s.registerTool(
@@ -457,16 +458,16 @@ function build(store: Store, { poke, look }: Hooks): McpServer {
         if (r) alive(r);
         else {
           const on = known(a.on);
-          r = store.addRun({
+          r = my.addRun({
             kind: "custom",
             on,
-            title: a.title ?? (on ? (store.model().title(on) ?? on) : "Work from T3 Code"),
+            title: a.title ?? (on ? (my.model().title(on) ?? on) : "Work from T3 Code"),
             brief: "",
             state: "working",
           });
         }
-        const wrote = r.kind === "review" ? null : (a.pr ?? a.links.map((l) => store.org.pull(l.url)).find((x) => x !== null));
-        const done = store.report(r.id, {
+        const wrote = r.kind === "review" ? null : (a.pr ?? a.links.map((l) => my.org.pull(l.url)).find((x) => x !== null));
+        const done = my.report(r.id, {
           summary: a.summary,
           links: a.links,
           failed: a.failed,
@@ -477,9 +478,9 @@ function build(store: Store, { poke, look }: Hooks): McpServer {
         poke();
         // Written before there was a pull request, or without a thought for it. Only the agent can tell.
         const loose = done.pr
-          ? store.world().tasks.filter((t) => t.run === done.id && t.state !== "done" && !t.gates.length && !t.after?.length)
+          ? my.world().tasks.filter((t) => t.run === done.id && t.state !== "done" && !t.gates.length && !t.after?.length)
           : [];
-        const others = done.pr ? unsaid(store.model(), done.pr, a.summary) : [];
+        const others = done.pr ? unsaid(my.model(), done.pr, a.summary) : [];
         return [
           "The user has your report.",
           others.length &&
@@ -498,9 +499,9 @@ function build(store: Store, { poke, look }: Hooks): McpServer {
 }
 
 /** Every request gets its own server: nothing to clean up, and any replica can answer. */
-export async function handleMcp(store: Store, req: Request, hooks: Hooks): Promise<Response> {
+export async function handleMcp(my: Person, req: Request, hooks: Hooks): Promise<Response> {
   if (req.method !== "POST") return new Response(null, { status: 405, headers: { allow: "POST" } });
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-  await build(store, hooks).connect(transport);
+  await build(my, hooks).connect(transport);
   return transport.handleRequest(req);
 }

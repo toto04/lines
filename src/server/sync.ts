@@ -3,6 +3,7 @@ import { rabbitCommand } from "../shared/logic";
 import type { Key, Run } from "../shared/types";
 import { followTick } from "./follow";
 import { changedIds, fetchAll, fetchByIds, fetchTeam, fetchTree, lookUp, NO_QUOTA, pulses, type Source } from "./github";
+import type { Person } from "./person";
 import { type Raw, rawKey } from "./raw";
 import type { Store } from "./store";
 
@@ -76,10 +77,7 @@ export class Syncer {
       if (!over) next = setTimeout(loop, this.pollSeconds * 1000);
     };
     void loop();
-    const ticks = setInterval(() => {
-      rabbitTick(this.store);
-      followTick(this.store);
-    }, 20_000);
+    const ticks = setInterval(() => tick(this.store), 20_000);
     return async () => {
       over = true;
       this.again = false;
@@ -218,8 +216,15 @@ export class Syncer {
     // The changes of the last minute can still arrive when the full read doesn't work, but the user should know.
     store.sync = { at: error ? was.at : at, error: error ?? this.failed?.error ?? null, busy: false };
     if (diff || teamBefore !== store.team || was.busy || was.error !== store.sync.error) store.changed();
-    rabbitTick(store);
-    followTick(store);
+    tick(store);
+  }
+}
+
+/** Moves everybody's runs along. The queue and all limits are each person's own. */
+function tick(store: Store) {
+  for (const my of store.everybody()) {
+    rabbitTick(my);
+    followTick(my);
   }
 }
 
@@ -227,14 +232,14 @@ export class Syncer {
  * CodeRabbit triggers go out one at a time: its limit counts per person, so a second one right after the first would
  * only hit the limit again. A run waits for the limit to lift, posts, then watches what CodeRabbit answers.
  */
-export function rabbitTick(store: Store, at = Date.now()) {
-  const runs = store.activeRuns().filter((r) => r.kind === "rabbit-trigger");
+export function rabbitTick(my: Person, at = Date.now()) {
+  const runs = my.activeRuns().filter((r) => r.kind === "rabbit-trigger");
   if (!runs.length) return;
-  const m = store.model();
-  const over = (r: Run, summary: string) => store.updateRun(r.id, { state: "reported", summary });
+  const m = my.model();
+  const over = (r: Run, summary: string) => my.updateRun(r.id, { state: "reported", summary });
   const closed = (r: Run) => over(r, "The pull request was closed in the meantime.");
   const later = (r: Run, lifts: string) =>
-    store.updateRun(r.id, { state: "scheduled", notBefore: new Date(+new Date(lifts) + 60_000).toISOString() });
+    my.updateRun(r.id, { state: "scheduled", notBefore: new Date(+new Date(lifts) + 60_000).toISOString() });
 
   // A command can wait in the queue while the dispatcher is off. Clear it before it can hold up the next one.
   const pending: Run[] = [];
@@ -254,12 +259,12 @@ export function rabbitTick(store: Store, at = Date.now()) {
       over(r, b.state === "running" ? "CodeRabbit is reviewing." : `CodeRabbit reviewed: ${b.open} open.`);
     else if (b?.state === "limited" && b.lifts && +new Date(b.lifts) > at) later(r, b.lifts);
     else if (at - +new Date(r.updated) > TRIGGER_TIMEOUT)
-      store.updateRun(r.id, {
+      my.updateRun(r.id, {
         state: "failed",
         unsure: !r.posted,
         error: r.posted
           ? "CodeRabbit didn't answer the comment within 20 minutes."
-          : `CodeRabbit didn't react within 20 minutes, and ${store.box} couldn't tell if the comment went out. Check the pull request.`,
+          : `CodeRabbit didn't react within 20 minutes, and ${my.box} couldn't tell if the comment went out. Check the pull request.`,
       });
     else busy = true;
   }
@@ -269,7 +274,7 @@ export function rabbitTick(store: Store, at = Date.now()) {
   const lifts = pending.map((r) => (r.on ? m.pull(r.on)?.rabbit?.lifts : null)).filter((x) => !!x && +new Date(x) > at) as string[];
   const hold = lifts.sort().at(-1);
   // Active runs come newest first, also those from the same millisecond.
-  const waiting = pending.filter((r) => store.getRun(r.id).state === "scheduled").reverse();
+  const waiting = pending.filter((r) => my.getRun(r.id).state === "scheduled").reverse();
   for (const r of waiting) {
     const p = r.on ? m.pull(r.on) : undefined;
     if (p?.state !== "open") {
@@ -282,11 +287,11 @@ export function rabbitTick(store: Store, at = Date.now()) {
     }
     if (hold) {
       const next = new Date(+new Date(hold) + 60_000).toISOString();
-      if (r.notBefore !== next) store.updateRun(r.id, { notBefore: next });
+      if (r.notBefore !== next) my.updateRun(r.id, { notBefore: next });
       continue;
     }
     if (r.notBefore && +new Date(r.notBefore) > at) continue;
-    store.updateRun(r.id, { state: "queued", brief: rabbitCommand(p), tried: null, tries: 0, posted: null, notBefore: null });
+    my.updateRun(r.id, { state: "queued", brief: rabbitCommand(p), tried: null, tries: 0, posted: null, notBefore: null });
     return;
   }
 }

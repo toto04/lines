@@ -5,7 +5,7 @@ import type { Store } from "../src/server/store";
 import { connected } from "../src/shared/logic";
 import type { World } from "../src/shared/types";
 import { createFeed } from "../src/web/feed";
-import { issue, store } from "./helpers";
+import { issue, signedIn, store } from "./helpers";
 
 afterEach(() => void setSystemTime());
 /** What a browser does with the answer before the page sees it. */
@@ -20,7 +20,7 @@ const settle = () => new Promise((done) => setTimeout(done, 5));
 const serve = (s: Store, o: { pollMs?: number; beatMs?: number } = {}) =>
   createApp({
     store: s,
-    auth: async (r) => (r.url.includes("/dispatch/") ? "agent" : "user"),
+    auth: signedIn(s, (r) => (r.url.includes("/dispatch/") ? "agent" : "user")),
     poke: () => {},
     look: async () => {},
     dist: "/nonexistent",
@@ -28,6 +28,8 @@ const serve = (s: Store, o: { pollMs?: number; beatMs?: number } = {}) =>
     pollMs: 1,
     ...o,
   });
+
+const lastSeen = (s: Store) => (s.db.query("SELECT lastSeen AS at FROM users").get() as { at: string }).at;
 
 /** A page. With `hold`, answers of the server wait until the test lets them through, in any order. */
 function page(first: Store, beatMs?: number) {
@@ -115,10 +117,10 @@ describe("an older answer never replaces a newer one", () => {
     const s = store();
     const p = page(s);
     p.hold = true;
-    s.note("a", "one");
+    s.first.note("a", "one");
     const before = p.feed.refresh();
     await settle();
-    s.note("a", "two");
+    s.first.note("a", "two");
     const after = p.feed.load();
     await settle();
     await p.held[1]?.();
@@ -142,7 +144,7 @@ describe("an older answer never replaces a newer one", () => {
       done = true;
     });
     await settle();
-    s.note("a", "two");
+    s.first.note("a", "two");
     void p.feed.load();
     await settle();
     await p.held[0]?.();
@@ -171,12 +173,12 @@ describe("a change that is announced during a refresh", () => {
     const s = store();
     const p = page(s);
     p.hold = true;
-    s.note("a", "one");
+    s.first.note("a", "one");
     void p.feed.refresh();
     await settle();
-    s.note("a", "two");
+    s.first.note("a", "two");
     p.feed.signal(await event(p.app));
-    s.note("a", "three");
+    s.first.note("a", "three");
     p.feed.signal(await event(p.app));
     p.hold = false;
     await p.held[0]?.();
@@ -220,13 +222,13 @@ describe("a change that is announced during a refresh", () => {
   test("survives a failed foreground request that overtook the signalled refresh", async () => {
     const s = store();
     const p = page(s);
-    s.note("a", "one");
+    s.first.note("a", "one");
     await p.feed.refresh();
     p.hold = true;
-    s.note("a", "two");
+    s.first.note("a", "two");
     const background = p.feed.refresh();
     await settle();
-    s.note("a", "three");
+    s.first.note("a", "three");
     p.feed.signal(await event(p.app));
     const real = p.app;
     p.app = async () => {
@@ -243,12 +245,12 @@ describe("a change that is announced during a refresh", () => {
   });
   test("an announcement of the applied tag still matters while another snapshot is on the way", async () => {
     const s = store();
-    s.note("a", "first server");
+    s.first.note("a", "first server");
     const p = page(s);
     const first = p.app;
     await p.feed.refresh();
     const other = store();
-    other.note("a", "other server");
+    other.first.note("a", "other server");
     p.app = serve(other);
     p.hold = true;
     p.feed.signal(await event(p.app));
@@ -266,9 +268,9 @@ describe("the tag, what is shown and the offline copy", () => {
   test("stay as they were when an answer breaks off", async () => {
     const s = store();
     const p = page(s);
-    s.note("a", "one");
+    s.first.note("a", "one");
     await p.feed.refresh();
-    s.note("a", "two");
+    s.first.note("a", "two");
     const real = p.app;
     p.app = async (r) => {
       const res = await real(r);
@@ -304,7 +306,7 @@ describe("after a restart of the server", () => {
     const t = Date.now();
     setSystemTime(t);
     const s = store();
-    s.note("a", "before");
+    s.first.note("a", "before");
     const p = page(s);
     await p.feed.refresh();
     setSystemTime(t - 36e5);
@@ -334,7 +336,7 @@ describe("visits", () => {
   /** GitHub has something new, and the page hears of it. */
   const news = async (s: Store, p: ReturnType<typeof page>, time: string) => {
     at(time);
-    s.note("news", time);
+    s.first.note("news", time);
     p.feed.signal(await event(p.app));
     await settle();
     expect(p.now()).toEqual([time]);
@@ -343,7 +345,7 @@ describe("visits", () => {
     const s = store();
     const p = page(s);
     at("08:00");
-    s.seen();
+    s.first.seen();
     at("10:00");
     await p.feed.refresh();
     p.visible = false;
@@ -364,7 +366,7 @@ describe("visits", () => {
     const { s, p } = await open();
     p.hold = true;
     at("11:59");
-    s.note("news", "x");
+    s.first.note("news", "x");
     p.feed.signal(await event(p.app));
     await settle();
     at("12:00");
@@ -406,7 +408,7 @@ describe("visits", () => {
     front.visible = false;
     await p.feed.load();
     expect(away(p)).toBe("10:40");
-    expect(s.get("lastSeen")?.slice(11, 16)).toBe("12:00");
+    expect(lastSeen(s).slice(11, 16)).toBe("12:00");
   });
   test("cross-origin simple requests and preflights cannot record a visit", async () => {
     const { s, p } = await open();
@@ -421,7 +423,7 @@ describe("visits", () => {
       }),
     );
     expect(preflight.headers.has("access-control-allow-origin")).toBe(false);
-    expect(s.get("lastSeen")?.slice(11, 16)).toBe("10:00");
+    expect(lastSeen(s).slice(11, 16)).toBe("10:00");
   });
   test("a page from before the update still says so once a minute, and hears what came of it", async () => {
     const { s, p } = await open();
@@ -583,7 +585,7 @@ describe("the dispatcher's connection", () => {
     const app = serve(s, { pollMs: 5000 });
     const waiting = poll(app);
     await settle();
-    s.addRun({ kind: "custom", on: null, title: "x", brief: "x" });
+    s.first.addRun({ kind: "custom", on: null, title: "x", brief: "x" });
     expect(((await waiting) as { jobs: unknown[] }).jobs).toHaveLength(1);
   });
   test("overlapping polls only receive jobs their version supports", async () => {
@@ -593,9 +595,9 @@ describe("the dispatcher's connection", () => {
     await settle();
     const current = poll(app, 3);
     await settle();
-    const run = s.addRun({ kind: "work", on: "web#1", title: "x", brief: "x" });
-    s.updateRun(run.id, { state: "working" });
-    s.assign(run);
+    const run = s.first.addRun({ kind: "work", on: "web#1", title: "x", brief: "x" });
+    s.first.updateRun(run.id, { state: "working" });
+    s.first.assign(run);
     expect(await older).toMatchObject({ jobs: [] });
     expect(await current).toMatchObject({ jobs: [{ type: "assign" }] });
   });
@@ -611,7 +613,7 @@ describe("the dispatcher's connection", () => {
     const readyRemove = spyOn(ready.signal, "removeEventListener");
     const waiting = app(ready);
     await settle();
-    s.addRun({ kind: "custom", on: null, title: "x", brief: "x" });
+    s.first.addRun({ kind: "custom", on: null, title: "x", brief: "x" });
     await waiting;
     expect(readyRemove).toHaveBeenCalledWith("abort", expect.any(Function));
     const aborted = new Request(ready.url, { signal: AbortSignal.abort() });
@@ -783,7 +785,7 @@ describe("the page's recovery", () => {
     }
   });
   test("a failed save clears the old offline copy and keeps the accepted tag", async () => {
-    const b = await browser(JSON.stringify(store().world()), { write: true });
+    const b = await browser(JSON.stringify(store().first.world()), { write: true });
     try {
       b.online();
       b.start();
@@ -814,7 +816,7 @@ describe("the page's recovery", () => {
     }
   });
   test("a previous saved world stays readable offline, even when its server clock was ahead", async () => {
-    const w = store().world();
+    const w = store().first.world();
     w.dispatcher = { old: false, at: new Date(Date.now() + 36e5).toISOString() };
     const b = await browser(JSON.stringify(w));
     try {
@@ -825,7 +827,7 @@ describe("the page's recovery", () => {
       b.stop();
     }
   });
-  for (const cached of ["{", JSON.stringify({ ...store().world(), dispatcher: null })])
+  for (const cached of ["{", JSON.stringify({ ...store().first.world(), dispatcher: null })])
     test(`an invalid offline copy is discarded before applying it (${cached.length} bytes)`, async () => {
       const b = await browser(cached);
       try {

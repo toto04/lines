@@ -1,3 +1,4 @@
+import type { Role } from "../src/server/auth";
 import type { Layout } from "../src/server/layout";
 import { LATEST, type RawIssue, type RawPull, type RawReview } from "../src/server/raw";
 import { Store } from "../src/server/store";
@@ -171,10 +172,15 @@ export const LAYOUT: Layout = {
 
 export function store(...raw: (RawIssue | RawPull)[]) {
   const s = new Store(":memory:", SETTINGS);
-  s.set("box", "Naydra");
+  s.db.query("INSERT INTO boxes(owner,name) VALUES(?,'Naydra')").run(s.first.id);
   s.set("layout", JSON.stringify(LAYOUT));
   // Tests start without the imported to-dos.
   s.db.run("DELETE FROM tasks");
   s.saveRaw(raw);
   return s;
 }
+/** The version of the dispatcher on somebody's box, without its asking for work. */
+export const dispatcher = (s: Store, version: string, my = s.first) =>
+  s.db.query("INSERT INTO boxes(owner,version) VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET version=excluded.version").run(my.id, version);
+/** Lets every request in as the first person. */
+export const signedIn = (s: Store, role: (req: Request) => Role) => async (req: Request) => ({ role: role(req), user: s.first.id });

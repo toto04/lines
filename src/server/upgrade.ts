@@ -9,6 +9,7 @@ import type { Layout } from "./layout";
 /** What the settings say. The upgrade only fills in what they leave out. */
 export interface Hints {
   org: string;
+  me: string;
 }
 type Step = (db: Database, h: Hints) => void;
 
@@ -80,8 +81,48 @@ function ownersIn(db: Database): Set<string> {
   return out;
 }
 
+/**
+ * Until version 2, all of it was one person's, and nothing said whose. Now they are the first account, and everything goes to
+ * them: runs, questions, notes, the queue, their own notes, when they were here, and the box.
+ */
+const owners: Step = (db, h) => {
+  // The tables that were missing have just been created as they should be.
+  const old = (table: string) => !db.query("SELECT 1 FROM pragma_table_info(?) WHERE name='owner'").get(table);
+  const kv = (k: string) => (db.query("SELECT v FROM kv WHERE k=?").get(k) as { v: string } | null)?.v ?? null;
+  const docs = ["runs", "questions", "notes", "outbox"].filter(old);
+  const own = old("mine");
+  const login = h.me || kv("me");
+  if (!login && [...docs, ...(own ? ["mine"] : [])].some((t) => db.query(`SELECT 1 FROM ${t} LIMIT 1`).get()))
+    throw new Error("LINES_ME is not set. It's your GitHub login: everything in this database becomes that person's.");
+  const id = `u${crypto.randomUUID().replaceAll("-", "").slice(0, 10)}`;
+  // SQLite can't add a column that must have a value. The order of the rows decides between two from the same millisecond.
+  for (const t of docs) {
+    db.run(`CREATE TABLE new_${t}(id TEXT PRIMARY KEY, owner TEXT NOT NULL, created TEXT NOT NULL, json TEXT NOT NULL)`);
+    db.query(`INSERT INTO new_${t}(rowid,id,owner,created,json) SELECT rowid,id,?,created,json FROM ${t} ORDER BY rowid`).run(id);
+    db.run(`DROP TABLE ${t}`);
+    db.run(`ALTER TABLE new_${t} RENAME TO ${t}`);
+  }
+  if (own) {
+    db.run("CREATE TABLE new_mine(owner TEXT NOT NULL, key TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY(owner, key))");
+    db.query("INSERT INTO new_mine(owner,key,text) SELECT ?,key,text FROM mine ORDER BY rowid").run(id);
+    db.run("DROP TABLE mine");
+    db.run("ALTER TABLE new_mine RENAME TO mine");
+  }
+  // Without a login, only the setup has been here so far, and whoever finishes it gets the first account.
+  if (!login) return;
+  db.query("INSERT INTO users(id,login,admin,created,lastSeen,awaySince) VALUES(?,?,1,?,?,?)").run(
+    id,
+    login,
+    new Date().toISOString(),
+    kv("lastSeen"),
+    kv("awaySince"),
+  );
+  db.query("INSERT INTO boxes(owner,name,version,at) VALUES(?,?,?,?)").run(id, kv("box"), kv("dispatcherV"), kv("dispatcherAt"));
+  db.run("DELETE FROM kv WHERE k IN ('lastSeen','awaySince','box','dispatcherV','dispatcherAt')");
+};
+
 /** Only ever add to the end. */
-const STEPS: Step[] = [names];
+const STEPS: Step[] = [names, owners];
 
 /** Saves the copy, if there is something to save. */
 function prepare(db: Database, path: string): { from: number; copy: string | null } {

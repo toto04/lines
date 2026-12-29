@@ -9,7 +9,7 @@ import { follow, followTick } from "../src/server/follow";
 import { Store } from "../src/server/store";
 import { rabbitTick } from "../src/server/sync";
 import type { Note, Question, Run, Task } from "../src/shared/types";
-import { issue, pull, store } from "./helpers";
+import { dispatcher, issue, pull, signedIn, store } from "./helpers";
 
 /** Past every limit there is. */
 const MANY = 700;
@@ -75,17 +75,23 @@ const note = (id: string, n: number, o: Partial<Note> = {}): Note => ({
   ...o,
 });
 type Doc = { id: string; created: string };
-const write = (db: Database, table: string, ...docs: Doc[]) =>
+/** They belong to the first person, if the table says whose they are. */
+const write = (db: Database, table: string, ...docs: Doc[]) => {
+  const owned = !!db.query("SELECT 1 FROM pragma_table_info(?) WHERE name='owner'").get(table);
+  const sql = owned
+    ? `INSERT INTO ${table}(id,created,json,owner) SELECT ?,?,?,id FROM users ORDER BY created LIMIT 1`
+    : `INSERT INTO ${table}(id,created,json) VALUES(?,?,?)`;
   db.transaction(() => {
-    for (const d of docs) db.query(`INSERT INTO ${table} VALUES(?,?,?)`).run(d.id, d.created, JSON.stringify(d));
+    for (const d of docs) db.query(sql).run(d.id, d.created, JSON.stringify(d));
   })();
+};
 const later = <T>(make: (id: string, n: number) => T, n = MANY) => Array.from({ length: n }, (_, i) => make(`new${i}`, 1000 + i));
 const ids = (l: { id: string }[]) => l.map((x) => x.id);
 
 const app = (s: Store) => {
   const handle = createApp({
     store: s,
-    auth: async (r) => (/dispatch|mcp/.test(r.url) ? "agent" : "user"),
+    auth: signedIn(s, (r) => (/dispatch|mcp/.test(r.url) ? "agent" : "user")),
     poke: () => {},
     look: async () => {},
     dist: "/no",
@@ -128,8 +134,8 @@ describe("an old run that isn't over", () => {
       run("works", 1, { kind: "work", on: "web#2", state: "working", thread: "th" }),
       ...later(run),
     );
-    expect(ids(s.activeRuns()).sort()).toEqual(["waits", "works"]);
-    expect(ids(s.world().runs)).toContain("works");
+    expect(ids(s.first.activeRuns()).sort()).toEqual(["waits", "works"]);
+    expect(ids(s.first.world().runs)).toContain("works");
     const { body } = await app(s)("GET", "dispatch/poll?v=3");
     expect(body.jobs.map((j) => j.run)).toEqual(["waits"]);
     expect(body.watch.map((w) => w.run)).toEqual(["works"]);
@@ -162,7 +168,7 @@ describe("what is over", () => {
       run("closed", 4, { kind: "work", on: "web#3" }),
       ...later(run),
     );
-    const m = s.model();
+    const m = s.first.model();
     expect(ids(m.w.runs.slice(-4))).toEqual(["asked", "wrote", "gaveBack", "first"]);
     expect(m.gaveBack("web#1")?.id).toBe("gaveBack");
     expect(m.board().todo.find((d) => d.key === "web#1")).toMatchObject({ verb: "Still yours?" });
@@ -171,9 +177,9 @@ describe("what is over", () => {
     const s = store();
     write(s.db, "tasks", task("choose", 0, { state: "todo" }));
     write(s.db, "runs", run("prepared", 0, { kind: "prepare", on: "task:choose" }), ...later(run));
-    expect(ids(s.model().runsOn("task:choose"))).toEqual(["prepared"]);
-    s.updateTask("choose", { state: "done" });
-    expect(s.model().runsOn("task:choose")).toEqual([]);
+    expect(ids(s.first.model().runsOn("task:choose"))).toEqual(["prepared"]);
+    s.first.updateTask("choose", { state: "done" });
+    expect(s.first.model().runsOn("task:choose")).toEqual([]);
   });
   test("is limited, and the limit doesn't count what isn't", () => {
     const s = store();
@@ -181,7 +187,7 @@ describe("what is over", () => {
     write(s.db, "tasks", ...later(task));
     write(s.db, "questions", ...later(question));
     write(s.db, "notes", ...later(note));
-    const w = s.world();
+    const w = s.first.world();
     expect(w.runs.filter((r) => r.state === "working")).toHaveLength(MANY / 2);
     expect(w.runs.filter((r) => r.state === "reported")).toHaveLength(100);
     expect([w.tasks.length, w.questions.length, w.notes.length]).toEqual([500, 200, 300]);
@@ -194,14 +200,14 @@ describe("what is over", () => {
     const s = store();
     write(s.db, "runs", run("done", 0));
     write(s.db, "notes", ...later((id, n) => note(id, n, { run: "done" })));
-    expect(s.world().notes).toHaveLength(300);
+    expect(s.first.world().notes).toHaveLength(300);
   });
   test("CodeRabbit commands from the same moment go out in the order they were asked for", () => {
     const s = store(pull("web#1", {}), pull("web#2", {}));
     const waits = (id: string, on: string) => run(id, 1, { kind: "rabbit-trigger", on, state: "scheduled" });
     write(s.db, "runs", waits("first", "web#1"), waits("second", "web#2"));
-    rabbitTick(s);
-    expect([s.getRun("first").state, s.getRun("second").state]).toEqual(["queued", "scheduled"]);
+    rabbitTick(s.first);
+    expect([s.first.getRun("first").state, s.first.getRun("second").state]).toEqual(["queued", "scheduled"]);
   });
   test("an open PR doesn't get a second request for the same review after a long history", () => {
     const s = store(
@@ -220,9 +226,9 @@ describe("what is over", () => {
       }),
     );
     s.setTeam(["anna"]);
-    s.set("dispatcherV", "5");
+    dispatcher(s, "5");
     // The agent has to name the commit it pushed: without that, nobody is asked anyway.
-    const pushed = { sha: s.model().pull("web#2")?.head ?? "", from: at(3), until: at(5) };
+    const pushed = { sha: s.first.model().pull("web#2")?.head ?? "", from: at(3), until: at(5) };
     s.sync.at = new Date().toISOString();
     write(
       s.db,
@@ -234,27 +240,27 @@ describe("what is over", () => {
       run("other-fix", 1000, { kind: "look-after", pr: "web#2", ended: at(5), pushed }),
     );
     expect(
-      s
+      s.first
         .model()
         .board()
         .todo.find((d) => d.key === "web#2")?.verb,
     ).toBe("Ask again");
-    followTick(s);
-    expect(s.activeRuns()).toEqual([]);
+    followTick(s.first);
+    expect(s.first.activeRuns()).toEqual([]);
     s.db.query("DELETE FROM runs WHERE id=?").run("asked");
-    followTick(s);
-    expect(s.activeRuns()).toMatchObject([{ kind: "ask-review", on: "web#2", brief: "anna" }]);
+    followTick(s.first);
+    expect(s.first.activeRuns()).toMatchObject([{ kind: "ask-review", on: "web#2", brief: "anna" }]);
   });
   test("isn't read again each time somebody asks who is active", () => {
     const s = store();
     write(s.db, "runs", run("works", 0, { state: "working" }), ...later(run));
     const parse = spyOn(JSON, "parse");
     try {
-      s.activeRuns();
+      s.first.activeRuns();
       expect(parse).toHaveBeenCalledTimes(1);
       parse.mockClear();
       // Nothing here is about a pull request or an issue, so the tick has only the run that works to look at.
-      followTick(s);
+      followTick(s.first);
       expect(parse.mock.calls.filter(([j]) => String(j).includes('"new0"'))).toEqual([]);
     } finally {
       parse.mockRestore();
@@ -266,35 +272,31 @@ test("SQLite finds what is open by its index, without going through the rest", (
   const s = store(pull("web#1", { state: "MERGED" }));
   write(s.db, "runs", run("done", 0, { pr: "web#1", thread: "th" }), ...later(run));
   const query = spyOn(s.db, "query");
-  s.activeRuns();
-  s.world();
-  s.unsettled();
-  s.hasQuestion("done");
+  s.first.activeRuns();
+  s.first.world();
+  s.first.unsettled();
+  s.first.hasQuestion("done");
   const asked = [...new Set(query.mock.calls.map(([sql]) => sql))].filter((sql) =>
     /(?:FROM|SCAN) (?:tasks|runs|questions|notes)\b/.test(sql),
   );
   query.mockRestore();
   const plan = asked
     .flatMap((sql) => {
-      const bindings = sql.includes("?3")
-        ? [100, '["web#1"]', '["done"]']
-        : sql.includes("?1")
-          ? [100]
-          : sql.includes("?")
-            ? ['["web#1"]']
-            : [];
-      return s.db.query(`EXPLAIN QUERY PLAN ${sql}`).all(...bindings);
+      const last = Math.max(1, ...[...sql.matchAll(/\?(\d+)/g)].map((m) => Number(m[1])));
+      return s.db.query(`EXPLAIN QUERY PLAN ${sql}`).all(...(sql.includes("?") ? Array(last).fill("[]") : []));
     })
     .map((r) => (r as { detail: string }).detail);
-  for (const [t, open, over] of [
-    ["tasks", "open", "over"],
-    ["runs", "active", "inactive"],
-    ["questions", "unanswered_run", "answered"],
-  ]) {
-    expect(plan).toContain(`SCAN ${t} USING INDEX ${t}_${open}`);
-    expect(plan).toContain(`SCAN ${t} USING INDEX ${t}_${over}`);
-    expect(plan).not.toContain(`SCAN ${t}`);
-  }
+  for (const how of [
+    "SCAN tasks USING INDEX tasks_open",
+    "SCAN tasks USING INDEX tasks_over",
+    "SEARCH runs USING INDEX runs_active (owner=?)",
+    "SEARCH runs USING INDEX runs_inactive (owner=?)",
+    "SCAN questions USING INDEX questions_unanswered_run",
+    "SEARCH questions USING INDEX questions_answered (owner=?)",
+    "SEARCH notes USING COVERING INDEX notes_created (owner=?)",
+  ])
+    expect(plan).toContain(how);
+  for (const t of ["tasks", "runs", "questions", "notes"]) expect(plan).not.toContain(`SCAN ${t}`);
   for (const index of ["runs_on", "runs_pr", "runs_thread", "runs_unsettled_target", "notes_on", "notes_run", "questions_unanswered_run"])
     expect(plan.some((detail) => detail.includes(`USING INDEX ${index} (`))).toBe(true);
 });
@@ -309,7 +311,7 @@ describe("the oldest", () => {
       task("asked", 1, { state: "asked", who: "anna" }),
       ...later(task),
     );
-    const m = s.model();
+    const m = s.first.model();
     expect(m.board().todo.map((d) => d.key)).toEqual(["task:decide"]);
     expect(m.board().wait.map((d) => d.key)).toEqual(["task:asked"]);
     expect(m.issue("web#1") && m.state(m.issue("web#1") as never)).toBe("blocked");
@@ -317,7 +319,7 @@ describe("the oldest", () => {
     expect((await todo(s, "Something else")).isError).toBeUndefined();
     s.db.run("DELETE FROM tasks WHERE json_extract(json,'$.title')='Something else'");
     expect((await app(s)("POST", "tasks/decide", { state: "done" })).status).toBe(200);
-    expect(s.model().board().todo).toEqual([]);
+    expect(s.first.model().board().todo).toEqual([]);
   });
   test("question is shown, and its run goes on only when all of its questions have an answer", async () => {
     const s = store();
@@ -329,37 +331,37 @@ describe("the oldest", () => {
       question("two", 1, { run: "asks", answer: null }),
       ...later(question),
     );
-    expect(s.model().board().todo).toMatchObject([{ key: "run:asks", why: "two" }]);
+    expect(s.first.model().board().todo).toMatchObject([{ key: "run:asks", why: "two" }]);
     await app(s)("POST", "questions/two/answer", { text: "Yes" });
-    expect(s.getRun("asks").state).toBe("question");
-    expect(s.model().board().todo).toMatchObject([{ key: "run:asks", why: "one" }]);
+    expect(s.first.getRun("asks").state).toBe("question");
+    expect(s.first.model().board().todo).toMatchObject([{ key: "run:asks", why: "one" }]);
     await app(s)("POST", "questions/one/answer", { text: "Yes" });
-    expect(s.getRun("asks").state).toBe("working");
+    expect(s.first.getRun("asks").state).toBe("working");
   });
   test("question is taken back with its run", () => {
     const s = store();
     write(s.db, "runs", run("asks", 0, { state: "question" }));
     write(s.db, "questions", question("one", 0, { run: "asks", answer: null }), ...later(question));
-    s.cancelRun("asks");
-    expect(s.getQuestion("one").answer).toBe("(cancelled)");
+    s.first.cancelRun("asks");
+    expect(s.first.getQuestion("one").answer).toBe("(cancelled)");
   });
   test("question and its run are still actionable if the run has since reported", async () => {
     const s = store();
-    const r = s.addRun({ kind: "custom", on: null, title: "Task", brief: "x", state: "working", thread: "th", created: at(0) });
-    const q = s.ask(r, "Which option?", []);
-    s.report(r.id, { summary: "Unrelated report" });
+    const r = s.first.addRun({ kind: "custom", on: null, title: "Task", brief: "x", state: "working", thread: "th", created: at(0) });
+    const q = s.first.ask(r, "Which option?", []);
+    s.first.report(r.id, { summary: "Unrelated report" });
     write(s.db, "runs", ...later(run));
-    expect(s.activeRuns()).toEqual([]);
-    expect(s.model().board().todo).toMatchObject([{ key: `run:${r.id}`, why: "Which option?" }]);
+    expect(s.first.activeRuns()).toEqual([]);
+    expect(s.first.model().board().todo).toMatchObject([{ key: `run:${r.id}`, why: "Which option?" }]);
     expect((await app(s)("POST", `questions/${q.id}/answer`, { text: "Yes" })).status).toBe(200);
-    expect(s.model().board().todo).toEqual([]);
+    expect(s.first.model().board().todo).toEqual([]);
   });
   test("an unanswered question left by an older cancellation stays off the board", () => {
     const s = store();
     write(s.db, "runs", run("cancelled", MANY + 1001, { state: "cancelled" }), ...later(run));
     write(s.db, "questions", question("one", 0, { run: "cancelled", answer: null }), ...later(question));
-    expect(s.world().questions.some((q) => q.id === "one")).toBe(true);
-    expect(s.model().board().todo).toEqual([]);
+    expect(s.first.world().questions.some((q) => q.id === "one")).toBe(true);
+    expect(s.first.model().board().todo).toEqual([]);
   });
   test("note stays with what is open and with the agent that works", () => {
     const s = store(issue("web#1"), issue("web#2", { open: false }));
@@ -372,14 +374,14 @@ describe("the oldest", () => {
       note("progress", 2, { run: "works" }),
       ...later(note),
     );
-    expect(ids(s.world().notes.slice(300))).toEqual(["progress", "open"]);
+    expect(ids(s.first.world().notes.slice(300))).toEqual(["progress", "open"]);
   });
   test("job for Naydra goes out first, and none is left behind", () => {
     const s = store();
     const job = (id: string, n: number) => ({ id, run: "r", thread: "th", type: "say", text: id, created: at(n) });
     write(s.db, "outbox", job("oldest", 0), ...later(job));
-    expect(s.outbox()).toHaveLength(MANY + 1);
-    expect(s.outbox()[0]?.id).toBe("oldest");
+    expect(s.first.outbox()).toHaveLength(MANY + 1);
+    expect(s.first.outbox()[0]?.id).toBe("oldest");
   });
   test("poll discards old answers to cancelled runs and wakes for long-closed PRs", async () => {
     const old = new Date(Date.now() - 90 * 864e5).toISOString();
@@ -405,8 +407,8 @@ describe("the oldest", () => {
     );
     const { body } = await app(s)("GET", "dispatch/poll?v=3");
     expect(body.jobs.filter((j) => j.type !== "settle").map((j) => j.id)).toEqual(["first", "second", ...ids(later(job))]);
-    expect(s.getRun("merged").state).toBe("reported");
-    expect(s.outbox().map((j) => j.id)).not.toContain("old-answer");
+    expect(s.first.getRun("merged").state).toBe("reported");
+    expect(s.first.outbox().map((j) => j.id)).not.toContain("old-answer");
   });
 });
 
@@ -415,8 +417,8 @@ describe("an old run whose agent is done", () => {
     const s = store(pull("web#5", { author: "me", branch: "lines/slow" }));
     s.sync.at = new Date().toISOString();
     write(s.db, "runs", run("slow", 0, { kind: "work", thread: "th", follow: follow("author") }), ...later(run));
-    followTick(s);
-    expect(s.getRun("slow")).toMatchObject({ pr: "web#5", state: "watching" });
+    followTick(s.first);
+    expect(s.first.getRun("slow")).toMatchObject({ pr: "web#5", state: "watching" });
   });
   test("still has its thread settled when its issue is closed, and brought back by a new message", () => {
     const s = store(issue("web#1"), pull("web#2", { author: "me" }));
@@ -428,15 +430,15 @@ describe("an old run whose agent is done", () => {
       run("looks", 2, { kind: "look-after", on: "web#2", pr: "web#2", thread: "b", state: "watching", follow: follow("author") }),
       ...later(run),
     );
-    followTick(s);
-    expect(s.outbox()).toEqual([]);
+    followTick(s.first);
+    expect(s.first.outbox()).toEqual([]);
     s.saveRaw([issue("web#1", { open: false })]);
-    followTick(s);
-    followTick(s);
-    expect(s.outbox()).toMatchObject([{ type: "settle", thread: "a" }]);
-    expect(s.getRun("done").settled).toBeTruthy();
-    s.wake("looks", follow("author"), "News.");
-    expect(s.getRun("wrote").settled).toBeNull();
+    followTick(s.first);
+    followTick(s.first);
+    expect(s.first.outbox()).toMatchObject([{ type: "settle", thread: "a" }]);
+    expect(s.first.getRun("done").settled).toBeTruthy();
+    s.first.wake("looks", follow("author"), "News.");
+    expect(s.first.getRun("wrote").settled).toBeNull();
   });
   test("old closed work drains three threads per poll and leaves open, active and unknown work alone", async () => {
     const old = new Date(Date.now() - 90 * 864e5).toISOString();
@@ -468,17 +470,17 @@ describe("an old run whose agent is done", () => {
       }
     }
     expect(settled.sort()).toEqual(threads);
-    expect(s.outbox()).toEqual([]);
+    expect(s.first.outbox()).toEqual([]);
   });
   test("a pending settlement is withdrawn when work reopens and can be queued again after closure", async () => {
     const s = store(pull("web#1", { state: "CLOSED" }));
     write(s.db, "runs", run("done", 0, { thread: "th", pr: "web#1" }), ...later(run));
     const call = app(s);
     expect((await call("GET", "dispatch/poll?v=2")).body.jobs).toEqual([]);
-    expect(s.outbox()).toMatchObject([{ type: "settle", thread: "th" }]);
+    expect(s.first.outbox()).toMatchObject([{ type: "settle", thread: "th" }]);
     s.saveRaw([pull("web#1")]);
     expect((await call("GET", "dispatch/poll?v=3")).body.jobs).toEqual([]);
-    expect(s.outbox()).toEqual([]);
+    expect(s.first.outbox()).toEqual([]);
     s.saveRaw([pull("web#1", { state: "CLOSED" })]);
     expect((await call("GET", "dispatch/poll?v=3")).body.jobs).toMatchObject([{ type: "settle", thread: "th" }]);
   });
@@ -493,8 +495,8 @@ describe("an old run whose agent is done", () => {
     );
     // The old server marked only the newer run. The user may since have brought the thread back in T3 Code.
     expect((await app(s)("GET", "dispatch/poll?v=3")).body.jobs).toEqual([]);
-    expect(s.getRun("first").settled).toBe(at(2001));
-    expect(s.unsettled()).toEqual([]);
+    expect(s.first.getRun("first").settled).toBe(at(2001));
+    expect(s.first.unsettled()).toEqual([]);
   });
 });
 
@@ -519,8 +521,8 @@ describe("a database from before", () => {
     // Twice, because the second start finds what the first one added.
     for (let i = 0; i < 2; i++) {
       const s = new Store(path, { me: "me" });
-      const w = s.world();
-      expect(ids(s.activeRuns())).toEqual(["works"]);
+      const w = s.first.world();
+      expect(ids(s.first.activeRuns())).toEqual(["works"]);
       expect(ids(w.runs)).not.toContain("missing-state");
       expect(ids(w.tasks.filter((t) => t.state !== "done"))).toEqual(["decide"]);
       expect(ids(w.questions.filter((q) => !q.answer))).toEqual(["one"]);

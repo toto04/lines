@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { join, normalize } from "node:path";
 import { z } from "zod";
 import { Denied } from "./auth";
-import { Conflict, NotFound } from "./store";
+import { Conflict, NotFound } from "./errors";
 
 export const json = (v: unknown, status = 200, headers: Record<string, string> = {}) =>
   Response.json(v, { status, headers: { "cache-control": "no-store", ...headers } });

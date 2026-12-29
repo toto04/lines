@@ -1,0 +1,486 @@
+/**
+ * Two people on one Lines. Every private field of one of them carries a mark, and then the other asks for everything there is.
+ * A route, a tool or a table that this file doesn't know makes it fail: whoever adds one has to say here whose it is.
+ */
+import { Database } from "bun:sqlite";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createApp, type Job, ROUTES } from "../src/server/app";
+import type { Role } from "../src/server/auth";
+import { OWNED } from "../src/server/docs";
+import { follow, followTick } from "../src/server/follow";
+import type { Person } from "../src/server/person";
+import { Store } from "../src/server/store";
+import type { Note, Question, Run, World } from "../src/shared/types";
+import { dispatcher, issue, pull, SETTINGS, store } from "./helpers";
+
+/** Is in everything that only the first person may read. */
+const MARK = "zq";
+type Send = { method?: string; body?: unknown; role?: Role };
+
+/** Lines, as this person's browser, box and agents see it. */
+function as(s: Store, my: Person) {
+  let role: Role = "user";
+  const app = createApp({
+    store: s,
+    auth: async () => ({ role, user: my.id }),
+    poke: () => {},
+    look: async () => {},
+    dist: "/no",
+    webhookSecret: "",
+    pollMs: 1,
+  });
+  const ask = async (path: string, o: Send = {}) => {
+    role = o.role ?? "user";
+    const gone = new AbortController();
+    const res = await app(
+      new Request(`http://x${path}`, {
+        method: o.method ?? (o.body ? "POST" : "GET"),
+        headers: { "x-lines": "1", "content-type": "application/json", accept: "application/json, text/event-stream" },
+        body: o.body ? JSON.stringify(o.body) : undefined,
+        signal: gone.signal,
+      }),
+    );
+    const headers = JSON.stringify([...res.headers]);
+    // The stream never ends, and all it ever says is in its first words.
+    if (res.headers.get("content-type") === "text/event-stream") {
+      const r = res.body?.getReader();
+      const text = [await r?.read(), await r?.read()].map((x) => new TextDecoder().decode(x?.value)).join("");
+      gone.abort();
+      return { status: res.status, headers, text };
+    }
+    const bytes = await res.arrayBuffer();
+    const zip = res.headers.get("content-encoding") === "gzip";
+    return { status: res.status, headers, text: new TextDecoder().decode(zip ? Bun.gunzipSync(bytes) : bytes) };
+  };
+  const rpc = (method: string, params: unknown = {}) => ask("/mcp", { role: "agent", body: { jsonrpc: "2.0", id: 1, method, params } });
+  const tool = async (name: string, args: unknown) => {
+    const { result } = JSON.parse((await rpc("tools/call", { name, arguments: args })).text);
+    return { text: result.content[0].text as string, error: !!result.isError };
+  };
+  return { ask, rpc, tool };
+}
+
+/** `Required`, so that a new field doesn't compile until it's here too. */
+const run = (id: string, o: Partial<Run> = {}): Required<Run> => ({
+  id,
+  kind: "work",
+  on: "web#1",
+  title: `${MARK} title`,
+  brief: `${MARK} brief`,
+  state: "reported",
+  notBefore: null,
+  was: { brief: `${MARK} was`, follow: follow("author", { nudge: `${MARK} nudge` }) },
+  thread: `${MARK}-thread`,
+  link: `https://t3.example/${MARK}`,
+  waiting: true,
+  pr: "web#2",
+  follow: follow("author", { nudge: `${MARK} nudge`, failed: `${MARK} failed` }),
+  summary: `${MARK} summary`,
+  links: [{ label: `${MARK} label`, url: `https://example.org/${MARK}` }],
+  error: `${MARK} error`,
+  seen: false,
+  settled: `${MARK} settled`,
+  woken: `${MARK} woken`,
+  ended: `${MARK} ended`,
+  tried: null,
+  tries: 0,
+  posted: `${MARK} posted`,
+  priorComments: [`${MARK} comment`],
+  unsure: false,
+  reviewRound: { head: `${MARK} head`, from: `${MARK} from` },
+  pushed: { sha: `${MARK} sha`, from: `${MARK} from`, until: `${MARK} until` },
+  reviewRequest: { head: `${MARK} head`, at: `${MARK} at` },
+  kept: `${MARK} kept`,
+  created: new Date().toISOString(),
+  updated: new Date().toISOString(),
+  ...o,
+});
+const question = (id: string, o: Partial<Question> = {}): Required<Question> => ({
+  id,
+  run: `${MARK}-asks`,
+  on: "web#1",
+  text: `${MARK} question`,
+  options: [`${MARK} option`],
+  answer: null,
+  created: new Date().toISOString(),
+  ...o,
+});
+const note = (id: string): Required<Note> => ({
+  id,
+  run: `${MARK}-done`,
+  on: "web#1",
+  kind: "finding",
+  text: `${MARK} note`,
+  created: new Date().toISOString(),
+});
+
+/** Marco has something of everything, and Anna has just got her account. */
+function two() {
+  const s = store(issue("web#1"), issue("web#3"), pull("web#2", { author: "me" }), pull("web#4", { author: "anna" }), pull("web#5"));
+  s.setTeam(["me", "anna", "bruno"]);
+  const marco = s.first;
+  const anna = s.addUser("anna");
+  const write = (table: string, d: { id: string; created: string }) =>
+    s.db.query(`INSERT INTO ${table}(id,owner,created,json) VALUES(?,?,?,?)`).run(d.id, marco.id, d.created, JSON.stringify(d));
+  for (const [id, o] of Object.entries({
+    done: {},
+    asks: { state: "question", on: "web#3", pr: null },
+    works: { state: "working", kind: "custom", on: null, pr: null },
+    queued: { state: "queued", kind: "custom", on: null, pr: null, thread: null, was: undefined },
+    lost: { state: "working", kind: "custom", on: null, pr: null, thread: null, tried: new Date().toISOString() },
+    unsure: { state: "failed", kind: "ask-review", on: "web#5", unsure: true, tried: new Date().toISOString(), brief: `${MARK}-bruno` },
+  } as Record<string, Partial<Run>>))
+    write("runs", run(`${MARK}-${id}`, o));
+  write("questions", question(`${MARK}-open`));
+  write("questions", question(`${MARK}-answered`, { run: `${MARK}-done`, answer: `${MARK} answer` }));
+  write("notes", note(`${MARK}-note`));
+  write("outbox", {
+    id: `${MARK}-say`,
+    created: new Date().toISOString(),
+    ...{ run: `${MARK}-works`, thread: `${MARK}-thread`, type: "say", text: `${MARK} message` },
+  });
+  marco.note("web#1", `${MARK} my own words`);
+  marco.heard("5", Date.now(), { name: `${MARK} box` });
+  marco.seen(Date.parse("2001-02-03T04:05:06Z"));
+  marco.seen();
+  // Everybody sees these. Which of Marco's runs they come from is his.
+  const task = marco.addTask({
+    ...{ title: "Ask the board", why: "", detail: "", who: "You", kind: "hand", plan: "other", from: "web#1", gates: [] },
+    ...{ message: null, origin: "agent", run: `${MARK}-done` },
+  });
+  marco.putOrders([["web#2", "web#4"]], "both change it", false, `${MARK}-done`);
+  const order = marco.orders()[0]?.id as string;
+  return { s, marco, anna, task: task.id, order, his: as(s, marco), hers: as(s, anna) };
+}
+/** All rows that belong to somebody. */
+const rows = (s: Store, my: Person) =>
+  [...OWNED, "mine", "boxes"]
+    .map((t) => s.db.query(`SELECT * FROM ${t} WHERE owner=?`).all(my.id))
+    .concat([s.db.query("SELECT * FROM users WHERE id=?").all(my.id)]);
+/** The time that Marco was away counts as private too. */
+const leaks = (text: string) => text.includes(MARK) || text.includes("2001-02-03");
+
+describe("what one person has", () => {
+  test("is there for them, so that the marks mean something", async () => {
+    const { his } = two();
+    const w = JSON.parse((await his.ask("/api/world")).text) as World;
+    expect(w.runs.map((r) => r.id).sort()).toEqual(["asks", "done", "lost", "queued", "unsure", "works"].map((x) => `${MARK}-${x}`));
+    expect([w.questions.length, w.notes.length, w.mine["web#1"], w.box]).toEqual([2, 1, `${MARK} my own words`, `${MARK} box`]);
+    expect(w.awaySince).toBe("2001-02-03T04:05:06.000Z");
+    expect([w.tasks[0]?.run, w.orders?.[0]?.runs]).toEqual([`${MARK}-done`, [`${MARK}-done`]]);
+    const { jobs } = JSON.parse((await his.ask("/api/dispatch/poll?v=5", { role: "agent" })).text) as { jobs: Job[] };
+    expect(jobs.map((j) => j.type).sort()).toEqual(["ask-review", "find", "launch", "say"]);
+    expect((await his.tool("lines_context", { key: "web#1" })).text).toContain(`${MARK} note`);
+  });
+
+  test("never reaches anybody else through a route, and can't be touched through one", async () => {
+    const x = two();
+    const before = rows(x.s, x.marco);
+    /** What Anna sends to each route. With an id of Marco's in it, and then with one that never was: the answers have to agree. */
+    const ways: Record<keyof typeof ROUTES, (id: (what: string) => string) => [path: string, o?: Send][]> = {
+      "GET /api/widget": () => (["user", "agent", "widget"] as const).map((role) => ["/api/widget", { role }]),
+      // Each of its tools has a test of its own below.
+      "POST /mcp": () => [["/mcp", { role: "agent", body: { jsonrpc: "2.0", id: 1, method: "tools/list" } }]],
+      "GET /api/dispatch/poll": () => ["1", "3", "5"].map((v) => [`/api/dispatch/poll?v=${v}`, { role: "agent" }]),
+      "POST /api/dispatch/attempt": (id) =>
+        ["say", "queued", "unsure"].map((i) => ["/api/dispatch/attempt", { role: "agent", body: { id: id(i) } }]),
+      "POST /api/dispatch/sent": (id) =>
+        [{}, { busy: true }, { error: "No" }, { unclear: "later" }, { unclear: "never" }].flatMap((how) =>
+          ["say", "queued", "lost"].map((i): [string, Send] => ["/api/dispatch/sent", { role: "agent", body: { id: id(i), ...how } }]),
+        ),
+      "POST /api/dispatch/update": (id) =>
+        [{ state: "working", thread: "th" }, { state: "reported", summary: "Done." }, { state: "failed", error: "No" }, {}].map((p) => [
+          "/api/dispatch/update",
+          { role: "agent", body: { run: id("works"), ...p } },
+        ]),
+      "GET /api/world": () => [["/api/world"]],
+      "GET /api/events": () => [["/api/events"]],
+      "GET /api/status": () => [["/api/status"]],
+      "POST /api/seen": () => [["/api/seen", { method: "POST" }]],
+      "POST /api/sync": () => [["/api/sync", { method: "POST" }]],
+      // The same issue and pull requests that Marco's agents are on.
+      "POST /api/runs": () =>
+        [
+          { kind: "work", on: "web#1", brief: "Go" },
+          { kind: "review", on: "web#2", brief: "Look" },
+          { kind: "look-after", on: "web#4" },
+          { kind: "rabbit-trigger", on: "web#5" },
+          { kind: "custom", on: null, brief: "Hello" },
+        ].map((body) => ["/api/runs", { body }]),
+      "POST /api/runs/:id/cancel": (id) => [[`/api/runs/${id("works")}/cancel`, { method: "POST" }]],
+      "POST /api/runs/:id/seen": (id) => [[`/api/runs/${id("done")}/seen`, { method: "POST" }]],
+      "POST /api/runs/:id/keep": (id) => [[`/api/runs/${id("done")}/keep`, { method: "POST" }]],
+      "POST /api/runs/:id/watch": (id) => [true, false].map((on) => [`/api/runs/${id("done")}/watch`, { body: { on } }]),
+      "POST /api/tasks": () => [["/api/tasks", { body: { title: "Mine too", from: "web#1" } }]],
+      "POST /api/tasks/:id": () => [[`/api/tasks/${x.task}`, { body: { state: "asked" } }]],
+      "POST /api/orders/:id": () => [true, false].map((ignored) => [`/api/orders/${x.order}`, { body: { ignored } }]),
+      "POST /api/questions/:id/answer": (id) =>
+        ["open", "answered"].map((i) => [`/api/questions/${id(i)}/answer`, { body: { text: "Yes" } }]),
+      "PUT /api/mine": () => [["/api/mine", { method: "PUT", body: { key: "web#1", text: "My words" } }]],
+    };
+    expect(Object.keys(ways).sort()).toEqual(Object.keys(ROUTES).sort());
+    for (const [route, how] of Object.entries(ways)) {
+      const real = how((i) => `${MARK}-${i}`);
+      const none = how((i) => `none-${i}`);
+      for (const [n, [path, o]] of real.entries()) {
+        const got = await x.hers.ask(path, o);
+        const [otherPath, other] = none[n] as [string, Send?];
+        const names = route.includes("dispatch/") || /\/(runs|questions)\/:id/.test(route);
+        if (names && !route.startsWith("GET")) {
+          const same = await x.hers.ask(otherPath, other);
+          expect([route, got.status, got.text.replaceAll(`${MARK}-`, "none-")]).toEqual([route, same.status, same.text]);
+        } else expect([route, leaks(got.text + got.headers)]).toEqual([route, false]);
+        // A route that isn't there has nothing to leak, and proves nothing.
+        if (!names && route !== "GET /api/status") expect([route, got.status < 400]).toEqual([route, true]);
+      }
+    }
+    expect(rows(x.s, x.marco)).toEqual(before);
+    // What she did is hers alone.
+    expect(x.anna.world().mine).toEqual({ "web#1": "My words" });
+    expect(x.marco.world().runs.some((r) => r.title === "Hello")).toBe(false);
+  });
+
+  test("never reaches anybody else's agent, and can't be touched by one", async () => {
+    const x = two();
+    const before = rows(x.s, x.marco);
+    const run = `${MARK}-works`;
+    const summary = "Done with all of it.";
+    const text = "A fact worth keeping";
+    const ways: Record<string, { with?: object[]; without?: object[] }> = {
+      lines_context: { without: [{}, ...["web#1", "web#2", "web#3", "web#4", "web#5"].map((key) => ({ key }))] },
+      lines_todo: {
+        with: [{ run, title: "Do it", who: "You", why: "" }],
+        without: [{ title: "Do that", who: "You", why: "", on: "web#1" }],
+      },
+      lines_update_todo: { without: [{ id: x.task, why: "Because" }] },
+      lines_merge_order: {
+        with: [{ run, order: ["web#4", "web#5"], why: "of this" }],
+        without: [
+          { order: ["web#2", "web#4"], why: "of that" },
+          { order: ["web#4", "web#2"], why: "of that" },
+        ],
+      },
+      lines_plan: { without: [{ plan: "web#1" }] },
+      lines_note: { with: [{ run, kind: "finding", text }], without: [{ on: "web#1", kind: "finding", text }] },
+      lines_ask: { with: [{ run, question: "Which one?" }] },
+      lines_answer: { with: [{ id: `${MARK}-open` }, { id: `${MARK}-answered` }] },
+      lines_report: { with: [{ run, summary }], without: [{ on: "web#1", summary, pr: "web#2" }] },
+    };
+    const tools = JSON.parse((await x.hers.rpc("tools/list")).text).result.tools as { name: string }[];
+    expect(Object.keys(ways).sort()).toEqual(tools.map((t) => t.name).sort());
+    for (const [name, how] of Object.entries(ways)) {
+      for (const args of how.with ?? []) {
+        const got = await x.hers.tool(name, args);
+        const same = await x.hers.tool(name, JSON.parse(JSON.stringify(args).replaceAll(`${MARK}-`, "none-")));
+        expect([name, got.error, got.text.replaceAll(`${MARK}-`, "none-")]).toEqual([name, true, same.text]);
+        expect(same.text).toContain("There is no");
+      }
+      for (const args of how.without ?? []) expect([name, leaks((await x.hers.tool(name, args)).text)]).toEqual([name, false]);
+    }
+    expect(rows(x.s, x.marco)).toEqual(before);
+    expect(leaks(JSON.stringify(x.anna.world()))).toBe(false);
+  });
+
+  test("says in every table whose it is, unless everybody shares it", () => {
+    const { s } = two();
+    const tables = (s.db.query("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]).map((t) => t.name);
+    const owned = tables.filter((t) => s.db.query("SELECT 1 FROM pragma_table_info(?) WHERE name='owner'").get(t));
+    // `users` has everybody, and a person only reads their own row. `kv` has the settings and the App's keys.
+    expect(tables.filter((t) => !owned.includes(t)).sort()).toEqual(["gh", "kv", "orders", "plans", "tasks", "users"]);
+  });
+});
+
+describe("side by side", () => {
+  const world = async (x: { ask: ReturnType<typeof as>["ask"] }) => JSON.parse((await x.ask("/api/world")).text) as World;
+
+  test("each sees the same work from where they are", async () => {
+    const { his, hers } = two();
+    const [a, b] = [await world(his), await world(hers)];
+    expect([a.me, b.me, b.box]).toEqual(["me", "anna", "your machine"]);
+    expect(b.items).toEqual(a.items);
+    expect(b.tasks.map((t) => t.title)).toEqual(["Ask the board"]);
+    expect([b.runs, b.questions, b.notes, b.mine]).toEqual([[], [], [], {}]);
+    expect(b.orders).toMatchObject([{ first: "web#2", next: "web#4", runs: [] }]);
+  });
+
+  test("a page never keeps the world of whoever was signed in before", async () => {
+    const { s, marco, anna } = two();
+    expect(marco.tag).not.toBe(anna.tag);
+    let who = marco;
+    const app = createApp({
+      store: s,
+      auth: async () => ({ role: "user" as const, user: who.id }),
+      ...{ poke: () => {}, look: async () => {}, dist: "/no", webhookSecret: "" },
+    });
+    const read = (tag = "") => app(new Request("http://x/api/world", { headers: { "if-none-match": tag } }));
+    const tag = (await read()).headers.get("etag") ?? "";
+    expect((await read(tag)).status).toBe(304);
+    who = anna;
+    expect((await read(tag)).status).toBe(200);
+  });
+
+  test("what only one of them sees is news for them alone, what everybody sees is news for both", () => {
+    const { marco, anna, task } = two();
+    const told = { marco: 0, anna: 0 };
+    marco.onNews(() => told.marco++);
+    anna.onNews(() => told.anna++);
+    const { tag } = anna;
+    marco.note("web#1", "Again");
+    marco.updateRun(`${MARK}-done`, { seen: true });
+    expect([told, anna.tag]).toEqual([{ marco: 2, anna: 0 }, tag]);
+    anna.updateTask(task, { state: "done" });
+    expect(told).toEqual({ marco: 3, anna: 1 });
+    expect(anna.tag).not.toBe(tag);
+  });
+
+  test("one's agents don't take the other's run back when they take back an order", () => {
+    const { marco, anna, order } = two();
+    anna.putOrders([["web#2", "web#4"]], "it breaks", true, null);
+    anna.ignoreOrder(order, true);
+    expect(marco.orders()[0]).toMatchObject({ ignored: true, must: true, runs: [`${MARK}-done`] });
+    anna.dropOrders([order]);
+    expect([marco.orders(), anna.orders()]).toEqual([[], []]);
+    // It's still ignored if somebody says it again.
+    marco.putOrders([["web#2", "web#4"]], "both change it", false, null);
+    expect(anna.orders()).toMatchObject([{ ignored: true }]);
+  });
+
+  test("each box gets its owner's jobs, and only the limits of its owner count", async () => {
+    const s = store(...Array.from({ length: 4 }, (_, i) => pull(`web#${i + 1}`, { author: "bruno" })));
+    const [marco, anna] = [s.first, s.addUser("anna")];
+    for (const my of [marco, anna]) dispatcher(s, "5", my);
+    // Three agents may be awake at once: Marco's are, and Anna's still wakes.
+    const watching = (my: Person, on: string) =>
+      my.addRun({
+        kind: "review",
+        on,
+        pr: on,
+        title: on,
+        brief: "Look",
+        state: "watching",
+        thread: `th-${my.login}-${on}`,
+        follow: follow("reviewer"),
+      });
+    for (const n of [1, 2, 3, 4]) watching(marco, `web#${n}`);
+    watching(anna, "web#4");
+    const poll = async (my: Person) => JSON.parse((await as(s, my).ask("/api/dispatch/poll?v=5", { role: "agent" })).text).jobs as Job[];
+    expect((await poll(marco)).map((j) => [j.type, j.thread?.slice(0, 6)])).toEqual(Array(3).fill(["wake", "th-me-"]));
+    const [job, ...more] = await poll(anna);
+    expect([job?.type, job?.thread, more]).toEqual(["wake", "th-anna-web#4", []]);
+    // Marco's box is off. Anna's agent goes on, and her pull requests are looked up under her name.
+    expect((await as(s, anna).ask("/api/dispatch/attempt", { role: "agent", body: { id: job?.id } })).text).toBe('{"go":true}');
+    await as(s, anna).ask("/api/dispatch/sent", { role: "agent", body: { id: job?.id } });
+    expect([anna.outbox(), marco.outbox().length]).toEqual([[], 3]);
+    const work = anna.addRun({ kind: "work", on: null, title: "x", brief: "x", state: "reported", thread: "th" });
+    s.saveRaw([pull("web#8", { author: "me", branch: `lines/${work.id}` }), pull("web#9", { author: "anna", branch: `lines/${work.id}` })]);
+    followTick(marco);
+    followTick(anna);
+    expect(anna.getRun(work.id).pr).toBe("web#9");
+  });
+});
+
+describe("a database from when there was only one person", () => {
+  const dir = mkdtempSync(join(tmpdir(), "lines-whose-"));
+  const log = spyOn(console, "log").mockImplementation(() => {});
+  afterAll(() => {
+    log.mockRestore();
+    rmSync(dir, { recursive: true });
+  });
+  const at = (n: number) => new Date(Date.UTC(2026, 0, 1) + n).toISOString();
+  /** As version 1 left it. */
+  function old(name: string, kv: Record<string, string> = { me: "me" }) {
+    const path = join(dir, name);
+    const db = new Database(path, { create: true });
+    db.run("CREATE TABLE gh(key TEXT PRIMARY KEY, json TEXT NOT NULL)");
+    db.run("CREATE TABLE kv(k TEXT PRIMARY KEY, v TEXT NOT NULL)");
+    db.run("CREATE TABLE mine(key TEXT PRIMARY KEY, text TEXT NOT NULL)");
+    for (const t of ["tasks", "runs", "questions", "notes", "outbox", "plans", "orders"])
+      db.run(`CREATE TABLE ${t}(id TEXT PRIMARY KEY, created TEXT NOT NULL, json TEXT NOT NULL)`);
+    db.run("CREATE INDEX runs_active ON runs(created) WHERE json_extract(json,'$.state') = 'working'");
+    db.run("CREATE INDEX notes_created ON notes(created)");
+    db.run("PRAGMA user_version=1");
+    for (const [k, v] of Object.entries({ org: "Acme", ...kv })) db.query("INSERT INTO kv VALUES(?,?)").run(k, v);
+    const write = (table: string, ...docs: { id: string; created: string }[]) => {
+      for (const d of docs) db.query(`INSERT INTO ${table} VALUES(?,?,?)`).run(d.id, d.created, JSON.stringify(d));
+    };
+    return { path, db, write };
+  }
+
+  test("is all theirs, and nothing is missing", () => {
+    const { path, db, write } = old("all.sqlite", {
+      ...{ me: "me", box: "Big Box", dispatcherV: "5", dispatcherAt: at(1), lastSeen: at(2), awaySince: at(3), fullAt: at(4) },
+    });
+    // Two from the same millisecond: the one that came later is the newer one.
+    const runs = ["b", "a", "c"].map((id) => run(id, { created: at(0) }));
+    write("runs", ...runs);
+    write("questions", question("q"));
+    write("notes", note("n"));
+    write("outbox", { ...{ id: "o", created: at(0) }, ...{ run: "a", thread: "th", type: "say", text: "Hi" } });
+    db.query("INSERT INTO mine VALUES('web#1','My words')").run();
+    db.close();
+    // The second start finds everything as the first one left it.
+    for (let i = 0; i < 2; i++) {
+      const s = new Store(path);
+      const my = s.first;
+      expect([my.login, my.admin, s.everybody().length]).toEqual(["me", true, 1]);
+      expect(my.runs()).toEqual([...runs].reverse());
+      const w = my.world();
+      expect([w.box, w.dispatcher.at, w.dispatcher.reviewEvidence, w.awaySince]).toEqual(["Big Box", at(1), true, at(3)]);
+      expect([w.questions, w.notes, w.mine]).toEqual([
+        [question("q", { created: w.questions[0]?.created })],
+        [note("n")].map((n) => ({ ...n, created: w.notes[0]?.created as string })),
+        { "web#1": "My words" },
+      ]);
+      expect(my.outbox()).toMatchObject([{ id: "o", text: "Hi" }]);
+      expect(s.db.query("SELECT lastSeen FROM users").get()).toEqual({ lastSeen: at(2) });
+      // The settings stay, and nothing of the person is left among them.
+      expect(["org", "me", "fullAt", "box", "dispatcherV", "dispatcherAt", "lastSeen", "awaySince"].map(s.get)).toEqual([
+        "Acme",
+        "me",
+        at(4),
+        ...Array(5).fill(null),
+      ]);
+      expect(s.db.query("SELECT sql FROM sqlite_master WHERE name='runs_active'").get()).toMatchObject({
+        sql: expect.stringContaining("runs(owner, created)"),
+      });
+      s.db.close();
+    }
+    const copy = new Database(`${path}.v1`);
+    expect(copy.query("SELECT count(*) AS n FROM runs").get()).toEqual({ n: 3 });
+    copy.close();
+  });
+  test("needs to know who that was, or it stays as it is", () => {
+    const { path, db, write } = old("whose.sqlite", {});
+    write("runs", run("a"));
+    db.close();
+    expect(() => new Store(path)).toThrow("LINES_ME is not set");
+    const s = new Store(path, { me: "marco" });
+    expect([s.first.login, s.first.getRun("a").id]).toEqual(["marco", "a"]);
+    s.db.close();
+  });
+  test("that is only half set up goes on with that", () => {
+    const { path, db } = old("setup.sqlite", {});
+    db.close();
+    const s = new Store(path, { me: "marco" });
+    expect([s.first.login, s.first.admin]).toEqual(["marco", true]);
+    s.db.close();
+  });
+  test("another login in the settings is the same person, unless somebody else has that one", () => {
+    const path = join(dir, "login.sqlite");
+    let s = new Store(path, SETTINGS);
+    const { id } = s.first;
+    s.first.note("web#1", "Mine");
+    const anna = s.addUser("anna").id;
+    s.db.close();
+    s = new Store(path, { me: "renamed" });
+    expect([s.first.id, s.first.login, s.first.world().mine]).toEqual([id, "renamed", { "web#1": "Mine" }]);
+    s.db.close();
+    s = new Store(path, { me: "Anna" });
+    expect([s.first.id, s.as(id).login, s.first.world().mine]).toEqual([anna, "renamed", {}]);
+    expect(() => s.as("nobody")).toThrow("There is no such account");
+    s.db.close();
+  });
+});

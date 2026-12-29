@@ -3,10 +3,10 @@ import { createApp } from "../src/server/app";
 import { derive, planCode, planName } from "../src/server/derive";
 import { type Raw, rawKey } from "../src/server/raw";
 import type { Store } from "../src/server/store";
-import { issue, LAYOUT, ORG, pull, store } from "./helpers";
+import { issue, LAYOUT, ORG, pull, signedIn, store } from "./helpers";
 
 const day = (n: number) => new Date(Date.now() - n * 864e5).toISOString();
-const plan = (s: Store, id: string) => s.model().plans.get(id);
+const plan = (s: Store, id: string) => s.first.model().plans.get(id);
 const homes = (raws: Raw[], team?: string[]) =>
   Object.fromEntries(derive(raws, { org: ORG, layout: LAYOUT, team }).items.map((i) => [i.key, i.plan]));
 
@@ -15,7 +15,7 @@ function agent(s: Store, github: Raw[] | "down" = []) {
   const looked: string[] = [];
   const app = createApp({
     store: s,
-    auth: async () => "agent",
+    auth: signedIn(s, () => "agent"),
     poke: () => {},
     look: async (k) => {
       looked.push(k);
@@ -94,7 +94,7 @@ describe("finished", () => {
     issue("web#3", { parent: "web#1", open: false, closed: day(10) }),
   ];
   test("means that nothing is open, whatever the plan issue says", () => {
-    const m = store(...done).model();
+    const m = store(...done).first.model();
     expect(m.finished("web-1")?.slice(0, 10)).toBe(day(10).slice(0, 10));
     expect(plan(store(...done), "web-1")?.rootOpen).toBe(true);
     expect(m.roads().over.map((x) => x.plan.id)).toEqual(["web-1"]);
@@ -108,15 +108,15 @@ describe("finished", () => {
       pull("web#5", { body: "Like web#2 did", state: "MERGED", merged: day(15) }),
       pull("web#6", { title: "feat(shop): spam", author: "stranger", fork: true }),
     ]);
-    const m = s.model();
+    const m = s.first.model();
     expect(m.finished("web-1")).not.toBeNull();
     // What was merged in the plan's own time still counts as its history.
     expect([m.pull("web#4")?.plan, m.pull("web#5")?.plan]).toEqual(["web", "web-1"]);
     s.saveRaw([pull("web#7", { body: "Follow-up to web#2" })]);
-    expect(s.model().finished("web-1")).toBeNull();
+    expect(s.first.model().finished("web-1")).toBeNull();
   });
   test("is news for whoever was away", () => {
-    const m = store(...done).model();
+    const m = store(...done).first.model();
     expect(m.since(day(30)).finished.map((x) => x.plan.name)).toEqual(["Shop"]);
     expect(m.since(day(5)).finished).toEqual([]);
   });
@@ -133,7 +133,7 @@ describe("lines_plan", () => {
     await set({ plan: "backend-306", code: "sw" });
     expect(plan(s, "backend-306")).toMatchObject({ name: "Feature switches", code: "SW", color: "mint" });
     s.saveRaw([pull("web#9", { title: "fix(flags): x" })]);
-    expect(s.model().pull("web#9")?.plan).toBe("backend-306");
+    expect(s.first.model().pull("web#9")?.plan).toBe("backend-306");
     await set({ plan: "backend#306", reset: true });
     expect(plan(s, "backend-306")).toMatchObject({ name: "Switches", color: "indigo" });
     // Only looking saves nothing.
@@ -178,13 +178,13 @@ describe("lines_plan", () => {
     const { set } = agent(s);
     await set({ plan: "backend#306", also: ["web#1"] });
     expect(plan(s, "web-1")).toBeUndefined();
-    expect(s.model().issue("web#2")?.plan).toBe("backend-306");
+    expect(s.first.model().issue("web#2")?.plan).toBe("backend-306");
     expect(plan(s, "backend-306")?.roots).toEqual(["backend#306", "web#1"]);
     // Either issue leads to the plan.
     await set({ plan: "web#1", name: "Both" });
     expect(plan(s, "backend-306")?.name).toBe("Both");
     await set({ plan: "backend#306", also: [] });
-    expect(s.model().issue("web#2")?.plan).toBe("web-1");
+    expect(s.first.model().issue("web#2")?.plan).toBe("web-1");
   });
   test("explains what can't work, and saves nothing then", async () => {
     const s = store(...switches, issue("admin#80", { subs: 1 }), issue("admin#81", { parent: "admin#80" }), pull("web#5"));
@@ -215,9 +215,9 @@ describe("lines_plan", () => {
 test("a to-do follows its issue into a new plan", () => {
   const s = store(issue("backend#307"));
   const t = { why: "x", detail: "", who: "You", kind: "hand", gates: [], message: null, origin: "you", run: null } as const;
-  s.addTask({ ...t, title: "Try it", plan: "platform", from: "backend#307", gates: [] });
+  s.first.addTask({ ...t, title: "Try it", plan: "platform", from: "backend#307", gates: [] });
   s.saveRaw(switches);
-  expect(s.model().w.tasks[0]?.plan).toBe("backend-306");
+  expect(s.first.model().w.tasks[0]?.plan).toBe("backend-306");
 });
 test("links are compared by themselves, because GitHub doesn't call a new one an update", () => {
   const s = store(...switches);

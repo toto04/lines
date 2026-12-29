@@ -6,10 +6,11 @@ import { z } from "zod";
 import type { SetupState } from "../shared/types";
 import { Denied, type Role } from "./auth";
 import type { Codes } from "./codes";
+import { Conflict } from "./errors";
 import { GitHubError } from "./github";
 import { BACK, CREATED, type GitHubApp, HOOK } from "./github-app";
 import { answered, file, json, ownPage, signedBody } from "./http";
-import { Conflict, type Kv } from "./store";
+import type { Kv } from "./store";
 
 export interface SetupOptions {
   kv: Kv;

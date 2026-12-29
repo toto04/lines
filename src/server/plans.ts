@@ -3,9 +3,10 @@ import { z } from "zod";
 import { age, type Model, plural } from "../shared/logic";
 import type { Key, Plan, PlanSetup } from "../shared/types";
 import { mentions, planId } from "./derive";
+import { Conflict, NotFound } from "./errors";
 import { COLORS, type ColorName } from "./layout";
+import type { Person } from "./person";
 import { type RawIssue, rawKey } from "./raw";
-import { Conflict, NotFound, type Store } from "./store";
 
 const KEY = /^[\w.-]+#\d+$/;
 const NAMES = Object.keys(COLORS) as [ColorName, ...ColorName[]];
@@ -46,15 +47,15 @@ export interface Target {
   stale: boolean;
 }
 
-const issueOf = (store: Store, k: Key): RawIssue => {
-  const r = store.raw(k);
+const issueOf = (my: Person, k: Key): RawIssue => {
+  const r = my.raw(k);
   if (!r) throw new NotFound(`${k} isn't in Lines. Check the repo name and number.`);
   if (r.__typename !== "Issue") throw new Conflict(`${k} is a pull request. A plan comes from an issue.`);
   return r;
 };
 const rootedAt = (m: Model, k: Key) => m.w.plans.find((p) => p.roots?.includes(k));
 
-export async function setUpPlan(store: Store, look: (root: Key) => Promise<void>, a: Input): Promise<Target> {
+export async function setUpPlan(my: Person, look: (root: Key) => Promise<void>, a: Input): Promise<Target> {
   const byKey = KEY.test(a.plan);
   let stale = false;
   const fresh = async (keys: Key[]) => {
@@ -64,7 +65,7 @@ export async function setUpPlan(store: Store, look: (root: Key) => Promise<void>
         stale = true;
       });
   };
-  const named = byKey ? undefined : store.model().plans.get(a.plan);
+  const named = byKey ? undefined : my.model().plans.get(a.plan);
   if (!byKey && !named) throw new NotFound(`There is no plan "${a.plan}". Use its roadmap issue, or an id from lines_context.`);
   if (named && !named.road)
     throw new Conflict(
@@ -72,10 +73,10 @@ export async function setUpPlan(store: Store, look: (root: Key) => Promise<void>
     );
   await fresh([...new Set([...(byKey ? [a.plan] : (named?.roots ?? [])), ...(a.also ?? [])])]);
 
-  const m = store.model();
+  const m = my.model();
   let plan = named;
   if (byKey) {
-    issueOf(store, a.plan);
+    issueOf(my, a.plan);
     plan = rootedAt(m, a.plan);
     const inside = m.issue(a.plan);
     const home = inside?.tree ? m.plans.get(inside.plan) : undefined;
@@ -85,7 +86,7 @@ export async function setUpPlan(store: Store, look: (root: Key) => Promise<void>
   const root = plan ? (plan.root ?? null) : a.plan;
 
   for (const k of a.also ?? []) {
-    issueOf(store, k);
+    issueOf(my, k);
     const other = rootedAt(m, k);
     if (other && other.id !== id && (other.roots?.length !== 1 || planId(k) !== other.id))
       throw new Conflict(`${k} belongs to "${other.name}" already.`);
@@ -104,16 +105,16 @@ export async function setUpPlan(store: Store, look: (root: Key) => Promise<void>
     ...(a.scopes && { scopes: [...new Set(a.scopes)] }),
     ...(a.also && { also: [...new Set(a.also)].filter((k) => k !== root) }),
   };
-  if (a.reset) store.resetPlan(id);
-  if (Object.keys(set).length) store.setPlan(id, root, set);
+  if (a.reset) my.resetPlan(id);
+  if (Object.keys(set).length) my.setPlan(id, root, set);
   return { id, roots: byKey && !plan ? [a.plan, ...(set.also ?? [])] : [], stale };
 }
 
 const colorName = (token?: string) => NAMES.find((n) => COLORS[n] === token);
 
 /** How a plan looks now, and what its issues say in words but not in links. */
-export function checkPlan(store: Store, t: Target) {
-  const m = store.model();
+export function checkPlan(my: Person, t: Target) {
+  const m = my.model();
   const p: Plan | undefined = m.plans.get(t.id);
   const roots = p?.roots?.length ? p.roots : t.roots;
   const line = m.line(t.id);
@@ -139,7 +140,7 @@ export function checkPlan(store: Store, t: Target) {
               .join(", ") || "none"
           }`,
     }),
-    missing: missing(store, m, roots),
+    missing: missing(my, m, roots),
     freeColors: NAMES.filter((n) => !taken.has(COLORS[n])),
     ...(t.stale && { careful: "GitHub didn't answer just now, so this comes from Lines' last copy. Check again in a few minutes." }),
   };
@@ -149,21 +150,21 @@ const TASK = /^\s*(?:[-*+]|\d+[.)])\s+\[[ xX]\].*$/gm;
 const BLOCKED = /\b(?:blocked by|depends on)\b[^.\n]*/gi;
 
 /** Links that only exist as text. Nothing but issue numbers leaves the descriptions: anybody may have written the rest. */
-function missing(store: Store, m: Model, roots: Key[]): string[] {
+function missing(my: Person, m: Model, roots: Key[]): string[] {
   const out: string[] = [];
-  const find = store.finder();
+  const find = my.finder();
   const issues = (k: Key) => {
     const x = find(k);
-    return x && store.raw(x)?.__typename === "Issue" ? x : undefined;
+    return x && my.raw(x)?.__typename === "Issue" ? x : undefined;
   };
   const inside = new Set<Key>(roots);
   for (const k of roots) for (const s of m.line(rootedAt(m, k)?.id ?? "")) inside.add(s.issue.key);
   for (const k of roots) {
-    const r = store.raw(k);
+    const r = my.raw(k);
     if (r?.__typename !== "Issue") continue;
     const [repo, n] = k.split("#");
-    const how = `gh api -X POST repos/${store.org.name}/${repo}/issues/${n}/sub_issues -F sub_issue_id=$(gh api repos/${store.org.name}/<repo>/issues/<number> --jq .id)`;
-    const named = mentions(store.org, r, issues, (r.body?.match(TASK) ?? []).join("\n")).filter((x) => !inside.has(x));
+    const how = `gh api -X POST repos/${my.org.name}/${repo}/issues/${n}/sub_issues -F sub_issue_id=$(gh api repos/${my.org.name}/<repo>/issues/<number> --jq .id)`;
+    const named = mentions(my.org, r, issues, (r.body?.match(TASK) ?? []).join("\n")).filter((x) => !inside.has(x));
     if (named.length)
       out.push(
         `${k} lists ${named.join(", ")}, but ${named.length === 1 ? "it isn't a sub-issue" : "they aren't sub-issues"} of it. For each: ${how}`,
@@ -171,15 +172,15 @@ function missing(store: Store, m: Model, roots: Key[]): string[] {
     else if (!r.subIssues.totalCount) out.push(`${k} has no sub-issues. For each: ${how}`);
   }
   const loose = [...inside].flatMap((k) => {
-    const r = store.raw(k);
+    const r = my.raw(k);
     if (r?.__typename !== "Issue" || r.state !== "OPEN" || roots.includes(k)) return [];
     const linked = new Set(r.blockedBy.nodes.flatMap((b) => (b ? rawKey(b) : [])));
-    const says = mentions(store.org, r, issues, (r.body?.match(BLOCKED) ?? []).join("\n"));
+    const says = mentions(my.org, r, issues, (r.body?.match(BLOCKED) ?? []).join("\n"));
     return says.filter((b) => !linked.has(b) && !roots.includes(b) && m.isOpen(b)).map((b) => `${k} by ${b}`);
   });
   if (loose.length)
     out.push(
-      `${plural(loose.length, "blocker")} only written in the text: ${loose.join(", ")}. If they are real, for each: gh api -X POST repos/${store.org.name}/<repo>/issues/<number>/dependencies/blocked_by -F issue_id=$(gh api repos/${store.org.name}/<blocker's repo>/issues/<blocker's number> --jq .id)`,
+      `${plural(loose.length, "blocker")} only written in the text: ${loose.join(", ")}. If they are real, for each: gh api -X POST repos/${my.org.name}/<repo>/issues/<number>/dependencies/blocked_by -F issue_id=$(gh api repos/${my.org.name}/<blocker's repo>/issues/<blocker's number> --jq .id)`,
     );
   return out;
 }

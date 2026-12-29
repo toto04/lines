@@ -437,7 +437,7 @@ describe("a Lines that used a personal token", () => {
     await l.read();
     expect(await l.setup()).toMatchObject({ step: "done" });
     expect(await l.status()).toMatchObject({ by: "token", app: null, leftover: false });
-    l.lines.store?.note("web#1", "mine");
+    l.lines.store?.first.note("web#1", "mine");
 
     const created = await l.call("GET", gh.create(await l.form()));
     // There, but not installed: the token goes on.
