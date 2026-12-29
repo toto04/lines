@@ -6,6 +6,7 @@ services:
     restart: unless-stopped
     environment:
       LINES_URL: ${LINES_URL:-}
+      LINES_SKIP_REPOS: ${LINES_SKIP_REPOS:-}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       LINES_ORG: ${LINES_ORG:-}
       LINES_ME: ${LINES_ME:-}

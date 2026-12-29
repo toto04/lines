@@ -1,4 +1,5 @@
 /** What every answer of the server has in common, before and after Lines is set up. */
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join, normalize } from "node:path";
 import { z } from "zod";
@@ -47,6 +48,20 @@ export async function file(dist: string, path: string): Promise<Response> {
 /** A custom header can't be sent from another site without permission, so this stops forged requests. */
 export function ownPage(req: Request) {
   if (req.headers.get("x-lines") !== "1") throw new Denied("Missing header", 403);
+}
+
+/** Reads a webhook, if GitHub has signed it with one of these secrets. */
+export async function signedBody(req: Request, secrets: string[]): Promise<string> {
+  const some = secrets.filter(Boolean);
+  if (!some.length) throw new NotFound("Lines expects no webhooks");
+  const body = await req.text();
+  const got = Buffer.from(req.headers.get("x-hub-signature-256") ?? "");
+  const ok = some.some((s) => {
+    const want = Buffer.from(`sha256=${createHmac("sha256", s).update(body).digest("hex")}`);
+    return want.length === got.length && timingSafeEqual(want, got);
+  });
+  if (!ok) throw new Denied("Bad signature");
+  return body;
 }
 
 /** Turns what a route throws into an answer. */

@@ -1,10 +1,12 @@
 /** From an empty container to a working Lines, and from a personal token to the App. */
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { createHmac } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Env } from "../src/server/env";
+import { origin } from "../src/server/env";
 import { reachable } from "../src/server/github-app";
 import { createLines } from "../src/server/lines";
 import { hookProblem } from "../src/server/status";
@@ -185,6 +187,29 @@ describe("an empty container", () => {
     expect(gh.reads).toEqual({ full: 1, minute: 0 });
   });
 
+  test("shows a page when there is nothing to show yet", async () => {
+    gh.raws = [];
+    const l = open();
+    await l.signIn();
+    await l.connect("Acme");
+    await l.read();
+    const w = await l.world();
+    // What the page goes by, see `ready` in App.tsx.
+    expect([w.items.length, w.sync.error, !!w.sync.at]).toEqual([0, null, true]);
+  });
+
+  test("accepts GitHub's first webhook, which comes before it's done", async () => {
+    const l = open();
+    const hook = (secret: string) =>
+      l.call("POST", "/webhooks/github", "{}", {
+        "x-hub-signature-256": `sha256=${createHmac("sha256", secret).update("{}").digest("hex")}`,
+      });
+    expect((await hook("hook-secret")).status).toBe(404);
+    await l.signIn();
+    await l.call("GET", gh.create(await l.form("Acme")));
+    expect([(await hook("hook-secret")).status, (await hook("other")).status]).toEqual([202, 401]);
+  });
+
   test("has no webhook where GitHub can't reach it", async () => {
     const l = open({}, "http://localhost:4000");
     await l.signIn();
@@ -239,6 +264,15 @@ describe("the door", () => {
     expect((await l.signIn(second)).status).toBe(403);
   });
 
+  test("a code that is left in the log is worth nothing once Lines is set up", async () => {
+    const l = open();
+    await l.signIn();
+    // As after a restart, which logs a new one although this browser is still signed in.
+    const left = l.lines.codes?.make();
+    await l.connect("Acme");
+    await l.read();
+    expect((await l.signIn(left)).status).toBe(403);
+  });
   test("another site can't use it", async () => {
     const l = open();
     await l.signIn();
@@ -314,6 +348,66 @@ describe("what can go wrong on the way", () => {
     gh.installed = ["web"];
     expect(await l.setup()).toMatchObject({ step: "done", problem: null });
   });
+  test("the App is deleted before it's installed, because it was for the wrong organization", async () => {
+    const l = open();
+    await l.signIn();
+    await l.call("GET", gh.create(await l.form("Acme")));
+    expect(await l.setup()).toMatchObject({ step: "install", org: "Acme", app: { settings: expect.stringContaining("/settings/apps/") } });
+    gh.app = null;
+    // It asks for the name again.
+    expect(await l.setup()).toMatchObject({ step: "org", org: null, problem: expect.stringContaining("isn’t on GitHub any more") });
+    gh.org = "Umbrella";
+    await l.connect("umbrella");
+    await l.read();
+    expect((await l.world()).org).toBe("Umbrella");
+  });
+  test("LINES_ORG changes halfway", async () => {
+    const first = open({ org: "Acme" });
+    await first.signIn();
+    const created = await first.call("GET", gh.create(await first.form()));
+    await first.lines.close();
+    running.pop();
+    const l = open({ org: "Umbrella" });
+    await l.signIn();
+    await l.call("GET", gh.install(created.to as string, HOME));
+    expect(await l.call("GET", "/api/setup")).toMatchObject({
+      status: 502,
+      data: { error: expect.stringContaining("LINES_ORG says Umbrella") },
+    });
+    // It didn't take that for done.
+    expect(l.lines.store).toBeNull();
+  });
+  test("the store doesn't open", async () => {
+    const l = open();
+    await l.signIn();
+    const db = join(dir, "lines.sqlite");
+    const created = await l.call("GET", gh.create(await l.form("Acme")));
+    const newer = new Database(db);
+    newer.run("PRAGMA user_version=999");
+    expect((await l.call("GET", gh.install(created.to as string, HOME))).status).toBe(500);
+    newer.run("PRAGMA user_version=1");
+    newer.close();
+    expect(await l.setup()).toMatchObject({ step: "done" });
+    await l.read();
+    expect((await l.world()).items).toHaveLength(3);
+  });
+  test("a clock that is wrong isn't a deleted App", async () => {
+    const l = open();
+    await l.signIn();
+    await l.connect("Acme");
+    await l.read();
+    // A few minutes don't matter.
+    for (const minutes of [4, -4]) {
+      gh.clock = minutes * 60_000;
+      expect(await l.status()).toMatchObject({ problems: [], app: { gone: false } });
+    }
+    for (const minutes of [12, -12]) {
+      gh.clock = minutes * 60_000;
+      expect(await l.status()).toMatchObject({ app: { gone: false, install: null }, problems: [expect.stringContaining("clock")] });
+      // A new App would take the place of the keys of this one, and nobody can get those again.
+      expect((await l.call("POST", "/api/setup/app", {})).status).not.toBe(200);
+    }
+  });
   test("the page is open at another address than the settings say", async () => {
     const l = open({ url: HOME }, "http://192.168.1.4:3000");
     await l.signIn();
@@ -358,6 +452,22 @@ describe("a Lines that used a personal token", () => {
     expect(w).toMatchObject({ me: "luigi", mine: { "web#1": "mine" } });
     expect(w.items).toHaveLength(3);
     expect(gh.calls).not.toContain("GET /user");
+  });
+  test("goes over by itself when an owner approves the App later", async () => {
+    const l = open(TOKEN);
+    await l.read();
+    await l.call("GET", gh.create(await l.form()));
+    gh.installed = ["web"];
+    await l.call("POST", "/api/sync");
+    await until(() => l.lines.store?.size === 2);
+    expect(await l.status()).toMatchObject({ by: "app", read: { error: null } });
+  });
+  test("closes a file that everybody could read", async () => {
+    const db = join(dir, "lines.sqlite");
+    new Store(db, { org: "Acme", me: "luigi" }).db.close();
+    chmodSync(db, 0o644);
+    open(TOKEN);
+    expect(statSync(db).mode & 0o777).toBe(0o600);
   });
   test("still says what is missing in the settings", () => {
     expect(() => open({ ...TOKEN, me: "" })).toThrow("LINES_ME is not set");
@@ -406,6 +516,41 @@ describe("reading with the App", () => {
     gh.installed = [];
     await sync(l, () => !!l.store.sync.error);
     expect([l.store.size, l.store.sync.error]).toEqual([3, expect.stringContaining("wasn't given any repos")]);
+  });
+
+  test("keeps everything when only one of GitHub's lists knows a repo's new name", async () => {
+    const l = await ready();
+    const web = gh.repos[0] as (typeof gh.repos)[number];
+    web.name = "website";
+    gh.installed = ["website", "api"];
+    gh.behind = { website: "web" };
+    await sync(l, () => !!l.store.sync.error);
+    expect([l.store.size, l.store.sync.error]).toEqual([3, expect.stringContaining("website")]);
+    expect(l.store.get("fullGiven")).toContain('"web"');
+  });
+
+  test("keeps everything when a repo gets another name in the middle of a read", async () => {
+    const l = await ready();
+    gh.moving = { web: "website" };
+    // Another repo less, so that everything is read again.
+    gh.installed = ["web"];
+    await sync(l, () => !!l.store.sync.error);
+    expect([l.store.size, l.store.sync.error]).toEqual([3, expect.stringContaining("another name")]);
+  });
+
+  test("keeps everything while the App is suspended or gone", async () => {
+    const l = await ready();
+    gh.suspended = true;
+    gh.valid = gh.token;
+    await sync(l, () => !!l.store.sync.error);
+    await sync(l, () => !!l.store.sync.error?.includes("suspended"));
+    gh.suspended = false;
+    await sync(l, () => !l.store.sync.error);
+    gh.app = null;
+    gh.valid = gh.token;
+    await sync(l, () => !!l.store.sync.error);
+    await sync(l, () => !!l.store.sync.error?.includes("deleted it"));
+    expect(l.store.size).toBe(3);
   });
 
   test("gets a new token when GitHub refuses the last one", async () => {
@@ -482,6 +627,15 @@ describe("small things", () => {
     ];
     expect(yes.filter((u) => !reachable(u))).toEqual([]);
     expect(no.filter(reachable)).toEqual([]);
+  });
+  test("an address is written as browsers do", () => {
+    expect(["https://Lines.Example.org", "https://a.org:443", "https://a.org/x", "a.org", ""].map(origin)).toEqual([
+      "https://lines.example.org",
+      "https://a.org",
+      "https://a.org/x",
+      "a.org",
+      "",
+    ]);
   });
   test("what a webhook's fate means", () => {
     const at = "2026-01-01T00:00:00Z";

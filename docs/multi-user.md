@@ -335,14 +335,14 @@ We don't build these now. We only avoid making them hard.
 ## Found out
 
 - The webhook's address and secret [can be changed](https://docs.github.com/en/rest/apps/webhooks) by the App itself. The addresses for signing in can't: an owner changes them on GitHub.
+- [Only members of the organization](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/making-a-github-app-public-or-private) can sign in with its private App.
 
 ## Still to try out
 
 Each before the phase that needs it:
 
-| What we don't know yet                                                    | Phase | If the answer is no                                   |
-| ------------------------------------------------------------------------- | ----- | ----------------------------------------------------- |
-| Does the App hear about checks by other Apps? GitHub's docs don't say     | 2     | the read every minute covers it, as today             |
-| Can the App read a pull request's last commit without access to code?     | 2     | public repos should be fine; matters for private ones |
-| Can people outside the organization start a sign-in with its private App? | 3     | nothing: Lines refuses them anyway                    |
-| Can `t3 project` list what T3 Code knows?                                 | 4     | `lines-box` looks through folders                     |
+| What we don't know yet                                                | Phase | If the answer is no                                   |
+| --------------------------------------------------------------------- | ----- | ----------------------------------------------------- |
+| Does the App hear about checks by other Apps? GitHub's docs don't say | 2     | the read every minute covers it, as today             |
+| Can the App read a pull request's last commit without access to code? | 2     | public repos should be fine; matters for private ones |
+| Can `t3 project` list what T3 Code knows?                             | 4     | `lines-box` looks through folders                     |

@@ -188,7 +188,8 @@ function Shell() {
 }
 
 export function App() {
-  const ready = useUI((s) => !!s.model && s.model.w.items.length > 0);
+  // An organization can have nothing to show yet. Then its first read is over, all the same.
+  const ready = useUI((s) => !!s.model && (s.model.w.items.length > 0 || !!s.model.w.sync.at));
   const link = useUI((s) => s.link);
   const error = useUI((s) => s.model?.w.sync.error);
   useEffect(start, []);

@@ -206,33 +206,38 @@ export class GitHubApp {
     return login;
   }
 
-  /** What the App shows to speak for itself. It's good for ten minutes at most. */
+  /** What the App shows to speak for itself. */
   private jwt(): string {
     const s = this.need();
     const now = Math.floor(Date.now() / 1000);
     const part = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
-    // A minute back, because the two clocks needn't agree.
-    const text = `${part({ alg: "RS256", typ: "JWT" })}.${part({ iat: now - 60, exp: now + 540, iss: s.clientId })}`;
+    // The two clocks may be five minutes apart. GitHub allows ten between the two times.
+    const text = `${part({ alg: "RS256", typ: "JWT" })}.${part({ iat: now - 300, exp: now + 300, iss: s.clientId })}`;
     return `${text}.${sign("sha256", Buffer.from(text), createPrivateKey(s.key)).toString("base64url")}`;
+  }
+  /** GitHub says 404 for an App that isn't there, and 401 when it doesn't accept the signature. Then the App is fine. */
+  private refused() {
+    return new GitHubError(`GitHub refused the key of the App "${this.need().name}". Check that the server's clock is right.`);
   }
   /** Somebody has deleted it on GitHub. */
   async gone(): Promise<boolean> {
-    const { status } = await rest("/app", this.jwt());
-    return status === 401 || status === 404;
+    const r = await rest("/app", this.jwt());
+    if (r.status === 401) throw this.refused();
+    if (r.status !== 200 && r.status !== 404) throw failed("GitHub didn't say if the App is still there", r);
+    return r.status === 404;
   }
   async installation(): Promise<{ id: number; url: string; permissions: Record<string, string> } | null> {
     const s = this.need();
     const r = await rest(`/orgs/${s.org}/installation`, this.jwt());
     if (r.status === 404) return null;
-    if (r.status === 401) throw new GitHubError(`GitHub doesn't know the App "${s.name}" any more`);
+    if (r.status === 401) throw this.refused();
     if (r.status !== 200) throw failed("GitHub didn't say if the App is installed", r);
     const i = r.data as { id: number; html_url: string; permissions: Record<string, string> };
     return { id: i.id, url: i.html_url, permissions: i.permissions };
   }
   /** From now on Lines reads with it. */
-  ready() {
-    const s = this.need();
-    if (!s.ready) this.save({ ...s, ready: true });
+  ready(ready: boolean) {
+    this.save({ ...this.need(), ready });
   }
 
   /** For reading. GitHub gives them out for an hour. */
@@ -240,7 +245,7 @@ export class GitHubApp {
     if (this.cached && this.cached.until > Date.now() + 5 * 60_000) return this.cached.token;
     const s = this.need();
     const i = await this.installation();
-    if (!i) throw new GitHubError(`The GitHub App "${s.name}" isn't installed on ${s.org} any more`);
+    if (!i) throw new GitHubError(`The GitHub App "${s.name}" isn't installed on ${s.org} any more, or somebody deleted it`);
     const r = await rest(`/app/installations/${i.id}/access_tokens`, this.jwt(), "POST");
     if (r.status !== 201) throw failed(`GitHub didn't let the App "${s.name}" in`, r);
     const { token, expires_at } = r.data as { token: string; expires_at: string };

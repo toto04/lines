@@ -52,7 +52,8 @@ export async function statusOf(o: {
     }
   };
   const [installed, gone, deliveries] = await Promise.all([
-    saved ? ask(() => github.installation(), null) : null,
+    // undefined: GitHub didn't say.
+    saved ? ask<Awaited<ReturnType<GitHubApp["installation"]>> | undefined>(() => github.installation(), undefined) : null,
     saved ? ask(() => github.gone(), false) : false,
     saved?.hook ? ask(() => github.deliveries(), []) : [],
   ]);
@@ -72,8 +73,7 @@ export async function statusOf(o: {
     for (const p of Object.keys(PERMISSIONS))
       if (!installed.permissions[p]) problems.push(`The App may not read “${p.replaceAll("_", " ")}”. An owner can allow it on GitHub.`);
 
-  const names = new Set(given?.map((r) => r.name));
-  const now = { ...source, given: given && names };
+  const now = { ...source, given: given && new Map(given.map((r) => [r.name, r.isPrivate])) };
   const why = (r: Listed) =>
     source.skipRepos.includes(r.name)
       ? "LINES_SKIP_REPOS leaves it out"
@@ -90,7 +90,7 @@ export async function statusOf(o: {
       name: saved.name,
       settings: github.settingsUrl,
       repos: installed?.url ?? null,
-      install: installed || gone ? null : github.installUrl(),
+      install: installed === null && !gone ? github.installUrl() : null,
       gone,
     },
     leftover: by === "app" && o.token,

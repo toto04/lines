@@ -7,8 +7,8 @@ import type { SetupState } from "../shared/types";
 import { Denied, type Role } from "./auth";
 import type { Codes } from "./codes";
 import { GitHubError } from "./github";
-import { BACK, CREATED, type GitHubApp } from "./github-app";
-import { answered, file, json, ownPage } from "./http";
+import { BACK, CREATED, type GitHubApp, HOOK } from "./github-app";
+import { answered, file, json, ownPage, signedBody } from "./http";
 import { Conflict, type Kv } from "./store";
 
 export interface SetupOptions {
@@ -42,13 +42,25 @@ export function createSetup(o: SetupOptions) {
   async function connect(): Promise<"install" | "who" | "done"> {
     const a = github.saved;
     if (a?.ready && me()) return "done";
+    if (settings.org && a && a.org.toLowerCase() !== settings.org.toLowerCase())
+      throw new GitHubError(
+        `The App "${a.name}" belongs to ${a.org}, and LINES_ORG says ${settings.org}. Correct LINES_ORG and start Lines again.`,
+      );
     if (!(await github.installation())) return "install";
     if (!me()) return "who";
     // Another request can have been here in the meantime.
-    if (github.saved?.ready) return "done";
-    github.ready();
+    if (!a || github.saved?.ready) return "done";
+    if (!org()) kv.set("org", a.org);
+    github.ready(true);
+    try {
+      o.connected();
+    } catch (e) {
+      // Otherwise it would count as done, with nothing behind it.
+      github.ready(false);
+      throw e;
+    }
+    codes?.drop();
     problem = null;
-    o.connected();
     return "done";
   }
   async function state(): Promise<SetupState> {
@@ -56,8 +68,16 @@ export function createSetup(o: SetupOptions) {
     const at = { org: org(), problem, app: null };
     if (!a) return { ...at, step: settings.token && me() ? "done" : "org" };
     const step = await connect();
+    // Deleted before it was ever used, for example because it was for the wrong organization.
+    if (step === "install" && (await github.gone()))
+      return { ...at, step: "org", problem: problem ?? `“${a.name}” isn’t on GitHub any more. Create a new one.` };
     if (step === "done") return { ...at, problem: null, step };
-    return { ...at, step, app: { name: a.name, url: step === "install" ? github.installUrl() : github.signInUrl(url()) } };
+    return {
+      ...at,
+      org: a.org,
+      step,
+      app: { name: a.name, url: step === "install" ? github.installUrl() : github.signInUrl(url()), settings: github.settingsUrl },
+    };
   }
   const signedIn = async (req: Request) => {
     if ((await o.auth(req)) !== "user") throw new Denied("This token can't do that", 403);
@@ -75,7 +95,7 @@ export function createSetup(o: SetupOptions) {
   }
 
   /** null: this isn't about the setup. */
-  return async (req: Request, to: URL): Promise<Response | null> => {
+  async function route(req: Request, to: URL): Promise<Response | null> {
     const at = `${req.method} ${to.pathname}`;
     if (at === "GET /api/setup") {
       try {
@@ -119,8 +139,7 @@ export function createSetup(o: SetupOptions) {
     if (at === `GET ${CREATED}`) {
       await signedIn(req);
       return arrive(async () => {
-        const a = await github.created(to.searchParams.get("code"), to.searchParams.get("state"), org());
-        if (!org()) kv.set("org", a.org);
+        await github.created(to.searchParams.get("code"), to.searchParams.get("state"), org());
         // On to the second half without a stop: choosing the repos.
         return go(github.installUrl());
       });
@@ -140,16 +159,34 @@ export function createSetup(o: SetupOptions) {
       });
     }
     return null;
+  }
+
+  return {
+    route,
+    /** An owner can approve the App when nobody has the page open. */
+    async look() {
+      const a = github.saved;
+      if (!a || a.ready || !me()) return;
+      // Until it works, Lines goes on as before.
+      await connect().catch((e) => {
+        if (!(e instanceof GitHubError)) throw e;
+      });
+    },
   };
 }
 
 /** All there is until Lines knows what it's about. */
-export function setupOnly(setup: Setup, auth: SetupOptions["auth"], dist: string, open: boolean) {
+export function setupOnly(setup: Setup, github: GitHubApp, auth: SetupOptions["auth"], dist: string, open: boolean) {
   return (req: Request) =>
     answered(async () => {
       const url = new URL(req.url);
       if (`${req.method} ${url.pathname}` === "GET /healthz") return json({ ok: true });
-      const res = await setup(req, url);
+      // GitHub tells every App that it has been installed. An error would be the first thing that "Status" shows.
+      if (`${req.method} ${url.pathname}` === `POST ${HOOK}`) {
+        await signedBody(req, [github.saved?.hook ?? ""]);
+        return new Response(null, { status: 202 });
+      }
+      const res = await setup.route(req, url);
       if (res) return res;
       const page = req.method === "GET" && !url.pathname.startsWith("/api/") && !/^\/(mcp|webhooks)\b/.test(url.pathname);
       if (page) {

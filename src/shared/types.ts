@@ -333,7 +333,7 @@ export interface SetupState {
   step: "code" | "org" | "install" | "who" | "done";
   org: string | null;
   /** Where to go on GitHub for this step. */
-  app: { name: string; url: string } | null;
+  app: { name: string; url: string; settings: string } | null;
   /** What went wrong on the way back from GitHub. */
   problem: string | null;
 }

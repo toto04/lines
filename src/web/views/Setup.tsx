@@ -73,7 +73,7 @@ export function Setup({ error }: { error?: string }) {
     }
   }, []);
   useEffect(() => void look(), [look]);
-  // An owner may have to approve the App first, and that can happen in another browser.
+  // An owner may have to approve the App first, or somebody deletes it, and that can happen in another browser.
   useEffect(() => {
     if (step && step !== "install") return;
     const t = setInterval(() => !document.hidden && void look(), 5000);
@@ -182,6 +182,17 @@ export function Setup({ error }: { error?: string }) {
           {step === "install" ? "Install it on GitHub" : "Ask GitHub"}
           <Icon n="out" />
         </a>
+        {step === "install" && (
+          <details>
+            <summary>The wrong organization?</summary>
+            <p>
+              <a href={state?.app?.settings} target="_blank" rel="noopener noreferrer">
+                Delete the App on GitHub
+              </a>{" "}
+              (under Advanced). This page then starts again.
+            </p>
+          </details>
+        )}
       </div>
     );
   else if (step === "done" && error)

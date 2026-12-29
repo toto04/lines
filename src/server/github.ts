@@ -30,7 +30,7 @@ export interface Access {
   /** GitHub refused the token. Says if there can be another one. */
   renew: () => boolean;
   /** The repos that the App may read. null: a token isn't limited to some. */
-  given: () => Promise<{ name: string; id: string }[] | null>;
+  given: () => Promise<{ name: string; isPrivate: boolean }[] | null>;
 }
 export const withToken = (token: string): Access => ({ token: async () => token, renew: () => false, given: async () => null });
 
@@ -38,8 +38,8 @@ export const withToken = (token: string): Access => ({ token: async () => token,
 export interface Source {
   org: string;
   access: Access;
-  /** What `access.given` said last. An App can see every public repo, also those that nobody gave it. */
-  given: Set<string> | null;
+  /** What `access.given` said last: the names, and if they are private. An App sees every public repo, also those that nobody gave it. */
+  given: ReadonlyMap<string, boolean> | null;
   /** Repos to leave out. */
   skipRepos: string[];
   privateRepos: boolean;
@@ -137,6 +137,7 @@ const keep =
   (r: Raw | null): r is Raw =>
     !!r?.repository && wanted(src, r.repository);
 interface RepoScope {
+  id?: string;
   name: string;
   isPrivate: boolean;
   owner: { login: string };
@@ -152,6 +153,15 @@ function nextPage<T>(page: Page<T>, seen: Set<string>): string | null {
   return endCursor;
 }
 
+/**
+ * GitHub has two lists: this one, and the one with what the App was given. Right after a repo gets another name, they can
+ * disagree. Its records would then look as if they were out of scope, and be removed.
+ */
+function agree(src: Source, scope: ReadonlyMap<string, string>) {
+  for (const [name, isPrivate] of src.given ?? [])
+    if (wanted(src, { name, isPrivate }) && !scope.has(name))
+      throw new GitHubError(`GitHub hasn't caught up with a change to ${name} yet, so Lines keeps what it had for now`);
+}
 /** The repos in scope. `listed` counts what GitHub showed before our settings left some out. */
 async function repos(src: Source) {
   const scope = new Map<string, string>();
@@ -173,6 +183,7 @@ async function repos(src: Source) {
     }
     c = nextPage(p, cursors);
   } while (c);
+  agree(src, scope);
   return { scope, listed };
 }
 
@@ -260,12 +271,16 @@ interface Address {
   repository: RepoScope;
 }
 
-/** Finds the current addresses of records that the full read missed or saw at two addresses. */
-export async function lookUp(src: Source, missing: string[]): Promise<Raw[]> {
+/**
+ * Finds the current addresses of records that the full read missed or saw at two addresses. `scope`: the repos that it has
+ * just read, by name.
+ */
+export async function lookUp(src: Source, missing: string[], scope: ReadonlyMap<string, string>): Promise<Raw[]> {
+  const read = new Set(scope.values());
   const visible = new Map<string, Address>();
   for (let i = 0; i < missing.length; i += 100) {
     const some = missing.slice(i, i + 100);
-    const at = "id number repository{name isPrivate owner{login}}";
+    const at = "id number repository{id name isPrivate owner{login}}";
     const variables = Object.fromEntries(some.map((id, j) => [`n${j}`, id]));
     const aliases = Object.keys(variables);
     const args = aliases.map((a) => `$${a}:ID!`).join(",");
@@ -287,6 +302,8 @@ export async function lookUp(src: Source, missing: string[]): Promise<Raw[]> {
       if (n === null) continue;
       if (n?.id !== id) throw new GitHubError("GitHub didn't answer for every record");
       if (inScope(src, n.repository)) visible.set(id, n);
+      // It was in scope a moment ago, so it has another name now. The next full read knows if that is in scope, too.
+      else if (n.repository.id && read.has(n.repository.id)) throw new GitHubError("A repo got another name while it was being read");
     }
   }
   const raws: Raw[] = [];

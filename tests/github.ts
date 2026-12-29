@@ -32,6 +32,13 @@ export class GitHub {
     statuses: "read",
     members: "read",
   };
+  /** Its clock, compared with ours. */
+  clock = 0;
+  suspended = false;
+  /** Repos whose new name only the REST API knows yet: from new to old. */
+  behind: Record<string, string> = {};
+  /** Repos that get another name right after they have been listed: from old to new. */
+  moving: Record<string, string> = {};
   calls: string[] = [];
   /** How often each kind of GraphQL query came. */
   reads = { full: 0, minute: 0 };
@@ -48,15 +55,26 @@ export class GitHub {
     return `${back}/auth/github?code=who&installation_id=7&setup_action=install&state=${new URL(url).searchParams.get("state")}`;
   }
 
+  /** null: it's the App. As the real one: 404 for an App that isn't there, 401 for a signature that it doesn't accept. */
+  private refuse(auth: string): Response | null {
+    if (!this.app) return Response.json({ message: "Integration not found" }, { status: 404 });
+    return this.isApp(auth) ? null : Response.json({ message: "Bad credentials" }, { status: 401 });
+  }
   private isApp(auth: string) {
     const [head, body, signature] = auth.split(".");
-    if (!this.app || !signature) return false;
+    if (!signature) return false;
     const { iss, iat, exp } = JSON.parse(Buffer.from(body as string, "base64url").toString()) as { iss: string; iat: number; exp: number };
     const key = createPublicKey(publicKey.export({ type: "spki", format: "pem" }));
     return (
-      iss === "Iv1.app" && exp - iat <= 600 && verify("sha256", Buffer.from(`${head}.${body}`), key, Buffer.from(signature, "base64url"))
+      iss === "Iv1.app" &&
+      iat <= this.now() &&
+      exp > this.now() &&
+      exp <= this.now() + 600 &&
+      verify("sha256", Buffer.from(`${head}.${body}`), key, Buffer.from(signature, "base64url"))
     );
   }
+
+  private now = () => Math.floor((Date.now() + this.clock) / 1000);
 
   fetch = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
     const url = new URL(String(input));
@@ -82,9 +100,10 @@ export class GitHub {
         { status: 201 },
       );
     if (url.pathname.toLowerCase() === `/orgs/${this.org.toLowerCase()}`) return Response.json({ login: this.org });
-    if (at === "GET /app") return this.isApp(auth) ? Response.json({ id: 1 }) : no(401, "A JSON web token could not be decoded");
+    if (at === "GET /app") return this.refuse(auth) ?? Response.json({ id: 1 });
     if (at === `GET /orgs/${this.org}/installation`) {
-      if (!this.isApp(auth)) return no(401, "A JSON web token could not be decoded");
+      const refused = this.refuse(auth);
+      if (refused) return refused;
       if (!this.installed) return no(404, "Not Found");
       return Response.json({
         id: 7,
@@ -92,9 +111,11 @@ export class GitHub {
         permissions: this.permissions,
       });
     }
-    if (at === "GET /app/hook/deliveries") return this.isApp(auth) ? Response.json(this.deliveries) : no(401, "No");
+    if (at === "GET /app/hook/deliveries") return this.refuse(auth) ?? Response.json(this.deliveries);
     if (at === "POST /app/installations/7/access_tokens") {
-      if (!this.isApp(auth)) return no(401, "No");
+      const refused = this.refuse(auth);
+      if (refused) return refused;
+      if (this.suspended) return no(403, "This installation has been suspended");
       return Response.json({ token: `installed-${++this.token}`, expires_at: new Date(Date.now() + 36e5).toISOString() }, { status: 201 });
     }
 
@@ -123,8 +144,11 @@ export class GitHub {
     };
     const page = <T>(nodes: T[]) => ({ nodes, pageInfo: { hasNextPage: false, endCursor: null } });
     // An App sees every public repo, also those that nobody gave it.
-    const repos = this.repos.filter((r) => !r.private).map((r) => ({ id: `R_${r.name}`, name: r.name, isPrivate: r.private }));
-    const of = (repo: string | undefined, type: string) => this.raws.filter((x) => x.repository.name === repo && x.__typename === type);
+    const repos = this.repos
+      .filter((r) => !r.private)
+      .map((r) => ({ id: `R_${r.name}`, name: this.behind[r.name] ?? r.name, isPrivate: r.private }));
+    const of = (repo: string | undefined, type: string) =>
+      this.raws.filter((x) => x.repository.name === repo && x.__typename === type && !this.moving[repo]);
     if (/organization\(login/.test(query) && query.includes("issues(first")) {
       this.reads.minute++;
       const nodes = repos.map((r) => ({
@@ -164,10 +188,10 @@ export class GitHub {
     return Object.fromEntries(
       Object.entries(v).map(([k, id]) => {
         const x = this.raws.find((y) => y.id === id);
-        return [
-          k,
-          x ? { id, number: x.number, repository: { name: x.repository.name, isPrivate: false, owner: { login: this.org } } } : null,
-        ];
+        if (!x) return [k, null];
+        const { name } = x.repository;
+        const repository = { id: `R_${name}`, name: this.moving[name] ?? name, isPrivate: false, owner: { login: this.org } };
+        return [k, { id, number: x.number, repository }];
       }),
     );
   }

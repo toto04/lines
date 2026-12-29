@@ -41,6 +41,11 @@ export class Codes {
     return `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${DAYS * 86400}${https ? "; Secure" : ""}`;
   }
 
+  /** Whoever finds the log later must not get in with it. */
+  drop() {
+    this.kv.set("code", "");
+  }
+
   signedIn(req: Request): boolean {
     const token = new RegExp(`(?:^|;\\s*)${COOKIE}=([\\w-]+)`).exec(req.headers.get("cookie") ?? "")?.[1];
     if (!token) return false;

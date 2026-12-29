@@ -7,6 +7,8 @@ const list = (s: string | undefined, d: string[] = []) =>
         .map((x) => x.trim())
         .filter(Boolean);
 
+/** As browsers write it: small letters, and no port that goes without saying. Anything else stays wrong, for `checkEnv`. */
+export const origin = (url: string) => (/^https?:\/\/[^/]+$/i.test(url) && URL.canParse(url) ? new URL(url).origin : url);
 const access = !!(e.ACCESS_TEAM_DOMAIN || e.ACCESS_AUD);
 
 export const env = {
@@ -17,7 +19,7 @@ export const env = {
   org: e.LINES_ORG?.trim() ?? "",
   me: e.LINES_ME?.trim() ?? "",
   /** Where people open Lines, if that isn't the address the setup page is opened at. */
-  url: (e.LINES_URL ?? "").trim().replace(/\/+$/, ""),
+  url: origin((e.LINES_URL ?? "").trim().replace(/\/+$/, "")),
   /** Read with until there is a GitHub App. */
   githubToken: e.GITHUB_TOKEN ?? "",
   /** Repos to leave out. Private ones are always left out unless LINES_PRIVATE_REPOS=1. */

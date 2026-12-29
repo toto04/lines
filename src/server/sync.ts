@@ -17,10 +17,10 @@ const TRIGGER_TIMEOUT = 20 * 60_000;
 const HOOK_GAP = 10_000;
 
 /** Which repos the GitHub App may read, as text. When it changes, everything is read again. */
-const givenTo = (given: Set<string> | null) => (given ? JSON.stringify([...given].sort()) : "");
+const givenTo = (given: Source["given"]) => (given ? JSON.stringify([...given.keys()].sort()) : "");
 
 /** Paged reads can see a moving record at both addresses. Settle disagreements by ID before writing either one. */
-async function reconcile(source: Source, raws: Raw[], missing: Raw[]) {
+async function reconcile(source: Source, raws: Raw[], missing: Raw[], scope: ReadonlyMap<string, string>) {
   const check = new Set(missing.map((r) => r.id));
   const at = new Map<string, Key>();
   const idAt = new Map<Key, string>();
@@ -36,7 +36,7 @@ async function reconcile(source: Source, raws: Raw[], missing: Raw[]) {
     at.set(raw.id, key);
     idAt.set(key, raw.id);
   }
-  const found = await lookUp(source, [...check]);
+  const found = await lookUp(source, [...check], scope);
   const gone = [...missing, ...raws.filter((r) => check.has(r.id))].map(rawKey);
   const list = [...raws.filter((r) => !check.has(r.id)), ...found];
   idAt.clear();
@@ -146,7 +146,7 @@ export class Syncer {
 
   private async scope() {
     const given = await this.source.access.given();
-    this.source.given = given && new Set(given.map((r) => r.name));
+    this.source.given = given && new Map(given.map((r) => [r.name, r.isPrivate]));
   }
 
   private async read() {
@@ -180,7 +180,7 @@ export class Syncer {
         const previous = new Map(Object.entries(JSON.parse(store.get("fullRepos") ?? "{}") as Record<string, string>));
         const missing = store.missing(raws, (r) => missed(r, previous.get(r.repository.name)));
         const team = await fetchTeam(source, store.team, scope.keys());
-        const { list, gone } = await reconcile(source, raws, missing);
+        const { list, gone } = await reconcile(source, raws, missing, scope);
         for (const {
           repository: { name },
         } of list) {

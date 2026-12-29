@@ -50,10 +50,14 @@ export function createLines(env: Env, dist: string) {
     const s = new Store(env.db, { org: env.org, me: env.me });
     store = s;
     facts = s;
+    const given = async () => {
+      await setup.look();
+      return access().given();
+    };
     const source = sourceOf({
       org: s.org.name,
       // Asked each time, because the App can arrive while Lines runs.
-      access: { token: async () => access().token(), renew: () => access().renew(), given: async () => access().given() },
+      access: { token: async () => access().token(), renew: () => access().renew(), given },
       skipRepos: env.skipRepos,
       privateRepos: env.privateRepos,
     });
@@ -83,10 +87,10 @@ export function createLines(env: Env, dist: string) {
     const file = openKv(env.db);
     facts = file.kv;
     close = file.close;
-    handle = setupOnly(setup, auth, dist, env.auth !== "access");
+    handle = setupOnly(setup, github, auth, dist, env.auth !== "access");
     connected = () => {
-      file.close();
       run();
+      file.close();
       console.log(`Lines is set up for ${store?.org.name}.`);
     };
   } else run();

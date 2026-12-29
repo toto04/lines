@@ -1,12 +1,11 @@
 /** Every route. Built around plain Request → Response so tests can call it without a port. */
-import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { refused } from "../dispatcher/outcome.ts";
 import { COMMIT_SHA, isActive, reviewsChanges } from "../shared/logic";
 import type { Key, Run, StatusInfo } from "../shared/types";
 import { Denied, type Role } from "./auth";
 import { canSettle, follow, followTick, fullBrief, roleOf, stillAsks } from "./follow";
-import { answered, file, json, ownPage } from "./http";
+import { answered, file, json, ownPage, signedBody } from "./http";
 import { handleMcp } from "./mcp";
 import type { Setup } from "./setup";
 import {
@@ -458,15 +457,7 @@ export function createApp(o: AppOptions) {
   }
 
   async function webhook(req: Request): Promise<Response> {
-    const secrets = (typeof o.webhookSecret === "string" ? [o.webhookSecret] : o.webhookSecret()).filter(Boolean);
-    if (!secrets.length) return new Response("Not found", { status: 404 });
-    const body = await req.text();
-    const got = Buffer.from(req.headers.get("x-hub-signature-256") ?? "");
-    const signed = secrets.some((s) => {
-      const want = Buffer.from(`sha256=${createHmac("sha256", s).update(body).digest("hex")}`);
-      return want.length === got.length && timingSafeEqual(want, got);
-    });
-    if (!signed) return new Response("Bad signature", { status: 401 });
+    const body = await signedBody(req, typeof o.webhookSecret === "string" ? [o.webhookSecret] : o.webhookSecret());
     store.set("hookAt", new Date().toISOString());
     (o.hooked ?? o.poke)(named(body));
     return new Response(null, { status: 202 });
@@ -478,7 +469,7 @@ export function createApp(o: AppOptions) {
     if (at === "GET /healthz") return json({ ok: true });
     if (at === "POST /webhooks/github") return webhook(req);
 
-    const setup = await o.setup?.(req, url);
+    const setup = await o.setup?.route(req, url);
     if (setup) return setup;
     if (o.open && req.method === "GET" && !/^\/(api|mcp)\b/.test(url.pathname)) return file(o.dist, url.pathname);
 

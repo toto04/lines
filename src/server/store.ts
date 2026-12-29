@@ -1,6 +1,6 @@
 /** Everything Lines remembers: a copy of GitHub, plus what only lives here (to-dos, runs, questions, notes, how plans look). */
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Observation } from "../dispatcher/dispatch";
 import { ACTIVE, connected, isActive, Model, pushedBy } from "../shared/logic";
@@ -107,6 +107,13 @@ function openFile(path: string): Database {
   const db = new Database(path, { create: true, strict: true });
   // `bun run code` writes from a second process.
   db.run("PRAGMA busy_timeout=5000");
+  // The keys of the GitHub App are in there. A file from before them can still be open to everybody.
+  for (const f of path === ":memory:" ? [] : [path, `${path}-wal`, `${path}-shm`])
+    try {
+      if (statSync(f).mode & 0o077) chmodSync(f, 0o600);
+    } catch {
+      // It isn't there, or the file system has other ideas about permissions.
+    }
   return db;
 }
 /** A database that nobody has set up yet: it doesn't say whose it is. One from before version 1 always knows, see upgrade.ts. */
