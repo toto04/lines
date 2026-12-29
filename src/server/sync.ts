@@ -73,7 +73,8 @@ export class Syncer {
     let next: ReturnType<typeof setTimeout> | undefined;
     let over = false;
     const loop = async () => {
-      await this.now();
+      // Whatever goes wrong, it looks again in a minute.
+      await this.now().catch((e) => console.error("sync:", e));
       if (!over) next = setTimeout(loop, this.pollSeconds * 1000);
     };
     void loop();
@@ -220,12 +221,15 @@ export class Syncer {
   }
 }
 
-/** Moves everybody's runs along. The queue and all limits are each person's own. */
+/** Moves everybody's runs along. The queue and all limits are each person's own, and so is what goes wrong. */
 function tick(store: Store) {
-  for (const my of store.everybody()) {
-    rabbitTick(my);
-    followTick(my);
-  }
+  for (const my of store.everybody())
+    try {
+      rabbitTick(my);
+      followTick(my);
+    } catch (e) {
+      console.error(`runs of ${my.login}:`, e);
+    }
 }
 
 /**

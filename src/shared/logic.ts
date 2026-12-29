@@ -110,6 +110,10 @@ const unanswered = (p: Pull, v: Review, t: Talk) => t.kind === "thread" && t.las
 /** Who is on something that isn't the user's. */
 export const onIt = (who: string[]) => `${listed(who)} ${who.length === 1 ? "is" : "are"} on it`;
 
+/** The same about their agents, or nothing. */
+export const agentsOf = (who: string[]) =>
+  who.length ? `${listed(who.map((u) => `${u}’s`))} ${who.length === 1 ? "agent is" : "agents are"} on this` : "";
+
 /** What an agent on something does right now, in a few words. */
 export function doing(r: Run, box: string): { tone: "asks" | "works" | "waits" | "watches"; text: string } {
   if (asks(r)) return { tone: "asks", text: "Agent needs your answer" };
@@ -240,8 +244,7 @@ export class Model {
   theirAgents = (k: Key) => (this.w.busy ?? []).filter((b) => b.on === k);
   /** The same in words, or nothing. */
   theirs(k: Key): string {
-    const who = this.theirAgents(k).map((b) => `${b.who}’s`);
-    return who.length ? `${listed(who)} ${who.length === 1 ? "agent is" : "agents are"} on this` : "";
+    return agentsOf(this.theirAgents(k).map((b) => b.who));
   }
   /** Since when the first of them has been on it. */
   theirsSince = (k: Key) =>

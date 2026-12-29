@@ -188,7 +188,7 @@ export interface MergeOrder {
   ignored?: string;
   /** The agents took back an order that the user ignores. Kept, so that it's still ignored if one of them says it again. */
   withdrawn?: boolean;
-  /** The first is merged, and the agent on the next one has checked that it still fits. */
+  /** The first is merged, and the agent on the next one has checked that it still fits. Only the server knows when. */
   checked?: string;
   created: string;
   updated: string;

@@ -2612,7 +2612,8 @@ describe("pull requests that go in one after the other", () => {
     const { x, b, job } = await woken();
     expect(await x.lines.attempt(job.id, false, undefined)).toBe(true);
     x.report(b.id);
-    expect(x.s.first.orders()[0]?.checked).toBeString();
+    // That it was, but not when: it would say at what moment somebody's agent reported.
+    expect(x.s.first.orders()[0]?.checked).toBe("yes");
     await x.lines.sent(job.id, false);
     expect(x.where(b.k)).toEqual(["todo"]);
     expect(x.why(b.k)).toMatchObject({ verb: "Merge", why: "approved, checks pass" });
@@ -2864,7 +2865,7 @@ describe("each other's agents", () => {
     for (const on of ["web#1", "web#2"]) expect((await x.call("POST", "/api/runs", { kind: "work", on }, "anna")).status).toBe(201);
     x.time(5);
     const m = x.s.first.model();
-    expect(m.w.busy).toEqual(["web#2", "web#1"].map((on) => ({ on, who: "anna", since: at })));
+    expect(m.w.busy).toEqual(["web#1", "web#2"].map((on) => ({ on, who: "anna", since: at })));
     expect(m.state(m.issue("web#1") as never)).toBe("taken");
     expect([m.commands("web#1"), m.cautions("web#1"), m.theirs("web#1")]).toEqual([
       [],
@@ -2971,6 +2972,41 @@ describe("each other's agents", () => {
     x.online = true;
     await x.tick();
     expect([x.s.first.getRun(id).state, x.assigned]).toEqual(["working", ["web#2", "web#1"]]);
+  });
+
+  test("two can't be on an issue either when it's closed, which the page says nothing about", async () => {
+    const x = new Sim();
+    x.join("anna");
+    x.addIssue("web#1", { open: false });
+    x.read();
+    const send = (who: string) => x.call("POST", "/api/runs", { kind: "custom", on: "web#1", brief: "Tidy up after it" }, who);
+    expect((await send("anna")).status).toBe(201);
+    expect(x.s.first.world().busy).toEqual([]);
+    expect(error(await send("me"))).toBe("anna’s agent is on this, and one is enough for an issue");
+  });
+
+  test("a request that may have gone out holds back the same one by somebody else, until GitHub settles it or Lines stops looking", async () => {
+    const x = new Sim();
+    const anna = x.join("anna");
+    const k = x.addPull({ author: "me", rabbit: { status: "PENDING", comment: "Reviews paused", at: now() } });
+    x.read();
+    for (const [kind, brief] of [
+      ["ask-review", "bruno"],
+      ["rabbit-trigger", "review"],
+    ] as const) {
+      const add = (my: Person) => my.addRun({ kind, on: k, title: "x", brief });
+      const lost = add(anna);
+      anna.updateRun(lost.id, { state: "failed", unsure: true, tried: now() });
+      expect(() => add(x.s.first)).toThrow("is being asked already");
+      // It turns out that it never went out.
+      anna.updateRun(lost.id, { unsure: false });
+      const other = add(x.s.first);
+      x.s.first.updateRun(other.id, { state: "cancelled" });
+      // Nobody finds out.
+      anna.updateRun(lost.id, { unsure: true });
+      x.time(7 * 60);
+      expect(add(x.s.first).state).toBe("queued");
+    }
   });
 
   test("a review is asked for once, and CodeRabbit gets one command, whoever presses", async () => {

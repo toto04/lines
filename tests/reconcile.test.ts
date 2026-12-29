@@ -709,6 +709,20 @@ test("what Lines keeps for itself outlives its issue", async () => {
   expect(s.first.world().mine).toEqual({ "api#1": "My own words" });
 });
 
+test("what goes wrong with one person's runs doesn't hold up anybody else's", async () => {
+  const x = await lines();
+  const anna = x.s.addUser("anna");
+  const run = anna.addRun({ kind: "rabbit-trigger", on: "gone#1", title: "x", brief: "review", state: "scheduled" });
+  // The first person's turn comes first.
+  spyOn(x.s.first, "withdrawWakes").mockImplementation(() => {
+    throw new Error("Something is wrong with this one");
+  });
+  await x.after(MIN);
+  expect(anna.getRun(run.id).state).toBe("reported");
+  expect(x.s.sync.error).toBeNull();
+  x.s.db.close();
+});
+
 test("a plan refresh waits for a full read of the same cache", async () => {
   const s = new Store(":memory:", SETTINGS);
   const sync = new Syncer(s, source);

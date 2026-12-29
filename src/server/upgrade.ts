@@ -149,7 +149,8 @@ const todos: Step = (db, h) => {
 
 /** An order that is ignored says who did that. Until now there was only one person who could. */
 const ignores: Step = (db, h) => {
-  const me = h.me || (db.query("SELECT v FROM kv WHERE k='me'").get() as { v: string } | null)?.v || "";
+  // Whoever it was until now. The settings can name somebody else from this start on.
+  const me = (db.query("SELECT v FROM kv WHERE k='me'").get() as { v: string } | null)?.v || h.me;
   const first = db.query("SELECT login FROM users ORDER BY login=?1 COLLATE NOCASE DESC, created, rowid LIMIT 1").get(me);
   const save = db.query("UPDATE orders SET json=? WHERE id=?");
   for (const r of db.query("SELECT id, json FROM orders").all() as { id: string; json: string }[]) {

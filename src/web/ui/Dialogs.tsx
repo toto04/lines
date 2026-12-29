@@ -251,6 +251,8 @@ export function Compose({ c }: { c: Composer }) {
           ? "Then look after the pull request until it’s merged"
           : null;
   const cautions = c.key ? m.cautions(c.key) : [];
+  // Somebody else can be faster while the user still writes. The server would refuse it.
+  const possible = c.key ? m.commands(c.key).includes(c.kind) : m.machine;
   const issue = c.kind === "work" && c.key ? m.issue(c.key) : undefined;
   const assigns = issue && !issue.assignees.includes(m.w.me) && !link.behind;
   const submit = async (el: Element) => {
@@ -282,10 +284,10 @@ export function Compose({ c }: { c: Composer }) {
               {c.key && <span>{m.title(c.key)}</span>}
             </div>
           </header>
-          {cautions.length > 0 && (
+          {(cautions.length > 0 || !possible) && (
             <div className="caution">
-              <b>Before you send it</b>
-              {cautions.join(" ")}
+              <b>{possible ? "Before you send it" : "You can’t send this now"}</b>
+              {cautions.join(" ") || "Something has changed since you opened this."}
             </div>
           )}
           <label>
@@ -298,7 +300,7 @@ export function Compose({ c }: { c: Composer }) {
               required
               maxLength={8000}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) e.currentTarget.form?.requestSubmit();
+                if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && possible) e.currentTarget.form?.requestSubmit();
               }}
             />
           </label>
@@ -328,7 +330,7 @@ export function Compose({ c }: { c: Composer }) {
             <button type="button" className="btn" onClick={() => set({ compose: null })}>
               Cancel
             </button>
-            <button type="submit" className="btn p a-agent" disabled={busy || !text.trim()}>
+            <button type="submit" className="btn p a-agent" disabled={busy || !possible || !text.trim()}>
               <Icon n="send" />
               Send to {m.w.box}
             </button>

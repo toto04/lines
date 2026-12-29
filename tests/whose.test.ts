@@ -377,16 +377,23 @@ describe("side by side", () => {
     const old = new Date(Date.now() - 36e5).toISOString();
     marco.addRun({ kind: "work", on: "web#1", pr: "web#2", title: "x", brief: "x", created: old });
     marco.addRun({ kind: "review", on: "web#2", pr: "web#2", title: "x", brief: "x" });
-    // Nobody hears of one that is on something Lines doesn't show.
-    marco.addRun({ kind: "work", on: "secret#1", title: "x", brief: "x" });
+    // Nobody hears of one that is on something Lines doesn't show, not even that there is news.
+    const so = [told.anna, anna.tag];
+    const secret = marco.addRun({ kind: "work", on: "secret#1", title: "x", brief: "x" });
+    expect([told.anna, anna.tag]).toEqual(so as never);
+    marco.updateRun(secret.id, { state: "cancelled" });
+    // Nor of another one on an item that already has one, whichever came last.
+    for (const on of ["web#1", "web#3", "web#5"]) marco.addRun({ kind: "custom", on, title: "x", brief: "x" });
+    expect([told.anna, anna.tag]).toEqual(so as never);
     const by = Object.fromEntries((await world(hers)).busy?.map((b) => [b.on, b.since]) ?? []);
     expect(by).toMatchObject({ "web#1": old, "web#2": old });
     expect(Object.keys(by).sort()).toEqual(["web#1", "web#2", "web#3", "web#5"]);
     // Marco's own page has his runs, and doesn't call them somebody else's.
     expect(marco.world().busy).toEqual([]);
     const before = told.anna;
-    marco.updateRun(`${MARK}-asks`, { state: "cancelled" });
-    expect(told.anna).toBe(before + 1);
+    for (const r of marco.activeRuns()) if (r.on === "web#3") marco.updateRun(r.id, { state: "cancelled" });
+    // The oldest one goes, then the last one.
+    expect(told.anna).toBeGreaterThan(before);
     expect(anna.world().busy?.map((b) => b.on)).not.toContain("web#3");
   });
 
@@ -663,6 +670,18 @@ describe("a database from when there was only one person", () => {
       s.db.close();
     }
     expect(readdirSync(dir)).toContain("three.sqlite.v3");
+  });
+  test("an order was ignored by whoever Lines was about until then, whatever the settings say now", () => {
+    const path = join(dir, "ignored.sqlite");
+    let s = new Store(path, SETTINGS);
+    s.addUser("anna");
+    const o = { id: "o", created: at(0), updated: at(0), first: "web#1", next: "web#2", why: "x", must: false, runs: [], ignored: true };
+    s.db.query("INSERT INTO orders VALUES('o',?,?)").run(at(0), JSON.stringify(o));
+    s.db.run("PRAGMA user_version=3");
+    s.db.close();
+    s = new Store(path, { me: "anna" });
+    expect([s.first.login, s.first.orders()[0]?.ignored]).toEqual(["anna", "me"]);
+    s.db.close();
   });
   test("another login in the settings is the same person, unless somebody else has that one", () => {
     const path = join(dir, "login.sqlite");
