@@ -513,7 +513,7 @@ function TaskBody({ t }: { t: Task }) {
     if (await send(`tasks/${t.id}`, { state })) toast(state === "asked" ? "Moved to “You’re waiting on”" : "Back on your list");
   };
   const free = async () => {
-    if (await send(`tasks/${t.id}/free`, { from: t.assignee })) toast("Nobody has it now, so anyone can take it");
+    if (await send(`tasks/${t.id}/free`, { from: t.assignee, claim: t.claim })) toast("Nobody has it now, so anyone can take it");
   };
   const writer = t.by === m.w.me ? "you" : t.by;
   const added = t.origin === "agent" ? `, added by ${writer === "you" ? "your" : `${writer}’s`} agent` : `, added by ${writer}`;

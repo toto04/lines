@@ -863,8 +863,14 @@ export class Model {
   othersIn = (t: Task) => uniq([t.by, ...(t.also ?? [])]).filter((u) => u !== this.w.me);
   /** Something of the user's that can't go on before this to-do, also with others in between. */
   private holdsUp(t: Task): Key | undefined {
+    // Without those where the order goes in a circle: nothing waits there.
+    const tasks = (k: Key) => {
+      const t = this.task(k);
+      return t ? this.order(t).next : [];
+    };
     const next = (k: Key): Key[] => [
-      ...(this.task(k)?.gates ?? this.pull(k)?.closes ?? []).filter(this.isOpen),
+      ...tasks(k),
+      ...(this.pull(k)?.closes ?? []).filter(this.isOpen),
       ...this.following(k),
       ...this.dependents(k),
     ];
@@ -1056,7 +1062,8 @@ export class Model {
 
   /** Issues nobody has started and nothing blocks, most useful first. */
   ready(): { key: Key; weight: number }[] {
-    const busy = new Set(this.w.tasks.filter((t) => t.state !== "done").map((t) => t.from));
+    // Somebody has begun when they have a to-do about it. One that nobody has says nothing about that.
+    const busy = new Set(this.w.tasks.filter((t) => t.state !== "done" && t.assignee).map((t) => t.from));
     const handed = new Set(this.w.runs.filter((r) => isActive(r)).map((r) => r.on));
     return this.issues
       .filter((i) => i.tree && !i.assignees.length && !busy.has(i.key) && !handed.has(i.key) && this.state(i) === "ready")

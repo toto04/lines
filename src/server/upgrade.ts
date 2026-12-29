@@ -133,7 +133,9 @@ const todos: Step = (db, h) => {
   const { login } = first as { login: string };
   const save = db.query("UPDATE tasks SET json=? WHERE id=?");
   for (const r of db.query("SELECT id, json FROM tasks").all() as { id: string; json: string }[]) {
-    const { who, kind: _, origin, state, ...t } = JSON.parse(r.json) as Record<string, string | null>;
+    const { who: said, kind: _, origin, state, ...t } = JSON.parse(r.json) as Record<string, string | null>;
+    // Lines only ever saved text there. Anything else must not keep it from starting.
+    const who = String(said ?? "");
     const asks = !who || ["you", login.toLowerCase()].includes(who.toLowerCase()) ? null : who;
     const now = {
       ...{ assignee: login, asks, by: login },

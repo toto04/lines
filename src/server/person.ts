@@ -310,20 +310,27 @@ export class Person {
     const t = this.shared.one<Task>("tasks", i);
     if (t.assignee === this.login) return this.asTask(t);
     if (t.assignee) throw new Conflict(`${t.assignee} has just taken this`);
-    return this.saveTask({ ...t, assignee: this.login });
+    return this.saveTask({ ...t, assignee: this.login, claim: newId("c") });
   }
   /**
-   * Whoever has it gives it back, or an admin does it for them. `from`: who had it on the page where that was pressed. It can
-   * be somebody else's by now.
+   * Whoever has it gives it back, or an admin does it for them. `from` and `claim`: who had it on the page where that was
+   * pressed, and since which time they took it. It can be somebody else's by now, or theirs again.
+   *
+   * An agent of theirs that hasn't started on it won't. One that has goes on and reports to them: only they decide about it.
    */
-  freeTask(i: string, from: string): Task {
+  freeTask(i: string, from: string, claim?: string): Task {
     const t = this.shared.one<Task>("tasks", i);
     if (t.state === "done") throw new Conflict("This is done already");
     if (!t.assignee) return this.asTask(t);
     if (t.assignee !== from) throw new Conflict(`${t.assignee} has this now`);
+    if (t.claim !== claim) throw new Conflict(`${t.assignee} has taken this again in the meantime`);
     if (t.assignee !== this.login && !this.admin) throw new Conflict(`Only ${t.assignee} or an admin can give this back`);
     // Whoever takes it next hasn't asked anybody.
-    return this.saveTask({ ...t, assignee: null, state: "todo" });
+    return this.db.transaction(() => {
+      const u = this.store.everybody().find((p) => p.login === t.assignee);
+      for (const r of u?.activeRuns() ?? []) if (r.on === `task:${i}` && r.state === "queued") u?.cancelRun(r.id);
+      return this.saveTask({ ...t, assignee: null, claim: undefined, state: "todo" });
+    })();
   }
   /* Which pull request goes first */
   private allOrders = () => this.shared.all<MergeOrder>("orders");

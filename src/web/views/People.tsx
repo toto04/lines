@@ -13,6 +13,7 @@ export function People() {
   );
   const rows = names
     .map((u) => {
+      const d = m.duties(u);
       const own = m.pulls.filter((p) => p.author === u);
       const merged = own.filter((p) => p.merged && p.merged > week);
       const c = new Map<string, number>();
@@ -22,11 +23,13 @@ export function People() {
         merged,
         open: own.filter((p) => p.state === "open").length,
         plans: [...c].sort((a, b) => b[1] - a[1]),
-        d: m.duties(u),
+        d,
+        // Theirs, but somebody has to answer or something has to be merged first.
+        still: [...d.wait, ...d.later].filter((x) => m.task(x.key)).length,
         owe: u === m.w.me ? [] : mine.filter((t) => m.byKey.get(t.key)?.author === u),
       };
     })
-    .filter((x) => x.merged.length + x.open + x.d.todo.length)
+    .filter((x) => x.merged.length + x.open + x.d.todo.length + x.still)
     .sort((a, b) => b.merged.length - a.merged.length || b.open - a.open);
   return (
     <>
@@ -45,6 +48,13 @@ export function People() {
               at += (n / x.merged.length) * 100;
               return `var(--${m.plans.get(p)?.color ?? "stream"}) ${a + 1}% ${at - 1}%, transparent ${at - 1}% ${at + 1}%`;
             });
+            const parked = x.d.parked.length;
+            const rest = [
+              x.d.todo.length > 4 && `and ${x.d.todo.length - 4} more`,
+              x.still > 0 && `${plural(x.still, "to-do")} waiting for an answer or a merge`,
+              !x.d.todo.length && !x.owe.length && parked > 0 && plural(parked, "parked PR"),
+            ].filter(Boolean);
+            if (!rest.length && !x.d.todo.length && !x.owe.length) rest.push("Nothing to do right now");
             return (
               <motion.article
                 key={x.u}
@@ -86,10 +96,7 @@ export function People() {
                   {x.d.todo.slice(0, 4).map((t) => (
                     <Mini key={t.key} k={t.key} act={t.act} />
                   ))}
-                  {!x.d.todo.length && !x.owe.length && (
-                    <span className="soft">{x.d.parked.length ? plural(x.d.parked.length, "parked PR") : "Nothing to do right now"}</span>
-                  )}
-                  {x.d.todo.length > 4 && <span className="soft">and {x.d.todo.length - 4} more</span>}
+                  {rest.length > 0 && <span className="soft">{rest.join(", ")}</span>}
                 </div>
               </motion.article>
             );

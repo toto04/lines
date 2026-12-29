@@ -70,7 +70,7 @@ const Body = {
   watch: z.object({ on: z.boolean() }),
   answer: z.object({ text: z.string().min(1).max(2000) }),
   task: z.object({ state: z.enum(["todo", "asked", "done"]) }),
-  free: z.object({ from: z.string() }),
+  free: z.object({ from: z.string(), claim: z.string().optional() }),
   order: z.object({ ignored: z.boolean() }),
   addTask: z.object({
     title: z.string().min(2).max(120),
@@ -622,7 +622,10 @@ export function createApp(o: AppOptions) {
     "POST /api/tasks": addTask,
     "POST /api/tasks/:id": async ({ my, req, id }) => json(my.updateTask(id, await read(req, Body.task))),
     "POST /api/tasks/:id/take": ({ my, id }) => json(my.takeTask(id)),
-    "POST /api/tasks/:id/free": async ({ my, req, id }) => json(my.freeTask(id, (await read(req, Body.free)).from)),
+    "POST /api/tasks/:id/free": async ({ my, req, id }) => {
+      const { from, claim } = await read(req, Body.free);
+      return json(my.freeTask(id, from, claim));
+    },
     "POST /api/orders/:id": async ({ my, req, id }) => json(my.ignoreOrder(id, (await read(req, Body.order)).ignored)),
     "POST /api/questions/:id/answer": async ({ my, req, id }) => json(my.answer(id, (await read(req, Body.answer)).text)),
     "PUT /api/mine": async ({ my, req }) => {

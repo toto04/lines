@@ -148,6 +148,8 @@ export interface Task {
   detail: string;
   /** The login of whoever does it. Nobody: anybody can take it. */
   assignee: string | null;
+  /** New each time somebody takes it, so that nobody frees it by a page from before that. */
+  claim?: string;
   /** Who has to be asked: "Board", "Legal", a login… Nobody: it's done by hand. */
   asks: string | null;
   /** The login of whoever wrote it, themselves or through their agent. */

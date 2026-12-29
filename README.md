@@ -103,6 +103,8 @@ A to-do is something outside GitHub that holds up work. Everybody sees all of th
 - What an agent writes belongs to the agent's owner. When it says `anyone`, nobody has it, and it waits under "Anyone can take".
 - **I'll do it** takes one that nobody has. If two people press at once, the second reads who was faster.
 - **Give it back** makes it free again. An admin can do that for somebody who's gone, with **Free it**. It then starts again at "to do", even if somebody had been asked already.
+- An agent that hasn't started on it when it's given back won't. One that is at work goes on and reports to its owner, who can cancel it.
+- An issue can be handed off while nobody has the to-do about it, unless the to-do holds it up.
 - Only the person who has it can mark it as asked or done, and so can their agents.
 - Its text can be changed by whoever wrote it or has it.
 - `asks` names who has to answer when it's a question for somebody, such as the board. That is never the person who has the to-do: they do the asking.

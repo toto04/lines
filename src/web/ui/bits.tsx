@@ -318,8 +318,8 @@ function Order({ k }: { k: Key }) {
 export const Take = ({ t, main }: { t: Task; main?: boolean }) => (
   <button
     type="button"
-    className={cx("btn", main && "p a-hand")}
-    title={t.title}
+    className={cx("btn take", main && "p a-hand")}
+    aria-label={`I’ll do it: ${t.title}`}
     onClick={async (e) => {
       e.stopPropagation();
       const sparks = sparksFrom(e.currentTarget, "--decide");

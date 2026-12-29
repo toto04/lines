@@ -228,7 +228,7 @@ describe("what one person has", () => {
       "POST /api/tasks": () => [["/api/tasks", { body: { title: "Mine too", from: "web#1" } }]],
       "POST /api/tasks/:id/take": () => [[`/api/tasks/${x.task}/take`, { method: "POST" }]],
       "POST /api/tasks/:id": () => [[`/api/tasks/${x.task}`, { body: { state: "asked" } }]],
-      "POST /api/tasks/:id/free": () => [[`/api/tasks/${x.task}/free`, { body: { from: "anna" } }]],
+      "POST /api/tasks/:id/free": () => [[`/api/tasks/${x.task}/free`, { body: { from: "anna", claim: x.anna.getTask(x.task).claim } }]],
       "POST /api/orders/:id": () => [true, false].map((ignored) => [`/api/orders/${x.order}`, { body: { ignored } }]),
       "POST /api/questions/:id/answer": (id) =>
         ["open", "answered"].map((i) => [`/api/questions/${id(i)}/answer`, { body: { text: "Yes" } }]),
@@ -564,6 +564,8 @@ describe("a database from when there was only one person", () => {
       todo("done", { state: "done", origin: "you" }),
       todo("asked", { state: "asked", kind: "decide", who: "Direttivo", after: ["web#2"], run: "r" }),
       todo("self", { state: "asked", who: "marco" }),
+      // Lines never wrote one like this, but it mustn't keep the server from starting.
+      todo("odd", { who: 7 }),
     );
     db.close();
     for (let i = 0; i < 2; i++) {
@@ -574,6 +576,7 @@ describe("a database from when there was only one person", () => {
         done: { ...said, asks: null, state: "done", origin: "person" },
         asked: { ...said, asks: "Direttivo", state: "asked", after: ["web#2"] },
         self: { ...said, asks: null, state: "todo" },
+        odd: { ...said, asks: "7" },
       });
       const { n } = s.db.query("SELECT count(*) AS n FROM tasks WHERE json LIKE '%\"who\"%' OR json LIKE '%\"kind\"%'").get() as {
         n: number;
