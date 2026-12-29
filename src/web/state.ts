@@ -284,7 +284,10 @@ const feed = createFeed({
   heard: (heard) => set({ heard }),
 });
 /** `again`: read the world after it, to see what it did. */
-export async function send(path: string, body?: unknown, method = "POST", again = true): Promise<boolean> {
+export const send = async (path: string, body?: unknown, method = "POST", again = true): Promise<boolean> =>
+  (await ask(path, body, method, again)) !== null;
+/** The same, for when the answer matters. null: it didn't work, and the user knows. */
+export async function ask<T extends object>(path: string, body?: unknown, method = "POST", again = false): Promise<T | null> {
   try {
     const res = await fetch(`/api/${path}`, {
       method,
@@ -294,22 +297,23 @@ export async function send(path: string, body?: unknown, method = "POST", again 
     });
     if (res.type === "opaqueredirect") {
       set({ link: "signed-out" });
-      return false;
+      return null;
     }
     if (!res.ok) {
       const e = (await res.json().catch(() => null)) as { error?: string; door?: boolean } | null;
       if (e?.door) {
         shut();
-        return false;
+        return null;
       }
       toast(e?.error ?? "That didn’t work. Try again.");
-      return false;
+      return null;
     }
+    const answer = (await res.json()) as T;
     if (again) await feed.load();
-    return true;
+    return answer;
   } catch {
     toast("No connection to Lines. Nothing was sent.");
-    return false;
+    return null;
   }
 }
 

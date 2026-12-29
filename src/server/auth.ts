@@ -1,7 +1,7 @@
 /**
  * Who is calling. People sign in with GitHub, and a cookie says who they are (door.ts). Agents, the dispatcher and the widgets
- * show a token, which decides what they may do. Where Cloudflare Access is in front of Lines, all of them have to get past it
- * first: it signs every request.
+ * show a token, which decides what they may do: one that somebody made on their own page (tokens.ts), or one in the settings.
+ * Where Cloudflare Access is in front of Lines, all of them have to get past it first: it signs every request.
  */
 import { timingSafeEqual } from "node:crypto";
 import { createRemoteJWKSet, type JWTVerifyGetKey, jwtVerify } from "jose";
@@ -10,8 +10,11 @@ import type { Door } from "./door";
 import type { Env } from "./env";
 import type { Store } from "./store";
 
-/** `setup`: somebody with a code from the server. Lines doesn't know who, so they only get the setup and "Status". */
-export type Role = "user" | "agent" | "widget" | "setup";
+/**
+ * `agent`: a box, and the agents on it. `mcp`: an agent elsewhere, which only gets the tools. `setup`: somebody with a code from
+ * the server. Lines doesn't know who, so they only get the setup and "Status".
+ */
+export type Role = "user" | "agent" | "mcp" | "widget" | "setup";
 export interface Caller {
   role: Role;
   /** The id of an account. Empty for `setup`. */
@@ -44,11 +47,14 @@ export interface FrontConfig {
   agentToken: string;
   widgetToken: string;
 }
-/** What can be said without knowing any accounts: a token in the settings, or a browser that may come as far as the door. */
+/**
+ * What can be said without knowing any accounts: a token in the settings, or a browser that may come as far as the door.
+ * `theirs` looks up all other tokens. Without it they're unknown.
+ */
 export function createFront(c: FrontConfig, keys?: JWTVerifyGetKey) {
   const jwks = keys ?? (c.mode === "access" ? createRemoteJWKSet(new URL(`https://${c.team}/cdn-cgi/access/certs`)) : undefined);
 
-  return async (req: Request): Promise<"agent" | "widget" | "browser"> => {
+  return async <T = never>(req: Request, theirs?: (token: string) => T | null): Promise<"agent" | "widget" | "browser" | T> => {
     let person = c.mode !== "access";
     if (c.mode === "access") {
       const jwt = req.headers.get("cf-access-jwt-assertion");
@@ -68,6 +74,8 @@ export function createFront(c: FrontConfig, keys?: JWTVerifyGetKey) {
     if (bearer) {
       if (c.agentToken && same(bearer, c.agentToken)) return "agent";
       if (c.widgetToken && same(bearer, c.widgetToken)) return "widget";
+      const known = theirs?.(bearer);
+      if (known) return known;
       throw new Denied("Unknown token");
     }
     if (person) return "browser";
@@ -97,7 +105,8 @@ export interface AuthOptions {
 export const createAuth =
   ({ front, door, codes, store }: AuthOptions) =>
   async (req: Request): Promise<Caller> => {
-    const at = await front(req);
+    const at = await front(req, (token) => store()?.tokens.who(token) ?? null);
+    if (typeof at === "object") return { role: at.kind === "agent" ? "mcp" : at.kind, user: at.owner, still: at.still };
     const s = store();
     if (at !== "browser") {
       if (!s) throw new Denied("Lines isn't set up yet");

@@ -354,10 +354,22 @@ export interface Member {
   created: string;
   out: "left" | "removed" | null;
 }
+/** What a token is for: a widget reads the summary, an agent has the tools of the MCP server. */
+export type TokenKind = "widget" | "agent";
+/** `name`: where its owner uses it. `used`: null if nothing ever did. */
+export interface Token {
+  id: string;
+  kind: TokenKind;
+  name: string;
+  created: string;
+  used: string | null;
+}
 /** Your own page. */
 export interface AccountInfo {
   /** false: nobody has to sign in here, on a development machine. */
   signOut: boolean;
+  /** Your own, the newest first. */
+  tokens: Token[];
   /** Everybody with an account, for admins. */
   members: Member[] | null;
 }

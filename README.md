@@ -46,9 +46,10 @@ Lines has a GitHub App of its own (`src/server/github-app.ts`). An owner of the 
 
 - **An account** is a number on GitHub, so somebody with a new login is still the same person, and somebody who takes over an old login isn't.
 - **A browser stays signed in for 30 days.** The database only has hashes of the cookies. "Sign out" is on your own page, behind your face at the top right, and also deletes the copy that the page keeps for when you're offline.
-- **Whoever leaves the organization** loses Lines within an hour: their sessions and their box. What their agents were on is free for others (`members.ts`). Lines can't reach their machine any more, so an agent that is working there goes on until they stop it. Only a clear answer by GitHub counts. If it doesn't answer, or a list isn't complete, nobody loses anything.
+- **Whoever leaves the organization** loses Lines within an hour: their sessions, their tokens and their box. What their agents were on is free for others (`members.ts`). Lines can't reach their machine any more, so an agent that is working there goes on until they stop it. Only a clear answer by GitHub counts. If it doesn't answer, or a list isn't complete, nobody loses anything.
 - **Admins** see on their own page who has an account. They can remove somebody, let them back in, make others admins, and free to-dos. They don't get to see what belongs to somebody else, and can't change their own account, so there is always one left. Whoever sets Lines up is the first.
 - **A code from the server** opens the setup and "Status", and nothing else, for when nobody can sign in: `docker compose exec lines bun run code`. Whoever then signs in with that browser is an admin, because they run the server.
+- **A token** is for what can't sign in, and you make it on your own page. One for a widget only reads `/api/widget`, one for an agent elsewhere only reaches the MCP server, and both only get to what is yours. Lines shows it once and keeps a hash (`tokens.ts`). The page says when each was last used and has a button to revoke it. Signing out everywhere doesn't touch them.
 - **The tokens in the settings** (`LINES_AGENT_TOKEN`, `LINES_WIDGET_TOKEN`) belong to the first person: `LINES_ME`, or whoever set Lines up. Once Lines has asked GitHub for that person's number, `LINES_ME` doesn't count any more. The tokens stop working while that person is out, and work again when an admin lets them back in: to end them for good, change them in the settings.
 
 Cloudflare Access can be in front of all that. Lines then checks its signature on every request (`ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`), and people sign in twice.
@@ -245,11 +246,11 @@ The page calls the box by its hostname, until you give it a name with `LINES_BOX
 
 With `LINES_MCP_PORT` set, the dispatcher also serves the MCP server at `http://127.0.0.1:<port>/mcp` and adds the credentials itself, so agents on the same machine need only that address. It accepts local agents only, never browsers.
 
-An agent elsewhere can use `<LINES_URL>/mcp` with three headers: `Authorization: Bearer <LINES_AGENT_TOKEN>`, `CF-Access-Client-Id` and `CF-Access-Client-Secret`.
+An agent elsewhere can use `<LINES_URL>/mcp` with the header `Authorization: Bearer <token>`. Its owner makes that token on their own page. It opens nothing that is meant for the box. Behind Cloudflare Access it also needs `CF-Access-Client-Id` and `CF-Access-Client-Secret`.
 
 ### Widgets
 
-`GET /api/widget` returns the counts, the next things to do and each plan's progress. Use `LINES_WIDGET_TOKEN` as the bearer token, plus an Access service token.
+`GET /api/widget` returns the counts, the next things to do and each plan's progress. They are yours if the bearer token is one that you made for a widget on your own page, and the first person's with `LINES_WIDGET_TOKEN`. Behind Cloudflare Access it also needs a service token.
 
 ## Licence
 

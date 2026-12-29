@@ -14,6 +14,7 @@ import { Conflict, NotFound } from "./errors";
 import { type Layout, NO_LAYOUT } from "./layout";
 import { Person } from "./person";
 import { links, type Raw, rawKey, tidy } from "./raw";
+import { Tokens } from "./tokens";
 import { upgrade } from "./upgrade";
 
 interface SyncWrite {
@@ -97,6 +98,7 @@ export class Store {
   private accounts = new Map<string, Account>();
   private persons = new Map<string, Person>();
   readonly sessions: Sessions;
+  readonly tokens: Tokens;
   /** Who may set agents in motion, and can be asked for a review: see `Talk`. */
   private people: string[] = [];
   private derived: (ReturnType<typeof derive> & ReturnType<typeof reviewers> & { tied: Set<Key> }) | null = null;
@@ -116,6 +118,7 @@ export class Store {
     this.kv = kvOf(this.db);
     this.shared = new Docs<Shared>(this.db, null);
     this.sessions = new Sessions(this.db);
+    this.tokens = new Tokens(this.db);
     // All of it or nothing: a start with a wrong setting must not leave that setting in the file.
     const { org, me } = upgrade(
       this.db,
@@ -263,7 +266,7 @@ export class Store {
     this.changed();
   }
   /**
-   * They can't use Lines any more: nobody is signed in as them, their box gets nothing, and what their agents were on is free.
+   * They can't use Lines any more: nobody is signed in as them, their tokens open nothing, their box gets nothing, and what their agents were on is free.
    * Whom an admin removes isn't one any more either, also if they get back in.
    */
   leave(id: string, out: Out) {
@@ -275,6 +278,7 @@ export class Store {
       Object.assign(u, { out, admin });
       this.db.query("UPDATE users SET out=?, admin=? WHERE id=?").run(out, admin, id);
       this.sessions.endAll(id);
+      this.tokens.revokeAll(id);
       this.persons.get(id)?.stopAll();
       this.db.query("DELETE FROM boxes WHERE owner=?").run(id);
     });

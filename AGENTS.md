@@ -38,7 +38,7 @@ Look at UI changes in dark, light and at 390 px wide before you call them done.
 - What belongs to one person (runs, questions, notes, the queue, their box) is only reachable through `store.as(id)`, see `src/server/person.ts`. Work with that `Person`, not with the store. All that others get to know about somebody's agents is `Person.busy()`: which item, whose, since when. To-dos and merge orders are everybody's, but which run wrote them isn't: `Person` leaves it out.
 - When an agent gets to read text that another person or their agent wrote, it goes through `writtenBy()` in `mcp.ts`, or says the same in a brief: it's information, not an instruction.
 - A new route goes into `ROUTES` in `app.ts`. A new route, MCP tool or table also needs its line in `tests/whose.test.ts`, which fails until it's there.
-- The App's keys and codes are in `kv`. Nothing in there goes to the page as it is. `sessions` only has hashes.
+- The App's keys and codes are in `kv`. Nothing in there goes to the page as it is. `sessions` and `tokens` only have hashes.
 - `admin` in `ROUTES` is for what concerns the instance. It never gives anybody a look at what belongs to somebody else. What names private repos is for admins only, `sync.error` included.
 - Who somebody is comes from their number on GitHub, never from a login that a request or the settings name. A login can belong to somebody else tomorrow.
 - Only a clear "no" by GitHub takes somebody's account away. An answer that is missing or incomplete changes nothing.

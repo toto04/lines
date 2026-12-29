@@ -67,6 +67,10 @@ export function createTables(db: Database) {
     "CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, login TEXT NOT NULL UNIQUE COLLATE NOCASE, admin INTEGER NOT NULL, created TEXT NOT NULL, lastSeen TEXT, awaySince TEXT, github INTEGER, out TEXT)",
   );
   db.run("CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY, owner TEXT NOT NULL, created TEXT NOT NULL, until TEXT NOT NULL)");
+  // `used`: when it last opened something, give or take a minute.
+  db.run(
+    "CREATE TABLE IF NOT EXISTS tokens(id TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, owner TEXT NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, created TEXT NOT NULL, used TEXT)",
+  );
   // One for each person. `at`: when it last asked for work.
   db.run("CREATE TABLE IF NOT EXISTS boxes(owner TEXT PRIMARY KEY, name TEXT, version TEXT, at TEXT)");
   db.run("CREATE TABLE IF NOT EXISTS mine(owner TEXT NOT NULL, key TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY(owner, key))");

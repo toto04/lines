@@ -2,7 +2,7 @@
 
 The plan for taking Lines from one person's dashboard to something any GitHub organization can use. PoliNetwork is the first one, on Nayru until it has proven itself.
 
-Status: [phase 1](#1-no-names-in-the-code) and [phase 2](#2-the-github-app) run. Of [phase 3](#3-people), everything up to signing in is built. Tokens and the second person are next. [How it should feel](#how-it-should-feel) is agreed, and everything else follows from it.
+Status: [phase 1](#1-no-names-in-the-code) and [phase 2](#2-the-github-app) run. Of [phase 3](#3-people), everything up to tokens is built. The second person is next. [How it should feel](#how-it-should-feel) is agreed, and everything else follows from it.
 
 ## What Lines is, and isn't
 
@@ -280,7 +280,7 @@ Still behind Cloudflare Access. The data comes first and the sign-in last, so no
 **3.4 Signing in.**
 
 - [x] Accounts, sessions and GitHub sign-in through the App, which has the address for it already. Each browser has its own way there and back. In the setup there is only one for all.
-- [x] Your face at the top right leads to your own page: sign out and, for admins, who has an account. They can remove somebody, let them back in, and make others admins. Tokens come in 3.5.
+- [x] Your face at the top right leads to your own page: sign out and, for admins, who has an account. They can remove somebody, let them back in, and make others admins.
 - [x] "Status" is for admins, because it names private repos that Lines leaves out. Everybody else sees when Lines last read GitHub, and if something is wrong.
 - [x] The setup code only opens the setup and "Status", for when nobody can sign in. Whoever sets up a new Lines gets the first account, and whoever signs in after typing a code is an admin: they run the server.
 - [x] The copy for offline use is deleted when you sign out or somebody else signs in.
@@ -289,8 +289,8 @@ Still behind Cloudflare Access. The data comes first and the sign-in last, so no
 
 **3.5 Tokens.**
 
-- [ ] For a widget (reads the summary) and for an agent elsewhere (only the MCP server), on your own page. Shown once, with when each was last used and a button to revoke it.
-- [ ] `LINES_AGENT_TOKEN` and `LINES_WIDGET_TOKEN` count as the first admin's until phase 4, so Naydra goes on.
+- [x] For a widget (reads the summary) and for an agent elsewhere (only the MCP server), on your own page. Shown once, with when each was last used and a button to revoke it.
+- [x] `LINES_AGENT_TOKEN` and `LINES_WIDGET_TOKEN` count as the first admin's until phase 4, so Naydra goes on.
 
 **3.6 A second person.**
 

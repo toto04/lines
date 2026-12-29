@@ -67,6 +67,7 @@ const Body = {
     /** Stay with the pull request until it's approved (reviews) or merged. */
     follow: z.boolean().optional(),
   }),
+  token: z.object({ kind: z.enum(["widget", "agent"]), name: z.string().trim().min(1).max(60) }),
   watch: z.object({ on: z.boolean() }),
   answer: z.object({ text: z.string().min(1).max(2000) }),
   task: z.object({ state: z.enum(["todo", "asked", "done"]) }),
@@ -158,7 +159,7 @@ function named(body: string): string[] {
  */
 export const ROUTES = {
   "GET /api/widget": ["user", "agent", "widget"],
-  "POST /mcp": ["agent"],
+  "POST /mcp": ["agent", "mcp"],
   "GET /api/dispatch/poll": ["agent"],
   "POST /api/dispatch/attempt": ["agent"],
   "POST /api/dispatch/sent": ["agent"],
@@ -169,6 +170,8 @@ export const ROUTES = {
   "GET /api/status": ["admin", "setup"],
   "GET /api/account": ["user"],
   "POST /api/account/sign-out": ["user"],
+  "POST /api/tokens": ["user"],
+  "POST /api/tokens/:id/revoke": ["user"],
   "POST /api/members/:id": ["admin"],
   "POST /api/seen": ["user"],
   "POST /api/sync": ["user"],
@@ -629,11 +632,20 @@ export function createApp(o: AppOptions) {
     "GET /api/world": world,
     "GET /api/events": ({ my, req, still }) => events(my, req.signal, still),
     "GET /api/status": status,
-    "GET /api/account": ({ my }) => json({ signOut: !!o.signOut, members: my.admin ? store.members() : null } satisfies AccountInfo),
+    "GET /api/account": ({ my }) =>
+      json({ signOut: !!o.signOut, tokens: my.tokens(), members: my.admin ? store.members() : null } satisfies AccountInfo),
     "POST /api/account/sign-out": async ({ my, req }) => {
       const { everywhere } = await read(req, Body.signOut);
       if (!o.signOut) throw new Conflict("Nobody has to sign in here");
       return json({ ok: true }, 200, { "set-cookie": o.signOut(req, my.id, everywhere) });
+    },
+    "POST /api/tokens": async ({ my, req }) => {
+      const { kind, name } = await read(req, Body.token);
+      return json({ token: my.makeToken(kind, name) }, 201);
+    },
+    "POST /api/tokens/:id/revoke": ({ my, id }) => {
+      my.revokeToken(id);
+      return json({ ok: true });
     },
     "POST /api/members/:id": async ({ my, req, id }) => {
       store.change(my, id, await read(req, Body.member));
@@ -672,7 +684,7 @@ export function createApp(o: AppOptions) {
   function routeOf(req: Request, { pathname }: URL): { route: Route | null; id: string } {
     // It answers every other method itself.
     if (pathname === "/mcp") return { route: "POST /mcp", id: "" };
-    const m = /^(\/api\/(?:runs|tasks|questions|orders|members)\/)([\w-]+)((?:\/\w+)?)$/.exec(pathname);
+    const m = /^(\/api\/(?:runs|tasks|questions|orders|members|tokens)\/)([\w-]+)((?:\/\w+)?)$/.exec(pathname);
     const at = `${req.method} ${m ? `${m[1]}:id${m[3]}` : pathname}`;
     return { route: Object.hasOwn(ROUTES, at) ? (at as Route) : null, id: m?.[2] ?? "" };
   }
@@ -700,7 +712,8 @@ export function createApp(o: AppOptions) {
     }
     const my = store.as(user);
     const allowed = () => {
-      if (still && !still()) throw new Denied("This browser isn't signed in", 401, true);
+      if (still && !still())
+        throw role === "user" ? new Denied("This browser isn't signed in", 401, true) : new Denied("This token was revoked");
       if (my.out) throw new Denied("This account can't use Lines any more", 403);
       if (!may.includes(role) && !(role === "user" && my.admin && may.includes("admin")))
         throw new Denied(role === "user" && may.includes("admin") ? "Only an admin can do that" : "This token can't do that", 403);
