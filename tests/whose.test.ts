@@ -29,7 +29,7 @@ function as(s: Store, my: Person) {
   let role: Role = "user";
   const nothing = async () => Promise.reject(new Error("There is no GitHub here"));
   const source = sourceOf({
-    ...{ org: s.org.name, skipRepos: [], privateRepos: false },
+    ...{ org: s.org.name, skipRepos: [] },
     access: { token: nothing, renew: () => false, given: nothing },
   });
   const app = createApp({

@@ -699,10 +699,22 @@ export function createApp(o: AppOptions) {
       throw new Denied("This browser isn't signed in", 401, true);
     }
     const my = store.as(user);
-    if (!may.includes(role) && !(role === "user" && my.admin && may.includes("admin")))
-      throw new Denied(role === "user" && may.includes("admin") ? "Only an admin can do that" : "This token can't do that", 403);
+    const allowed = () => {
+      if (still && !still()) throw new Denied("This browser isn't signed in", 401, true);
+      if (my.out) throw new Denied("This account can't use Lines any more", 403);
+      if (!may.includes(role) && !(role === "user" && my.admin && may.includes("admin")))
+        throw new Denied(role === "user" && may.includes("admin") ? "Only an admin can do that" : "This token can't do that", 403);
+    };
+    allowed();
     if (role === "user" && req.method !== "GET") ownPage(req);
-    return route ? handlers[route]({ my, req, url, id, still }) : missing();
+    if (!route) return missing();
+    // What a request brings along, and what GitHub has to say, can take a while. Somebody who was let in before that may not be
+    // any more.
+    const whole = req.body ? new Request(req, { body: await req.arrayBuffer() }) : req;
+    allowed();
+    const res = await handlers[route]({ my, req: whole, url, id, still });
+    if (route === "GET /api/status") allowed();
+    return res;
   }
 
   return (req: Request): Promise<Response> => answered(() => answer(req));

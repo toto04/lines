@@ -8,7 +8,7 @@ import { checkMembers } from "../src/server/members";
 import type { Person } from "../src/server/person";
 import { Store } from "../src/server/store";
 import type { Task } from "../src/shared/types";
-import { browser, dir, ENV, fresh, gh, HOME, open, running } from "./browser";
+import { browser, dir, ENV, fresh, gh, HOME, open, running, until } from "./browser";
 import { dispatcher } from "./helpers";
 
 fresh();
@@ -34,6 +34,24 @@ const todo = (o: Partial<Task> = {}) => ({
   ...{ title: "Ask", why: "", detail: "", assignee: null, asks: null, plan: "other", from: null, gates: [], message: null },
   ...{ origin: "person" as const, run: null, ...o },
 });
+
+/** GitHub takes its time with some answers, until the test lets them through. */
+function slow(which: string) {
+  const held: (() => void)[] = [];
+  const real = gh.fetch;
+  const spy = spyOn(globalThis, "fetch").mockImplementation((async (i: string, o: RequestInit) => {
+    const res = await real(i, o);
+    if (String(i).includes(which)) await new Promise<void>((go) => held.push(go));
+    return res;
+  }) as never);
+  return {
+    held,
+    release() {
+      spy.mockImplementation(real as never);
+      for (const go of held) go();
+    },
+  };
+}
 
 describe("signing in", () => {
   test("gives every member an account of their own, and the first one is the admin", async () => {
@@ -261,6 +279,22 @@ describe("a code from the server", () => {
     expect((await eve.github("eve")).to).toBe("/?sign-in=member");
   });
 
+  test("makes one admin, also when two sign in with it at once", async () => {
+    const l = await ready();
+    const b = browser(l.lines);
+    await b.signIn();
+    const github = slow("/memberships/");
+    const both = [];
+    for (const login of ["marco", "luigi"]) {
+      both.push(b.github(login));
+      await until(() => github.held.length === both.length);
+    }
+    github.release();
+    expect((await Promise.all(both)).map((x) => x.to)).toEqual(["/", "/"]);
+    expect(l.store.members().filter((m) => m.admin)).toHaveLength(2);
+    expect(l.store.members()).toHaveLength(3);
+  });
+
   test("runs out after half a day", async () => {
     const l = await ready();
     const b = browser(l.lines);
@@ -295,6 +329,7 @@ describe("whoever isn't in the organization any more", () => {
         if (!list.ok) throw new Error("GitHub didn't list the members");
         return new Map(((await list.json()) as { id: number; login: string }[]).map((m) => [m.id, m.login]));
       },
+      member: async (login) => (gh.members.includes(login) ? { id: gh.ids[login] as number, active: true } : null),
       hasLeft: async (id) => !gh.members.some((m) => gh.ids[m] === id),
     });
 
@@ -351,10 +386,7 @@ describe("whoever isn't in the organization any more", () => {
     const again = open();
     await again.read();
     const store = again.lines.store as Store;
-    const until = async () => {
-      for (let i = 0; i < 200 && !store.members().some((m) => m.out); i++) await new Promise((r) => setTimeout(r, 5));
-    };
-    await until();
+    await until(() => store.members().some((m) => m.out));
     expect(store.members().map((m) => [m.login, m.out])).toEqual([
       ["anna", null],
       ["marco", "left"],
@@ -363,6 +395,71 @@ describe("whoever isn't in the organization any more", () => {
     const b = browser(again.lines);
     for (const [k, v] of marco.jar) b.jar.set(k, v);
     expect((await b.call("GET", "/api/world")).status).toBe(401);
+  });
+
+  test("nobody loses anything because of half an answer", async () => {
+    await ready();
+    const app = new GitHubApp((running[0] as (typeof running)[0]).store as Store);
+    const real = gh.fetch;
+    let half: object = {};
+    let about = "/memberships/";
+    const spy = spyOn(globalThis, "fetch").mockImplementation((async (i: string, o: RequestInit) =>
+      String(i).includes(about) ? Response.json(half) : real(i, o)) as never);
+    for (half of [{}, { user: { id: 12 } }, { state: "active", user: {} }, { state: "new", user: { id: 12 } }])
+      await expect(app.hasLeft(12)).rejects.toThrow("didn't say who is a member");
+    about = "/user/12";
+    half = { login: "eve", id: 66 };
+    await expect(app.hasLeft(12)).rejects.toThrow("didn't say who that is");
+    spy.mockImplementation(real as never);
+    expect(await app.hasLeft(12)).toBe(false);
+  });
+
+  test("is too late with what was still on its way", async () => {
+    const l = await ready();
+    const marco = await l.join("marco");
+    const [his, anna] = [l.as("marco"), l.store.first];
+    const task = anna.addTask(todo());
+    const send = (path: string, headers: Record<string, string>, body: object) => {
+      let go = () => {};
+      const stream = new ReadableStream({
+        start(c) {
+          go = () => {
+            c.enqueue(new TextEncoder().encode(JSON.stringify(body)));
+            c.close();
+          };
+        },
+      });
+      const res = l.lines.handle(new Request(HOME + path, { method: "POST", headers, body: stream }));
+      return { go: () => go(), res };
+    };
+    const cookie = [...marco.jar].map(([k, v]) => `${k}=${v}`).join("; ");
+    const edit = send(`/api/tasks/${task.id}`, { cookie, "x-lines": "1", origin: HOME }, { title: "Changed" });
+    const agent = send("/mcp", { ...AGENT, accept: "application/json, text/event-stream", "content-type": "application/json" }, {});
+    await new Promise((r) => setTimeout(r, 5));
+    l.store.leave(his.id, "left");
+    l.store.leave(anna.id, "left");
+    edit.go();
+    agent.go();
+    expect([(await edit.res).status, (await agent.res).status]).toEqual([401, 403]);
+    expect(anna.getTask(task.id).title).toBe("Ask");
+  });
+
+  test("a name that can't be changed everywhere stays as it was, and is changed the next time", async () => {
+    const l = await ready();
+    await l.join("marco");
+    const his = l.as("marco");
+    const task = his.addTask(todo({ assignee: "marco" }));
+    l.store.db.run("CREATE TRIGGER no BEFORE UPDATE ON tasks BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+    l.store.db.run("CREATE TRIGGER no2 BEFORE INSERT ON tasks BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+    expect(() => l.store.renamed(his.id, "marco2")).toThrow("disk full");
+    expect([his.login, his.getTask(task.id).assignee]).toEqual(["marco", "marco"]);
+    // Somebody new who takes over a login leaves nothing behind either.
+    expect(() => l.store.arrive({ id: 99, login: "marco" }, false)).toThrow("disk full");
+    expect(l.store.members().map((m) => m.login)).toEqual(["anna", "marco"]);
+    l.store.db.run("DROP TRIGGER no");
+    l.store.db.run("DROP TRIGGER no2");
+    l.store.renamed(his.id, "marco2");
+    expect([his.login, his.getTask(task.id).assignee]).toEqual(["marco2", "marco2"]);
   });
 
   test("is looked up in all of the list, however long it is, or in none of it", async () => {
@@ -389,6 +486,11 @@ describe("whoever isn't in the organization any more", () => {
     expect((await poll).status).toBe(403);
     expect((await l.call("GET", "/api/dispatch/poll?v=5", undefined, AGENT)).status).toBe(403);
     expect((await l.call("GET", "/api/widget", undefined, AGENT)).status).toBe(403);
+    // Whoever is let back in gets back what is theirs.
+    const marco = l.as("marco");
+    l.store.arrive({ id: 12, login: "marco" }, true);
+    l.store.change(marco, l.store.first.id, { out: false });
+    expect((await l.call("GET", "/api/widget", undefined, AGENT)).status).toBe(200);
   });
 
   test("another login on GitHub is the same person", async () => {
@@ -434,8 +536,19 @@ describe("admins", () => {
     expect(await change(l, l.store.first.id, { out: true })).toBe(409);
     expect(await change(l, l.store.first.id, { admin: false })).toBe(409);
     expect(await change(l, "nobody", { out: true })).toBe(404);
+    // Both at once makes no sense, so neither happens.
+    expect(await change(l, id, { out: true, admin: true })).toBe(409);
+    expect(await marco.world()).toMatchObject({ me: "marco" });
     expect(await change(l, id, { admin: true })).toBe(200);
     expect(await marco.world()).toMatchObject({ admin: true });
+    // GitHub takes its time with "Status", and Marco isn't an admin any more when it's there.
+    const github = slow("/rate_limit");
+    const status = marco.call("GET", "/api/status");
+    await until(() => github.held.length === 1);
+    expect(await change(l, id, { admin: false })).toBe(200);
+    github.release();
+    expect(await status).toMatchObject({ status: 403, data: { error: "Only an admin can do that" } });
+    expect(await change(l, id, { admin: true })).toBe(200);
     expect((await marco.account()).members).toHaveLength(2);
     expect(await change(l, id, { out: true })).toBe(200);
     expect((await marco.call("GET", "/api/world")).status).toBe(401);
@@ -473,19 +586,31 @@ describe("Lines from before there were accounts", () => {
     db.run("DROP TABLE sessions");
     db.run("DELETE FROM kv WHERE k='first'");
     db.run("INSERT INTO kv VALUES('sessions','[]')");
+    // A setting let private repos in, back when nobody else could see them.
+    db.run("UPDATE gh SET json=json_set(json, '$.repository.isPrivate', json('true')) WHERE key='api#3'");
+    expect(db.query("SELECT changes() AS n").get()).toEqual({ n: 1 });
     const before = db.query("SELECT id, login FROM users").all();
     db.run("PRAGMA user_version=4");
     db.close();
     const again = open();
-    await again.read();
     const store = again.lines.store as Store;
+    const privates = store.db.query("SELECT count(*) AS n FROM gh WHERE json LIKE '%\"isPrivate\":true%'").get();
+    await again.read();
     expect(store.members()).toMatchObject([{ login: "anna", admin: true, out: null }]);
     expect([store.get("sessions"), store.db.query("SELECT id, login FROM users").all()]).toEqual([null, before]);
+    expect(privates).toEqual({ n: 0 });
+    // The number is known before anybody signs in. So whoever has that login next gets an account of their own.
+    await until(() => !store.unknown().length);
+    Object.assign(gh.ids, { anna: 66, annetta: 11 });
+    gh.members.push("annetta");
+    const eve = browser(again.lines);
+    await eve.github("anna");
+    expect(await eve.world()).toMatchObject({ me: "anna", admin: false });
     expect((await again.call("GET", "/api/world")).status).toBe(401);
     // The box and the widgets go on in the meantime.
     expect((await again.call("GET", "/api/widget", undefined, AGENT)).status).toBe(200);
-    await again.github("anna");
-    expect(await again.world()).toMatchObject({ me: "anna", admin: true });
-    expect(store.members()).toHaveLength(1);
+    await again.github("annetta");
+    expect(await again.world()).toMatchObject({ me: "annetta", admin: true });
+    expect(store.members()).toHaveLength(2);
   });
 });

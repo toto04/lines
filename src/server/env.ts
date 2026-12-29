@@ -22,9 +22,8 @@ export const env = {
   url: origin((e.LINES_URL ?? "").trim().replace(/\/+$/, "")),
   /** Read with until there is a GitHub App. */
   githubToken: e.GITHUB_TOKEN ?? "",
-  /** Repos to leave out. Private ones are always left out unless LINES_PRIVATE_REPOS=1. */
+  /** Repos to leave out. Private ones always are: not everybody in the organization may see them on GitHub. */
   skipRepos: list(e.LINES_SKIP_REPOS),
-  privateRepos: e.LINES_PRIVATE_REPOS === "1",
   pollSeconds: Number(e.LINES_POLL_SECONDS ?? 60),
   webhookSecret: e.LINES_WEBHOOK_SECRET ?? "",
   /**

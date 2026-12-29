@@ -118,5 +118,12 @@ export function createFeed(o: FeedOptions) {
     beats++;
     o.heard(back(age));
   }
-  return { load, refresh, signal, beat };
+  /** What is shown is gone. An answer that is still on its way doesn't count, and the next one has to bring everything. */
+  function drop() {
+    turn++;
+    tag = "";
+    running = null;
+    wanted = null;
+  }
+  return { load, refresh, signal, beat, drop };
 }

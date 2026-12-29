@@ -19,7 +19,6 @@ export const ENV: Env = {
   url: "",
   githubToken: "",
   skipRepos: [],
-  privateRepos: false,
   pollSeconds: 3600,
   webhookSecret: "",
   auth: "code",

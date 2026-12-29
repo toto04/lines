@@ -1,7 +1,7 @@
 /** The door: where people sign in, and how an empty Lines becomes a working one. */
 import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from "react";
-import type { SetupState } from "../../shared/types";
-import { signIn } from "../state";
+import type { AccountInfo, SetupState } from "../../shared/types";
+import { signIn, signOut, useUI } from "../state";
 import { cx } from "../ui/bits";
 import { Icon } from "../ui/icons";
 import { Details } from "./Status";
@@ -70,6 +70,25 @@ function whyNot(): string | null {
   return NO[why] ?? null;
 }
 
+/** The page can't start, and what is there to leave it is on the page. */
+function Leave() {
+  const me = useUI((s) => s.model?.w.me);
+  const [can, setCan] = useState(false);
+  useEffect(() => {
+    fetch("/api/account", { cache: "no-store", redirect: "manual" })
+      .then(async (res) => res.ok && setCan(((await res.json()) as AccountInfo).signOut))
+      .catch(() => {});
+  }, []);
+  if (!can || !me) return null;
+  return (
+    <div className="btns">
+      <button type="button" className="btn" onClick={() => void signOut()}>
+        Sign out {me}
+      </button>
+    </div>
+  );
+}
+
 const STEPS = ["code", "org", "install", "who"] as const;
 
 export function Setup({ error }: { error?: string }) {
@@ -77,6 +96,7 @@ export function Setup({ error }: { error?: string }) {
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [text, setText] = useState("");
+  const world = useUI((s) => s.model?.w);
   /** They can't sign in, and have a code from the server. */
   const [byCode, setByCode] = useState(false);
   const [no, setNo] = useState<string | null>(null);
@@ -286,6 +306,7 @@ export function Setup({ error }: { error?: string }) {
             {problem ?? no}
           </p>
         )}
+        {error && <Leave />}
         {at > 0 && (
           <ol className="stops" aria-label={`Step ${at} of ${STEPS.length - 1}`}>
             {STEPS.slice(1).map((s, i) => (
@@ -294,6 +315,11 @@ export function Setup({ error }: { error?: string }) {
           </ol>
         )}
       </main>
+      {step === "done" && error && world?.admin && (
+        <section className="view" aria-label="Status">
+          <Details org={world.org} now={Date.now()} fresh={error} />
+        </section>
+      )}
       {step === "sign-in" && state?.opened && (
         <section className="view" aria-label="Status">
           <Details org={state.org ?? "the organization"} now={Date.now()} fresh="" />

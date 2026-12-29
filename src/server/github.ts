@@ -42,7 +42,6 @@ export interface Source {
   given: ReadonlyMap<string, boolean> | null;
   /** Repos to leave out. */
   skipRepos: string[];
-  privateRepos: boolean;
   /** What GitHub said last about how much the token may still ask. */
   quota: { remaining: number; resetAt: string };
 }
@@ -131,7 +130,7 @@ const readable = <T>(errors: Problem[], data: T) =>
     return Array.isArray(list) && list[entry]?.requestedReviewer === null;
   });
 export const wanted = (src: Source, r: { name: string; isPrivate?: boolean }) =>
-  !src.skipRepos.includes(r.name) && (src.privateRepos || !r.isPrivate) && (!src.given || src.given.has(r.name));
+  !src.skipRepos.includes(r.name) && !r.isPrivate && (!src.given || src.given.has(r.name));
 const keep =
   (src: Source) =>
   (r: Raw | null): r is Raw =>

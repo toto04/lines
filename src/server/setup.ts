@@ -100,11 +100,12 @@ export function createSetup(o: SetupOptions) {
   };
   /** People can sign in as soon as there is an App that knows the organization. */
   const signsIn = () => !!github.saved?.ready && !!o.store();
-  /** Gives them their account, if they are in the organization. `trusted`: this browser has a code from the server. */
-  async function admit(req: Request, who: Someone, trusted: boolean): Promise<Response> {
+  /** Gives them their account, if they are in the organization. With a code from the server they are an admin. */
+  async function admit(req: Request, who: Someone): Promise<Response> {
     const no = (why: No) => go(`/?sign-in=${why}`, [o.door.arrived()]);
     if (!(await github.isMember(who))) return no("member");
-    const my = o.store()?.arrive(who, trusted);
+    // Only now, with nothing to wait for until it's used up: two at once would both count.
+    const my = o.store()?.arrive(who, !!codes?.opened(req));
     if (!my) return no("removed");
     // The code has done its job.
     return go("/", codes ? [o.door.arrived(), o.door.open(req, my.id), codes.close(req)] : []);
@@ -137,14 +138,14 @@ export function createSetup(o: SetupOptions) {
       // Installed once more, after somebody had removed it.
       if (again) o.connected();
       if (c.role !== "setup") return go("/#status");
-      return who && step === "done" ? admit(req, who, true) : go("/");
+      return who && step === "done" ? admit(req, who) : go("/");
     });
 
   /** Back from signing in. */
-  async function arrived(req: Request, trusted: boolean, q: URLSearchParams, verifier: string): Promise<Response> {
+  async function arrived(req: Request, q: URLSearchParams, verifier: string): Promise<Response> {
     if (q.get("error") === "access_denied") return go("/", [o.door.arrived()]);
     try {
-      return await admit(req, await github.who(q.get("code"), verifier), trusted);
+      return await admit(req, await github.who(q.get("code"), verifier));
     } catch (e) {
       if (!(e instanceof Conflict || e instanceof GitHubError)) throw e;
       console.error("sign-in:", e.message);
@@ -199,6 +200,8 @@ export function createSetup(o: SetupOptions) {
       await runs(req);
       ownPage(req);
       const { org: asked } = Body.app.parse(await req.json());
+      // They may have lost it while the request was on its way.
+      await runs(req);
       // The browser says where Lines was opened. Behind a proxy the server can't know.
       const here = req.headers.get("origin") ?? "";
       const base = settings.url || here;
@@ -228,7 +231,7 @@ export function createSetup(o: SetupOptions) {
         throw e;
       });
       const verifier = signsIn() ? o.door.back(req, q.get("state")) : null;
-      if (verifier) return arrived(req, c?.role === "setup", q, verifier);
+      if (verifier) return arrived(req, q, verifier);
       if (c && mayRun(c)) return installed(req, c, q);
       // A way that this browser isn't on: too late, or somebody else's.
       return go(c ? "/" : `/?sign-in=${"old" satisfies No}`);

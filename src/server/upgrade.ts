@@ -165,6 +165,8 @@ const accounts: Step = (db) => {
     if (!db.query("SELECT 1 FROM pragma_table_info('users') WHERE name=?").get(column.split(" ")[0] as string))
       db.run(`ALTER TABLE users ADD COLUMN ${column}`);
   db.run("DELETE FROM kv WHERE k='sessions'");
+  // A setting could bring private repos in, for the only person there was. Now others see what is here.
+  db.run("DELETE FROM gh WHERE json_extract(json, '$.repository.isPrivate')");
 };
 
 /** Only ever add to the end. */

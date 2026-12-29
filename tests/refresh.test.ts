@@ -112,6 +112,28 @@ const listen = async (app: ReturnType<typeof serve>, p?: ReturnType<typeof page>
   return got;
 };
 
+describe("somebody signs out", () => {
+  test("while an answer is on its way: it isn't shown or saved, and the next one brings everything", async () => {
+    const s = store();
+    const p = page(s);
+    s.first.note("a", "one");
+    await p.feed.load();
+    p.hold = true;
+    s.first.note("a", "two");
+    const before = p.feed.load();
+    await settle();
+    p.feed.drop();
+    p.saved = null;
+    await p.held[0]?.();
+    await before;
+    expect([p.shown.length, p.saved]).toEqual([1, null]);
+    p.hold = false;
+    await p.feed.refresh();
+    expect(p.asked.at(-1)?.get("if-none-match")).toBeNull();
+    expect([p.now(), p.copy()]).toEqual([["two"], ["two"]]);
+  });
+});
+
 describe("an older answer never replaces a newer one", () => {
   test("the answer to a mutation overtakes a refresh that started before it", async () => {
     const s = store();

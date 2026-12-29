@@ -378,7 +378,8 @@ We don't build these now. We only avoid making them hard.
 - [Only members of the organization](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/making-a-github-app-public-or-private) can sign in with its private App.
 
 - The App can ask if one person is a member, and who has a number: 404 is a clear no. So nobody loses Lines because a list was incomplete.
-- `LINES_ME` only counts until that person signs in. After that their number on GitHub says who they are, so a login that somebody else takes over opens nothing.
+- `LINES_ME` only counts until Lines knows that person's number on GitHub. It asks for it as soon as it starts, not only when they sign in, because until then whoever takes over the login would get the account.
+- There was a setting that let private repos in. It's gone: the only person there was could see them, but not everybody in the organization can.
 
 ## Still to try out
 

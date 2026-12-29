@@ -69,7 +69,6 @@ export function createLines(env: Env, dist: string) {
       // Asked each time, because the App can arrive while Lines runs.
       access: { token: async () => access().token(), renew: () => access().renew(), given },
       skipRepos: env.skipRepos,
-      privateRepos: env.privateRepos,
     });
     const syncer = new Syncer(s, source, env.pollSeconds);
     connected = () => syncer.connected();

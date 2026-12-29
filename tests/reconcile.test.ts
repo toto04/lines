@@ -132,7 +132,7 @@ beforeEach(() => {
   time = T0;
   setSystemTime(time);
   gh = new FakeGitHub();
-  source = sourceOf({ org: SETTINGS.org, access: withToken("made-up"), skipRepos: [], privateRepos: false });
+  source = sourceOf({ org: SETTINGS.org, access: withToken("made-up"), skipRepos: [] });
   mocks = [
     spyOn(globalThis, "fetch").mockImplementation(gh.fetch as never),
     spyOn(Bun, "sleep").mockResolvedValue(undefined),
@@ -218,17 +218,6 @@ describe("what has left the scope goes", () => {
       await x.after(MIN);
       expect(x.keys()).toEqual(WEB);
     });
-
-  test("private repositories, when the setting is taken back", async () => {
-    base();
-    Object.assign(gh.repos.api as Repo, { isPrivate: true });
-    source.privateRepos = true;
-    const x = await lines();
-    expect(x.keys()).toEqual(ALL);
-    source.privateRepos = false;
-    await x.nextDay();
-    expect(x.keys()).toEqual(WEB);
-  });
 
   test("a replacement repository does not inherit the old repository's closed history or stamps", async () => {
     base();

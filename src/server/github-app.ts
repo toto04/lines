@@ -220,14 +220,20 @@ export class GitHubApp {
     return { id: id as number, login };
   }
 
-  /** Are they in the organization? Somebody who was only invited isn't yet. */
-  async isMember({ id, login }: Someone): Promise<boolean> {
+  /** Who has this login in the organization. Somebody who was only invited isn't active yet. */
+  async member(login: string): Promise<{ id: number; active: boolean } | null> {
     const r = await rest(`/orgs/${this.need().org}/memberships/${encodeURIComponent(login)}`, await this.token());
     if (r.status === 401) this.forget();
-    if (r.status === 404) return false;
-    const m = r.data as { state?: string; user?: { id?: number } } | null;
-    if (r.status !== 200 || !m?.user) throw failed("GitHub didn't say who is a member", r);
-    return m.state === "active" && m.user.id === id;
+    if (r.status === 404) return null;
+    const { state, user } = (r.data ?? {}) as { state?: string; user?: { id?: number } };
+    // Half an answer isn't a no.
+    if (r.status !== 200 || (state !== "active" && state !== "pending") || !Number.isInteger(user?.id))
+      throw failed("GitHub didn't say who is a member", r);
+    return { id: user?.id as number, active: state === "active" };
+  }
+  async isMember({ id, login }: Someone): Promise<boolean> {
+    const m = await this.member(login);
+    return !!m?.active && m.id === id;
   }
   /** Everybody in the organization: their login by their number. */
   async members(): Promise<Map<number, string>> {
@@ -245,7 +251,7 @@ export class GitHubApp {
     const r = await rest(`/user/${id}`, await this.token());
     if (r.status === 404) return true;
     const u = r.data as Partial<Someone> | null;
-    if (r.status !== 200 || !u?.login) throw failed("GitHub didn't say who that is", r);
+    if (r.status !== 200 || !u?.login || u.id !== id) throw failed("GitHub didn't say who that is", r);
     return !(await this.isMember({ id, login: u.login }));
   }
 

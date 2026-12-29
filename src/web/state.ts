@@ -48,6 +48,8 @@ export interface State {
 
 const PREFS = "lines-prefs";
 const CACHE = "lines-world-4";
+/** Written when somebody signs out, so that the other tabs hear it at once. They may be offline. */
+const OUT = "lines-out";
 const forgetCache = (name = CACHE) => {
   try {
     localStorage.removeItem(name);
@@ -258,6 +260,7 @@ function take(w: World, saved = false) {
   sayNews();
 }
 function shut() {
+  feed.drop();
   forgetCache();
   set({ link: "door", model: null, sel: null, find: false, compose: null, toast: null });
 }
@@ -330,6 +333,11 @@ export async function signIn(): Promise<string | undefined> {
 export async function signOut(everywhere = false) {
   if (!(await send("account/sign-out", { everywhere }, "POST", false))) return;
   shut();
+  try {
+    localStorage.setItem(OUT, new Date().toISOString());
+  } catch {
+    // The other tabs hear it from the server.
+  }
   location.replace("/");
 }
 /** The address from before the way to GitHub. */
@@ -397,6 +405,8 @@ export function start() {
   };
   document.addEventListener("visibilitychange", returnToPage);
   addEventListener("online", reconnect);
+  const signedOut = (e: StorageEvent) => e.key === OUT && e.newValue && shut();
+  addEventListener("storage", signedOut);
   // Keeps "seen" fresh and moves every "3h ago" along.
   const timer = setInterval(() => {
     listen();
@@ -411,6 +421,7 @@ export function start() {
     clearInterval(timer);
     document.removeEventListener("visibilitychange", returnToPage);
     removeEventListener("online", reconnect);
+    removeEventListener("storage", signedOut);
     removeEventListener("hashchange", readHash);
   };
 }

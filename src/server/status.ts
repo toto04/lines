@@ -75,11 +75,7 @@ export async function statusOf(o: {
 
   const now = { ...source, given: given && new Map(given.map((r) => [r.name, r.isPrivate])) };
   const why = (r: Listed) =>
-    source.skipRepos.includes(r.name)
-      ? "LINES_SKIP_REPOS leaves it out"
-      : r.private && !source.privateRepos
-        ? "it’s private"
-        : "the App wasn’t given it";
+    source.skipRepos.includes(r.name) ? "LINES_SKIP_REPOS leaves it out" : r.private ? "it’s private" : "the App wasn’t given it";
   const sorted = repos.map((r) => ({ ...r, ok: wanted(now, { name: r.name, isPrivate: r.private }) }));
   sorted.sort((a, b) => a.name.localeCompare(b.name));
 
