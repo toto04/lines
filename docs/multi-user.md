@@ -2,7 +2,7 @@
 
 The plan for taking Lines from one person's dashboard to something any GitHub organization can use. PoliNetwork is the first one, on Nayru until it has proven itself.
 
-Status: [phase 1](#1-no-names-in-the-code) and [phase 2](#2-the-github-app) run. Of [phase 3](#3-people), everything up to tokens is built. The second person is next. [How it should feel](#how-it-should-feel) is agreed, and everything else follows from it.
+Status: [phase 1](#1-no-names-in-the-code) and [phase 2](#2-the-github-app) run. [Phase 3](#3-people) is built, and the second person is still to come. Of [phase 4](#4-boxes), the security review is done. [How it should feel](#how-it-should-feel) is agreed, and everything else follows from it.
 
 ## What Lines is, and isn't
 
@@ -301,12 +301,37 @@ Still behind Cloudflare Access. The data comes first and the sign-in last, so no
 
 ### 4. Boxes
 
-- [ ] A security review of everything that answers without a sign-in. Then Cloudflare Access goes: a machine couldn't link with one command behind it.
-- [ ] Linking with a code, tokens per box, revoking.
-- [ ] `lines-box` as a download from Lines, built to JavaScript: Node doesn't run TypeScript from `node_modules`.
-- [ ] The checks, `status`, and the background service on macOS and Linux.
+Each step is a pull request of its own again, and Naydra goes on as it is until 4.6.
+
+**4.1 The door without Cloudflare Access.** A machine couldn't link with one command behind it.
+
+- [x] A security review of everything that answers without a sign-in. What came out of it is [below](#found-out).
+- [ ] Cloudflare Access goes, as in [the guide](setup.md#7-taking-cloudflare-access-away).
+
+**4.2 Linking, on the server.**
+
+- [ ] A code that works once, for ten minutes, and only for a few tries. A machine gets its own token for it.
+- [ ] One box per person. A second one asks first, and then the first one's token is over.
+- [ ] Your page says which machine is connected, and can disconnect it. Leaving the organization does too.
+
+**4.3 `lines-box`.**
+
+- [ ] A download from Lines, built to JavaScript: Node doesn't run TypeScript from `node_modules`.
+- [ ] `link`, and "Connect a machine" on "Agents" with the command. The page says when there is a newer version.
+
+**4.4 It looks after itself.**
+
+- [ ] The checks, and `status`.
+- [ ] The background service on macOS and Linux.
+
+**4.5 Which repos are there.**
+
 - [ ] Repos by their remote, and "not on your machine" in the dialog.
-- [ ] Naydra moves over. Then the code for dispatchers before version 5 goes, since Naydra's is the only one.
+
+**4.6 Naydra moves over.**
+
+- [ ] Naydra gets linked like any other machine, and `LINES_AGENT_TOKEN` goes.
+- [ ] Only then: the code for dispatchers before version 5 goes, since Naydra's is the only one.
 
 **Done when** somebody with T3 Code connects a laptop with one command and gets a pull request from it.
 
@@ -380,6 +405,18 @@ We don't build these now. We only avoid making them hard.
 - The App can ask if one person is a member, and who has a number: 404 is a clear no. So nobody loses Lines because a list was incomplete.
 - `LINES_ME` only counts until Lines knows that person's number on GitHub. It asks for it as soon as it starts, not only when they sign in, because until then whoever takes over the login would get the account.
 - There was a setting that let private repos in. It's gone: the only person there was could see them, but not everybody in the organization can.
+- `t3 project` can add, remove and rename projects, but not list them. So `lines-box` looks through folders.
+
+**The security review (4.1).** Without a sign-in, Lines answers with the page and its files, `/healthz`, whether there is a way to sign in, and what signing in and the setup code need. GitHub's webhooks need a signature. Everything else is refused before anything is read. What was wrong is fixed:
+
+| What was possible                                                      | Now                                                         |
+| ---------------------------------------------------------------------- | ----------------------------------------------------------- |
+| A very large webhook was read whole before its signature was checked   | no request may bring more than 5 MB                         |
+| A connection could stay open for ever without saying anything          | it ends after about four minutes                            |
+| Broken requests filled the log, and nothing limited its size           | those aren't written down, and `compose.yml` limits the log |
+| A browser could be led to an address without https and read on the way | after one visit with https, it never tries without          |
+
+One thing is left, because Lines can't tell who is who before it asks GitHub: GitHub gives an App [at most 2,000 sign-ins an hour](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#about-secondary-rate-limits), and made-up ones may count. Somebody could use them up so that nobody new gets in for a while. Whoever is signed in notices nothing. A limit in front of Lines makes that harder, and the guide says how.
 
 ## Still to try out
 
@@ -389,4 +426,3 @@ Each before the phase that needs it:
 | ---------------------------------------------------------------------------- | ----- | ----------------------------------------- |
 | Does the App hear about checks by other Apps? GitHub's docs don't say        | 2     | the read every minute covers it, as today |
 | Does signing in on GitHub lead back into the app on an iPhone's home screen? | 3     | the app shows a code to type in Safari    |
-| Can `t3 project` list what T3 Code knows?                                    | 4     | `lines-box` looks through folders         |

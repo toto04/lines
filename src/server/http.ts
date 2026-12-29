@@ -1,10 +1,17 @@
 /** What every answer of the server has in common, before and after Lines is set up. */
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { join, normalize } from "node:path";
 import { z } from "zod";
 import { Denied } from "./auth";
 import { Conflict, NotFound } from "./errors";
+
+/**
+ * How long a connection may be silent, in seconds, and how much one request may bring. Anybody can open a connection, and a
+ * webhook is read before its signature can be checked. The dispatcher's poll and the events say something every 25 seconds.
+ * GitHub's webhooks can be bigger than this, but the read every minute sees what they were about.
+ */
+export const LIMITS = { idleTimeout: 255, maxRequestBodySize: 5_000_000 };
 
 export const json = (v: unknown, status = 200, headers: Record<string, string> = {}) =>
   Response.json(v, { status, headers: { "cache-control": "no-store", ...headers } });
@@ -23,15 +30,21 @@ const SECURITY = {
   // The one form that leaves for GitHub creates the App.
   "content-security-policy":
     "default-src 'self'; img-src 'self' data: https://github.com https://avatars.githubusercontent.com; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://github.com",
-  "x-content-type-options": "nosniff",
   "referrer-policy": "same-origin",
 };
+
+/** What every answer says. `https`: people open Lines that way, and from then on their browser never tries without it. */
+export function guarded(res: Response, https: boolean): Response {
+  res.headers.set("x-content-type-options", "nosniff");
+  if (https) res.headers.set("strict-transport-security", "max-age=31536000");
+  return res;
+}
 
 /** The page and what belongs to it. Every address that isn't a file is the page. */
 export async function file(dist: string, path: string): Promise<Response> {
   const p = normalize(path).replace(/^(\.\.[/\\])+/, "");
   const full = join(dist, p === "/" ? "index.html" : p);
-  const found = full.startsWith(dist) && existsSync(full) && !full.endsWith("/");
+  const found = full.startsWith(dist) && existsSync(full) && statSync(full).isFile();
   if (!found && /\.\w+$/.test(p)) return new Response("Not found", { status: 404 });
   const f = Bun.file(found ? full : join(dist, "index.html"));
   if (!(await f.exists())) return new Response("The web app isn't built yet. Run `bun run build`.", { status: 503 });
@@ -65,9 +78,11 @@ export async function signedBody(req: Request, secrets: string[]): Promise<strin
 }
 
 /** Turns what a route throws into an answer. */
-export async function answered(work: () => Promise<Response>): Promise<Response> {
+export async function answered(req: Request, work: (url: URL) => Promise<Response>): Promise<Response> {
+  // It has the Host header in it, which can be anything.
+  if (!URL.canParse(req.url)) return json({ error: "That isn't an address" }, 400);
   try {
-    return await work();
+    return await work(new URL(req.url));
   } catch (e) {
     // `door` tells the page that this browser can sign in right here, with a code.
     if (e instanceof Denied) return json({ error: e.message, ...(e.door && { door: true }) }, e.status);
@@ -75,6 +90,8 @@ export async function answered(work: () => Promise<Response>): Promise<Response>
     if (e instanceof Conflict) return json({ error: e.message }, 409);
     if (e instanceof z.ZodError) return json({ error: z.prettifyError(e) }, 400);
     if (e instanceof SyntaxError) return json({ error: "The body isn't valid JSON" }, 400);
+    // Whoever asked has gone, or sent more than fits. Nobody reads the answer, and strangers shouldn't fill the log.
+    if (req.signal.aborted) return json({ error: "The request ended too early" }, 400);
     console.error(e);
     return json({ error: "Something broke in Lines" }, 500);
   }

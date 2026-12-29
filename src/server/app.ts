@@ -689,8 +689,7 @@ export function createApp(o: AppOptions) {
     return { route: Object.hasOwn(ROUTES, at) ? (at as Route) : null, id: m?.[2] ?? "" };
   }
 
-  async function answer(req: Request): Promise<Response> {
-    const url = new URL(req.url);
+  async function answer(req: Request, url: URL): Promise<Response> {
     const at = `${req.method} ${url.pathname}`;
     if (at === "GET /healthz") return json({ ok: true });
     if (at === "POST /webhooks/github") return webhook(req);
@@ -731,5 +730,5 @@ export function createApp(o: AppOptions) {
     return res;
   }
 
-  return (req: Request): Promise<Response> => answered(() => answer(req));
+  return (req: Request): Promise<Response> => answered(req, (url) => answer(req, url));
 }

@@ -6,6 +6,7 @@ import { Door } from "./door";
 import type { Env } from "./env";
 import { type Access, GitHubError, sourceOf, withToken } from "./github";
 import { GitHubApp } from "./github-app";
+import { guarded } from "./http";
 import { checkMembers, MEMBERS_EVERY } from "./members";
 import { createSetup, setupOnly } from "./setup";
 import { statusOf } from "./status";
@@ -20,10 +21,8 @@ export function createLines(env: Env, dist: string) {
   const github = new GitHubApp(kv);
   let store: Store | null = null;
   const front = frontOf(env);
-  const door = new Door(
-    () => env.url || kv.get("url") || "",
-    () => store?.sessions ?? null,
-  );
+  const address = () => env.url || kv.get("url") || "";
+  const door = new Door(address, () => store?.sessions ?? null);
   const auth = createAuth({ front, door, codes, store: () => store });
   let handle: (req: Request) => Promise<Response>;
   let close: () => void | Promise<void>;
@@ -117,7 +116,7 @@ export function createLines(env: Env, dist: string) {
   } else run();
 
   return {
-    handle: (req: Request) => handle(req),
+    handle: async (req: Request) => guarded(await handle(req), address().startsWith("https:")),
     close: async () => close(),
     codes,
     /** null: it isn't set up yet. */

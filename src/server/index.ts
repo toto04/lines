@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { checkEnv, env } from "./env";
+import { LIMITS } from "./http";
 import { createLines } from "./lines";
 
 checkEnv();
@@ -9,8 +10,7 @@ const lines = createLines(env, resolve(import.meta.dir, "../../dist"));
 const { hostname, port } = Bun.serve({
   port: env.port,
   hostname: env.host,
-  // Events and the dispatcher's poll stay open for longer than any idle limit.
-  idleTimeout: 0,
+  ...LIMITS,
   fetch: lines.handle,
 });
 if (lines.store) {

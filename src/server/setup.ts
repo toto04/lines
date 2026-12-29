@@ -256,8 +256,7 @@ export function createSetup(o: SetupOptions) {
 /** All there is until Lines knows what it's about. */
 export function setupOnly(setup: Setup, github: GitHubApp, front: Front, dist: string) {
   return (req: Request) =>
-    answered(async () => {
-      const url = new URL(req.url);
+    answered(req, async (url) => {
       if (`${req.method} ${url.pathname}` === "GET /healthz") return json({ ok: true });
       // GitHub tells every App that it has been installed. An error would be the first thing that "Status" shows.
       if (`${req.method} ${url.pathname}` === `POST ${HOOK}`) {

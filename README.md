@@ -52,7 +52,7 @@ Lines has a GitHub App of its own (`src/server/github-app.ts`). An owner of the 
 - **A token** is for what can't sign in, and you make it on your own page. One for a widget only reads `/api/widget`, one for an agent elsewhere only reaches the MCP server, and both only get to what is yours. Lines shows it once and keeps a hash (`tokens.ts`). The page says when each was last used and has a button to revoke it, though a tool call that has already begun still finishes. Signing out everywhere doesn't touch them.
 - **The tokens in the settings** (`LINES_AGENT_TOKEN`, `LINES_WIDGET_TOKEN`) belong to the first person: `LINES_ME`, or whoever set Lines up. Once Lines has asked GitHub for that person's number, `LINES_ME` doesn't count any more. The tokens stop working while that person is out, and work again when an admin lets them back in: to end them for good, change them in the settings.
 
-Cloudflare Access can be in front of all that. Lines then checks its signature on every request (`ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`), and people sign in twice.
+Cloudflare Access can be in front of all that. Lines then checks its signature on every request (`ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`), and people sign in twice. Lines doesn't need it: whoever isn't signed in only gets the page and the way in, and `tests/open.test.ts` checks that. [The guide](docs/setup.md#7-taking-cloudflare-access-away) says how to take it away.
 
 ## Agents that stay with a pull request
 
