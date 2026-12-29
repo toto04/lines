@@ -4,8 +4,10 @@ import { createApp } from "../src/server/app";
 import { followTick } from "../src/server/follow";
 import { pull, store } from "./helpers";
 
+/** Taken once. If a new second began in the middle of a test, the same review would look like a newer one. */
+const START = Math.floor(Date.now() / 1000) * 1000;
 /** The hours of one morning, yesterday. */
-const at = (h: number) => new Date(Math.floor(Date.now() / 1000) * 1000 - (30 - h) * 36e5).toISOString();
+const at = (h: number) => new Date(START - (30 - h) * 36e5).toISOString();
 const review = (login: string, state: string, h: number) => ({
   author: { login },
   state,
