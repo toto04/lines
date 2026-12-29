@@ -2,7 +2,7 @@
 
 The plan for taking Lines from one person's dashboard to something any GitHub organization can use. PoliNetwork is the first one, on Nayru until it has proven itself.
 
-Status: [phase 1](#1-no-names-in-the-code) runs. [Phase 2](#2-the-github-app) is built, but PoliNetwork hasn't moved over yet. The rest isn't built. [How it should feel](#how-it-should-feel) is agreed, and everything else follows from it.
+Status: [phase 1](#1-no-names-in-the-code) and [phase 2](#2-the-github-app) run. [Phase 3](#3-people) is next. The rest isn't built. [How it should feel](#how-it-should-feel) is agreed, and everything else follows from it.
 
 ## What Lines is, and isn't
 
@@ -134,11 +134,11 @@ GitHub ──App: reads, webhooks──▶ Lines ◀── everybody, each with 
 ### People
 
 - **An account is a GitHub account**, kept by its number, because logins can change. `me` in the rules stays the login.
-- **With GitHub sign-in**, members of the organization get in. Lines checks that at sign-in and once a day.
+- **With GitHub sign-in**, members of the organization get in. Lines checks that at sign-in, and asks the App for the list of members every hour. If GitHub doesn't answer in full, nobody loses anything.
 - **With OIDC**, the provider decides who gets in, and GitHub only proves which account is theirs. An admin can require a claim to have a value. For PoliNetwork that is `lines:use` in `polinetwork_permissions`.
 - **GitHub tokens of people are never kept.** Lines asks GitHub who it is and throws the token away.
-- A session lasts 12 hours and is renewed by a round trip to the provider, usually without a click. This also picks up changed permissions.
-- Somebody who loses access loses their sessions, box and tokens at the next check. With OIDC, where Lines can't ask in between, a box pauses when its owner hasn't signed in for 30 days.
+- With GitHub, a session lasts 30 days, because Lines sees by itself who has left. With OIDC it can't, so there a session lasts 12 hours and is renewed by a round trip to the provider, usually without a click. This also picks up changed permissions.
+- Somebody who loses access loses their sessions, box and tokens at the next check. What their agents were on is free again, and an admin frees their to-dos. With OIDC, where Lines can't ask in between, a box pauses when its owner hasn't signed in for 30 days.
 - Admins can remove people, free to-dos and change the settings. There are no other roles.
 - An OIDC change is tried with a real sign-in before it's saved. A command inside the container makes a new setup code, in case nobody can get in.
 
@@ -159,17 +159,17 @@ Agents' notes become private because text from one person's agent would otherwis
 
 One SQLite file, as today.
 
-| What                         | Change                                                                                         |
-| ---------------------------- | ---------------------------------------------------------------------------------------------- |
-| `users`                      | new: GitHub number, login, OIDC subject, admin, last confirmed, away times                     |
-| `sessions`, `tokens`         | new: hashes only. A token belongs to a person and is for a box, a widget or an agent elsewhere |
-| `boxes`                      | new: owner, name, version, last seen, repos. Takes over `dispatcherAt` and `dispatcherV`       |
-| `runs`, `questions`, `notes` | get `owner`                                                                                    |
-| `mine`                       | key becomes person and item                                                                    |
-| `tasks`                      | `who` becomes `assignee` (a login or nobody) and `asks` ("Direttivo", or nobody)               |
-| `orders`                     | `runs` stays on the server. `ignored` says who                                                 |
-| `plans`                      | stays as it is. Layout and names of plans from before phase 1 are in `kv`                      |
-| `kv`                         | settings, and the App's keys                                                                   |
+| What                         | Change                                                                                               |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `users`                      | new: GitHub number, login, OIDC subject, admin, last confirmed, away times                           |
+| `sessions`, `tokens`         | new: hashes only. A token belongs to a person and is for a box, a widget or an agent elsewhere       |
+| `boxes`                      | new: owner, name, version, last seen, repos. Takes over `dispatcherAt` and `dispatcherV`             |
+| `runs`, `questions`, `notes` | get `owner`                                                                                          |
+| `mine`                       | key becomes person and item                                                                          |
+| `tasks`                      | `who` becomes `assignee` (a login or nobody) and `asks` ("Direttivo", or nobody). `by`: who wrote it |
+| `orders`                     | `runs` stays on the server. `ignored` says who                                                       |
+| `plans`                      | stays as it is. Layout and names of plans from before phase 1 are in `kv`                            |
+| `kv`                         | settings, and the App's keys                                                                         |
 
 - `who` means two things today: who does it, and who has to answer. They have to be apart before anybody can take a to-do.
 - Everything that exists goes to `LINES_ME` when the file is upgraded.
@@ -245,18 +245,54 @@ Still one user, still behind Cloudflare Access.
 - [x] Reading with the App's token, and webhooks with their own secret.
 - [x] A status page: last read, last webhook, points left, repos left out and why.
 - [x] Where nothing is in front of Lines, the setup code also signs the browser in. Accounts take its place in phase 3.
-- [ ] A try with a real App on a small organization. It answers the first two questions [below](#still-to-try-out).
-- [ ] PoliNetwork moves over, and the personal token is deleted.
+- [x] A try with a real App.
+- [x] PoliNetwork moves over, and the personal token is deleted.
 
 **Done when** an empty container becomes a working dashboard in under five minutes, without a file edited.
 
 ### 3. People
 
-- [ ] Accounts, sessions, GitHub sign-in, admins.
-- [ ] Owners on the data, and a world per person.
-- [ ] Shared to-dos: the split of `who`, taking, giving back, "Anyone can take".
-- [ ] "Marco's agent is on this", on the page and in the refusal.
-- [ ] Tokens for widgets and for agents elsewhere, on your own page.
+Still behind Cloudflare Access. The data comes first and the sign-in last, so nobody else gets in before a test shows that they only see what is theirs. Each step is a pull request of its own, and Lines keeps running after each.
+
+**3.1 Whose is what.** Nothing changes for you.
+
+- [ ] `users`, with you as the first one and admin. Runs, questions, notes, private notes, away times and the box get an owner.
+- [ ] Everything personal is only reachable through one object for one person, `store.as(user)`. The page's API, the MCP server, `follow.ts`, the CodeRabbit queue and the dispatcher's poll get that object instead of the store. Somebody else's run answers like one that never existed.
+- [ ] The tag that says if a page is up to date names the person too. Otherwise a browser could keep the world of whoever was signed in before.
+- [ ] The test for "Done when" below. It puts a mark into every private field of one person and asks for everything as the other. A new route or tool that it doesn't know makes it fail.
+
+**3.2 Shared to-dos.**
+
+- [ ] The split of `who`. All to-dos that exist become yours. `kind` goes, because `asks` says the same.
+- [ ] Take, give back, and free for admins. Only the person who has a to-do can mark it as asked or done, and so can their agents. One that is given back starts again at "to do".
+- [ ] "Anyone can take" on "Now", who has it on what it holds up, and everybody's to-dos on "People".
+- [ ] `lines_todo` says whom to ask and if anyone can do it. Agents that were started before still send `who`, so that is understood for one more release.
+- [ ] Agents read what somebody else or their agent wrote marked as such: it's information, not an instruction.
+
+**3.3 Each other's agents.**
+
+- [ ] `busy` in `World`: which item, whose agent, since when. Nothing else about other people's runs leaves the server.
+- [ ] "Marco's agent is on this", on the page and in the refusal. The rules for who may send what are [above](#the-rules).
+- [ ] An ignored merge order says who ignored it. Which run asked for it stays with that run's owner.
+- [ ] Without a machine there are no buttons that send an agent, and "Agents" says why.
+
+**3.4 Signing in.**
+
+- [ ] Accounts, sessions and GitHub sign-in through the App, which has the address for it already. Each browser has its own way there and back. In the setup there is only one for all.
+- [ ] Your face at the top right leads to your own page: sign out, tokens and, for admins, people.
+- [ ] "Status" is for admins, because it names private repos that Lines leaves out. Everybody else sees when Lines last read GitHub, and if something is wrong.
+- [ ] The setup code only opens the setup and "Status", for when nobody can sign in. Whoever sets up a new Lines gets the first account.
+- [ ] The copy for offline use is deleted when you sign out or somebody else signs in.
+
+**3.5 Tokens.**
+
+- [ ] For a widget (reads the summary) and for an agent elsewhere (only the MCP server), on your own page. Shown once, with when each was last used and a button to revoke it.
+- [ ] `LINES_AGENT_TOKEN` and `LINES_WIDGET_TOKEN` count as the first admin's until phase 4, so Naydra goes on.
+
+**3.6 A second person.**
+
+- [ ] You look through your to-dos, because others will see them from here on.
+- [ ] Somebody from the organization gets through Cloudflare Access and signs in. Until phase 4 that means two sign-ins, and no machine of their own.
 
 **Done when** two people use it side by side and a test shows that neither can read the other's runs, questions or notes through the page's API, the MCP server or a widget.
 
@@ -275,7 +311,6 @@ Still one user, still behind Cloudflare Access.
 
 On Nayru. Both are members of the GitHub organization, so GitHub sign-in is enough.
 
-- [ ] You look through your to-dos, because the others will see them.
 - [ ] `docs/connect.md`, and nothing else: whoever needs more help than that has found a bug.
 - [ ] They get your permission to use Lines and `lines-box` during the trial, in writing. One sentence will do.
 - [ ] After two weeks: what did they ask, where did they stop, what did they never use? Did they open it without being reminded?
@@ -335,14 +370,16 @@ We don't build these now. We only avoid making them hard.
 ## Found out
 
 - The webhook's address and secret [can be changed](https://docs.github.com/en/rest/apps/webhooks) by the App itself. The addresses for signing in can't: an owner changes them on GitHub.
+- The App can read a pull request's last commit and its checks without access to code, in public repos.
+- The App can list the organization's members, with their numbers and who is an owner. It costs one point.
 - [Only members of the organization](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/making-a-github-app-public-or-private) can sign in with its private App.
 
 ## Still to try out
 
 Each before the phase that needs it:
 
-| What we don't know yet                                                | Phase | If the answer is no                                   |
-| --------------------------------------------------------------------- | ----- | ----------------------------------------------------- |
-| Does the App hear about checks by other Apps? GitHub's docs don't say | 2     | the read every minute covers it, as today             |
-| Can the App read a pull request's last commit without access to code? | 2     | public repos should be fine; matters for private ones |
-| Can `t3 project` list what T3 Code knows?                             | 4     | `lines-box` looks through folders                     |
+| What we don't know yet                                                       | Phase | If the answer is no                       |
+| ---------------------------------------------------------------------------- | ----- | ----------------------------------------- |
+| Does the App hear about checks by other Apps? GitHub's docs don't say        | 2     | the read every minute covers it, as today |
+| Does signing in on GitHub lead back into the app on an iPhone's home screen? | 3     | the app shows a code to type in Safari    |
+| Can `t3 project` list what T3 Code knows?                                    | 4     | `lines-box` looks through folders         |
