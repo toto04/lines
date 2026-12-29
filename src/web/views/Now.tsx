@@ -23,6 +23,7 @@ export function Now() {
   const m = useModel();
   const filter = useUI((s) => s.filter);
   const d = m.board();
+  const start = m.machine ? "Ready to hand off" : "Ready to start";
   const n: Partial<Record<Action, number>> = {};
   for (const x of d.todo) n[group(x.act)] = (n[group(x.act)] ?? 0) + 1;
   const list = d.todo.filter((x) => !filter || group(x.act) === filter);
@@ -104,9 +105,7 @@ export function Now() {
             ))}
             {!list.length && (
               <motion.p key="empty" {...flow} className="empty">
-                {filter
-                  ? "Nothing left here."
-                  : `Nothing here. Take something from “${d.free.length ? "Anyone can take" : "Ready to hand off"}”.`}
+                {filter ? "Nothing left here." : `Nothing here. Take something from “${d.free.length ? "Anyone can take" : start}”.`}
               </motion.p>
             )}
           </Flow>
@@ -162,7 +161,7 @@ export function Now() {
           </Section>
         )}
         {!filter && d.ready.length > 0 && (
-          <Section key="ready" title="Ready to hand off" side={<span className="soft">nobody on it, nothing in the way</span>}>
+          <Section key="ready" title={start} side={<span className="soft">nobody on it, nothing in the way</span>}>
             <div className="rows">
               <Flow>
                 {d.ready.slice(0, 4).map((x) => (
@@ -253,7 +252,8 @@ export function Now() {
         )}
         <motion.p key="foot" {...flow} className="foot">
           <kbd>j</kbd>
-          <kbd>k</kbd> move <kbd>o</kbd> open on GitHub <kbd>a</kbd> hand to an agent <kbd>[</kbd>
+          <kbd>k</kbd> move <kbd>o</kbd> open on GitHub {m.machine && <kbd>a</kbd>} {m.machine && "hand to an agent "}
+          <kbd>[</kbd>
           <kbd>]</kbd> back and forward <kbd>1</kbd> to <kbd>5</kbd> switch view <kbd>/</kbd> find
         </motion.p>
       </Flow>

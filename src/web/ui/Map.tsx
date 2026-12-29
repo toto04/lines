@@ -1,9 +1,9 @@
 /** A plan as a metro map: repos are bands, time runs to the right, a line means "has to come first". */
 import { useEffect, useMemo, useRef } from "react";
-import { doing, type Model, uniq } from "../../shared/logic";
+import { doing, type Model, onIt, uniq } from "../../shared/logic";
 import type { Key } from "../../shared/types";
 import { calm, select, useModel, useUI } from "../state";
-import { Glyph, onIt, planStyle } from "./bits";
+import { Glyph, planStyle } from "./bits";
 
 const CW = 236;
 const RH = 80;
@@ -158,7 +158,7 @@ export function PlanMap({ id, all }: { id: string; all: boolean }) {
           const [a, b] = wrap(m.title(k) ?? k, 27);
           const st = issue ? m.state(issue) : null;
           const agent = m.agentsOn(k)[0];
-          const others = issue && st !== "pr" ? m.others(issue) : [];
+          const others = issue && st !== "pr" ? m.onIssue(issue) : [];
           const w = !issue || st === "ready" || st === "taken" ? m.behind(k) : 0;
           const waits = w > 0 && `${w === 1 ? "1 waits" : `${w} wait`} on it`;
           const says = above(others, waits);
@@ -169,7 +169,9 @@ export function PlanMap({ id, all }: { id: string; all: boolean }) {
               data-key={k}
               tabIndex={0}
               role="button"
-              aria-label={[m.title(k), agent && doing(agent, m.w.box).text, others.length > 0 && onIt(others)].filter(Boolean).join(", ")}
+              aria-label={[m.title(k), agent && doing(agent, m.w.box).text, others.length > 0 && (m.theirs(k) || onIt(others))]
+                .filter(Boolean)
+                .join(", ")}
               onClick={() => select(k)}
               onKeyDown={(e) => e.key === "Enter" && select(k)}
             >

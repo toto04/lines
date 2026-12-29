@@ -87,7 +87,7 @@ export const asks = (r: Run) => r.state === "question" || (r.state === "working"
 /** Has a turn now, or gets one as soon as the dispatcher takes it. */
 const isBusy = (r: Run) => ["queued", "working", "question"].includes(r.state);
 /** Runs with an agent behind them. The others are a single step on GitHub. */
-const hasAgent = (r: Run) => r.kind !== "ask-review" && r.kind !== "rabbit-trigger";
+export const hasAgent = (r: Pick<Run, "kind">) => r.kind !== "ask-review" && r.kind !== "rabbit-trigger";
 /** Agents that push to a pull request. */
 const writes = (r: Run) => ["work", "look-after", "rabbit-fix", "custom"].includes(r.kind);
 
@@ -106,6 +106,9 @@ export function pushedBy(r: Run, until: string, sha?: string): Run["pushed"] {
 }
 
 const unanswered = (p: Pull, v: Review, t: Talk) => t.kind === "thread" && t.last !== p.author && (v.by === t.from || v.by === t.last);
+
+/** Who is on something that isn't the user's. */
+export const onIt = (who: string[]) => `${listed(who)} ${who.length === 1 ? "is" : "are"} on it`;
 
 /** What an agent on something does right now, in a few words. */
 export function doing(r: Run, box: string): { tone: "asks" | "works" | "waits" | "watches"; text: string } {
@@ -229,10 +232,28 @@ export class Model {
     if (!i.open) return "done";
     if (this.solving(i.key).some((p) => p.state === "open")) return "pr";
     if (this.gatesOn(i.key).length || this.blockers(i).length) return "blocked";
-    return this.others(i).length ? "taken" : "ready";
+    return this.others(i).length || this.theirAgents(i.key).length ? "taken" : "ready";
   }
   /** Who has an issue instead of the user. Nobody, if the user is assigned too. */
   others = (i: Issue) => (i.open && !i.assignees.includes(this.w.me) ? i.assignees : []);
+  /** Agents of other people on something. */
+  theirAgents = (k: Key) => (this.w.busy ?? []).filter((b) => b.on === k);
+  /** The same in words, or nothing. */
+  theirs(k: Key): string {
+    const who = this.theirAgents(k).map((b) => `${b.who}’s`);
+    return who.length ? `${listed(who)} ${who.length === 1 ? "agent is" : "agents are"} on this` : "";
+  }
+  /** Since when the first of them has been on it. */
+  theirsSince = (k: Key) =>
+    this.theirAgents(k)
+      .map((b) => b.since)
+      .sort()[0] ?? null;
+  /** Everybody who is on an issue instead of the user, themselves or through an agent. */
+  onIssue = (i: Issue) => uniq([...this.others(i), ...(i.open ? this.theirAgents(i.key).map((b) => b.who) : [])]);
+  /** Without a machine nobody can send an agent, and nothing should offer it. */
+  get machine() {
+    return !this.w.dispatcher.none;
+  }
 
   /** Every open issue that can't finish before this one. */
   behind(k: Key): number {
@@ -543,9 +564,9 @@ export class Model {
     ...(this.ordersFrom.get(a) ?? []).filter((o) => o.next === b),
     ...(this.ordersFrom.get(b) ?? []).filter((o) => o.next === a),
   ];
-  /** The one that counts, or else one that the user ignores. */
+  /** The one that counts, or else one that is ignored. */
   between = (a: Key, b: Key) => this.said(a, b).find((o) => !o.ignored) ?? this.said(a, b)[0];
-  /** Orders of open pull requests that the user doesn't want to follow. */
+  /** Orders of open pull requests that somebody has switched off. */
   ignored = (p: Pull) =>
     [...(this.ordersTo.get(p.key) ?? []), ...(this.ordersFrom.get(p.key) ?? [])].filter(
       (o) => o.ignored && this.isOpen(o.first) && this.isOpen(o.next),
@@ -767,7 +788,14 @@ export class Model {
         });
       }
       for (const { i, last, why, merged } of this.idle())
-        if (last && !this.closing(merged) && this.state(i) !== "blocked" && !(last.kept && (this.now - +new Date(last.kept)) / HOUR < KEPT))
+        if (
+          last &&
+          !this.closing(merged) &&
+          this.state(i) !== "blocked" &&
+          // Nobody can go on with it for now.
+          !this.theirAgents(i.key).length &&
+          !(last.kept && (this.now - +new Date(last.kept)) / HOUR < KEPT)
+        )
           todo.push({
             key: i.key,
             act: "decide",
@@ -1029,6 +1057,9 @@ export class Model {
     return this.idle()
       .map(({ i, last, ...o }): Duty => {
         const blocked = this.state(i) === "blocked";
+        const theirs = this.theirs(i.key);
+        if (theirs)
+          return { key: i.key, act: "wait", verb: "", why: theirs, by: [], weight: this.behind(i.key), on: this.onIssue(i).join(", ") };
         const why = blocked
           ? `waits on ${this.blockers(i).map(refText).join(", ") || "an answer"}`
           : last?.kept
@@ -1052,6 +1083,8 @@ export class Model {
     const i = this.issue(k);
     const busy = this.agentsOn(k).filter((r) => isBusy(r));
     if (busy.length) out.push(`${busy.length === 1 ? "An agent is" : `${busy.length} agents are`} already busy with this.`);
+    const theirs = this.theirs(k);
+    if (theirs) out.push(`${theirs}.`);
     if (!i) return out;
     const others = i.assignees.filter((u) => u !== this.w.me);
     if (others.length) out.push(`${others.join(" and ")} ${others.length === 1 ? "is" : "are"} assigned, and may have started.`);
@@ -1190,6 +1223,7 @@ export class Model {
 
   /** The commands that make sense for a key, most useful first. */
   commands(k: Key): RunKind[] {
+    if (!this.machine) return [];
     const p = this.pull(k);
     if (p) {
       if (p.state !== "open") return [];
@@ -1211,8 +1245,8 @@ export class Model {
     }
     const t = this.task(k);
     if (t) return t.assignee === this.w.me ? ["prepare"] : [];
-    // Two agents on one issue would open two pull requests.
-    return this.issue(k)?.open && !this.agentsOn(k).some((r) => r.kind === "work") ? ["work"] : [];
+    // Two agents on one issue would open two pull requests, whoever sent them.
+    return this.issue(k)?.open && !this.theirAgents(k).length && !this.agentsOn(k).some((r) => r.kind === "work") ? ["work"] : [];
   }
 
   /** Whether anybody uses CodeRabbit here. Without it, nothing should speak of it. */
@@ -1247,7 +1281,7 @@ export class Model {
     return this.state(i) === "blocked"
       ? `Work out what ${at} still needs before it can start (it waits on ${this.blockers(i).join(", ") || "a decision"}), and write the plan for it.`
       : `Work on ${at}: ${i.title}. Open a pull request that closes it, ready for review and not a draft.${
-          this.state(i) === "taken"
+          this.state(i) === "taken" && this.others(i).length
             ? ` It's assigned to ${listed(this.others(i))}, and I take it over: look first for a branch or a comment of theirs, and build on what is there.`
             : ""
         }`;

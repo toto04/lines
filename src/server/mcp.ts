@@ -62,7 +62,7 @@ function context(m: Model, k: Key) {
     plan: plan && { id: plan.id, name: plan.name, root: plan.root, finished: m.finished(plan.id) ?? undefined },
     ...(i.type === "issue"
       ? {
-          // taken: somebody else is on it, so don't start.
+          // taken: somebody else or their agent is on it, so don't start.
           state: m.state(i),
           assignedTo: i.assignees,
           waitsOn: m.blockers(i).map(short),
@@ -83,6 +83,8 @@ function context(m: Model, k: Key) {
           // Pull requests and to-dos in one line: what should happen before this is merged, and what after.
           mergeOrder: mergeOrder(m, i),
         }),
+    // Two of them on one issue would do the same work twice.
+    agentsOfOthers: m.theirAgents(k).map((b) => ({ whose: b.who, since: b.since })),
     opensTheWayTo: m.dependents(k).map(short),
     todos: m.tasksOn(k).map((t) => ({ ...todo(m, t), gates: t.gates, after: t.after })),
     notes: m
@@ -390,8 +392,12 @@ function build(my: Person, { poke, look }: Hooks): McpServer {
             );
           }
       const saved = my.putOrders(pairs, why.trim().replace(/\.$/, ""), rule === "must", r?.id ?? null);
-      const off = saved.filter((o) => o.ignored).map((o) => `${o.first} before ${o.next}`);
-      if (off.length) return `Saved, but the user has decided not to follow this: ${off.join(", ")}. Leave it at that.`;
+      const off = saved.filter((o) => o.ignored);
+      if (off.length) {
+        const who = uniq(off.map((o) => (o.ignored === my.login ? "the user" : (o.ignored as string))));
+        const what = off.map((o) => `${o.first} before ${o.next}`).join(", ");
+        return `Saved, but ${listed(who)} decided not to follow this: ${what}. Leave it at that.`;
+      }
       // It says so to everybody, whoever made it a must.
       const kept = rule === "must" ? [] : saved.filter((o) => o.must).map((o) => `${o.first} before ${o.next}, because ${o.why}`);
       const still = kept.length

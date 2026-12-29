@@ -206,15 +206,17 @@ export function Agents() {
           <Icon n="agent" />
         </div>
         <div>
-          <h1>Agents on {m.w.box}</h1>
+          <h1>{m.machine ? `Agents on ${m.w.box}` : "No machine yet"}</h1>
           <p>
-            {link.on
-              ? busy.length
-                ? `Connected. ${busy.length} on the way.`
-                : "Connected and free."
-              : link.at
-                ? `Not connected since ${age(link.at, m.now)}. What you send waits until it is back.`
-                : "Not connected yet. What you send waits here."}
+            {!m.machine
+              ? "Agents run on a machine of your own, in T3 Code. None is connected to your account, so you can’t send any. Everything else works without one."
+              : link.on
+                ? busy.length
+                  ? `Connected. ${busy.length} on the way.`
+                  : "Connected and free."
+                : link.at
+                  ? `Not connected since ${age(link.at, m.now)}. What you send waits until it is back.`
+                  : "Not connected yet. What you send waits here."}
             {link.on &&
               (link.old
                 ? ` ${atStart(m.w.box)} runs an older version: agents aren’t woken and nobody is asked for a review until it updates.`
@@ -223,10 +225,12 @@ export function Agents() {
                   : "")}
           </p>
         </div>
-        <button type="button" className="btn p a-agent" onClick={() => set({ compose: { key: null, kind: "custom" } })}>
-          <Icon n="plus" />
-          New task
-        </button>
+        {m.machine && (
+          <button type="button" className="btn p a-agent" onClick={() => set({ compose: { key: null, kind: "custom" } })}>
+            <Icon n="plus" />
+            New task
+          </button>
+        )}
       </header>
       <Flow>
         {back.length > 0 && (
@@ -244,7 +248,7 @@ export function Agents() {
             {cards(watching)}
           </Section>
         )}
-        {!back.length && !busy.length && (
+        {m.machine && !back.length && !busy.length && (
           <motion.p key="empty" {...flow} className="empty">
             No agent is working. Open a pull request to send one, or start with something below.
           </motion.p>
@@ -262,18 +266,24 @@ export function Agents() {
             </div>
           </Section>
         )}
-        <Section key="ready" title="Ready to hand off" side={<span className="soft">the ones that hold up the most work come first</span>}>
-          <div className="rows">
-            <Flow>
-              {m
-                .ready()
-                .slice(0, 10)
-                .map((x) => (
-                  <ReadyRow key={x.key} k={x.key} weight={x.weight} />
-                ))}
-            </Flow>
-          </div>
-        </Section>
+        {m.machine && (
+          <Section
+            key="ready"
+            title="Ready to hand off"
+            side={<span className="soft">the ones that hold up the most work come first</span>}
+          >
+            <div className="rows">
+              <Flow>
+                {m
+                  .ready()
+                  .slice(0, 10)
+                  .map((x) => (
+                    <ReadyRow key={x.key} k={x.key} weight={x.weight} />
+                  ))}
+              </Flow>
+            </div>
+          </Section>
+        )}
         {m.w.notes.length > 0 && (
           <Section key="notes" title="Notes">
             <div className="glass list">

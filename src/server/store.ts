@@ -151,7 +151,7 @@ export class Store {
     if (u.login !== login) this.rename(u, login);
     return u.id;
   }
-  /** To-dos name people by their login, as GitHub does. */
+  /** To-dos and orders name people by their login, as GitHub does. */
   private rename(u: Account, login: string) {
     const now = (x: string) => (x === u.login ? login : x);
     this.db.query("UPDATE users SET login=? WHERE id=?").run(login, u.id);
@@ -162,6 +162,8 @@ export class Store {
         assignee: t.assignee && now(t.assignee),
         ...(t.also ? { also: t.also.map(now) } : {}),
       } as Task);
+    for (const o of this.shared.where<MergeOrder>("orders", "TRUE"))
+      if (o.ignored) this.shared.put("orders", { ...o, ignored: now(o.ignored) } as MergeOrder);
   }
 
   /* People */

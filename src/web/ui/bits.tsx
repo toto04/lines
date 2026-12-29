@@ -1,7 +1,7 @@
 /** Small pieces every view uses. A solid sign is an action, a ring is a plan, a stop is an issue, a capsule is a PR. */
 import { AnimatePresence, type HTMLMotionProps, motion } from "motion/react";
 import { type CSSProperties, lazy, type ReactNode, type Ref, Suspense, useEffect, useState } from "react";
-import { AGENT, type Duty, doing, listed, plural, refText } from "../../shared/logic";
+import { AGENT, age, type Duty, doing, plural, refText } from "../../shared/logic";
 import type { Action, Key, Plan, Pull, Rabbit, Run, Task } from "../../shared/types";
 import { github, select, send, set, toast, toPlan, useModel, useUI } from "../state";
 import { sparksFrom } from "./effects";
@@ -56,6 +56,20 @@ export function AgentTag({ r }: { r: Run }) {
     <span className={cx("agent-tag", tone)}>
       <Icon n="agent" />
       {text}
+    </span>
+  );
+}
+/** Somebody else's agent is on this. More than that nobody else gets to know. */
+export function TheirAgents({ k }: { k: Key }) {
+  const m = useModel();
+  const l = m.theirAgents(k);
+  if (!l.length) return null;
+  return (
+    <span className="agent-tag waits theirs">
+      {l.slice(0, 3).map((b) => (
+        <Face key={b.who} u={b.who} size={20} />
+      ))}
+      {m.theirs(k)}, since {age(m.theirsSince(k), m.now)}
     </span>
   );
 }
@@ -144,7 +158,8 @@ export function AskReview({ p, max = 4 }: { p: Pull; max?: number }) {
   const [all, setAll] = useState(false);
   const asking = m.asking(p.key);
   const people = m.candidates(p).filter((u) => !p.requested.includes(u));
-  if (!people.length) return null;
+  // The user's machine does the asking.
+  if (!people.length || !m.machine) return null;
   return (
     // It gets taller. As a part of the layout it tells the rows below, so they slide too.
     <motion.div layout="position" transition={flow.transition} className="ask-row">
@@ -643,13 +658,15 @@ export function HandOff({ k, label = "Hand to an agent" }: { k: Key; label?: str
   const i = m.issue(k);
   // It belongs to somebody else, so this isn't what one should do first. The dialog asks before it goes on.
   const taken = !!i && m.state(i) === "taken";
+  const kind = m.task(k) ? "prepare" : "work";
+  if (!m.commands(k).includes(kind)) return null;
   return (
     <button
       type="button"
       className={cx("btn", !taken && "p a-agent")}
       onClick={(e) => {
         e.stopPropagation();
-        set({ compose: { key: k, kind: k.startsWith("task:") ? "prepare" : "work" } });
+        set({ compose: { key: k, kind } });
       }}
     >
       <Icon n="agent" />
@@ -658,21 +675,20 @@ export function HandOff({ k, label = "Hand to an agent" }: { k: Key; label?: str
   );
 }
 /** Sends an agent to read somebody's pull request. */
-export const HaveReviewed = ({ k }: { k: Key }) => (
-  <button
-    type="button"
-    className="btn"
-    onClick={(e) => {
-      e.stopPropagation();
-      set({ compose: { key: k, kind: "review" } });
-    }}
-  >
-    <Icon n="agent" />
-    Review
-  </button>
-);
-/** Who is on an issue that isn't the user's. */
-export const onIt = (who: string[]) => `${listed(who)} ${who.length === 1 ? "is" : "are"} on it`;
+export const HaveReviewed = ({ k }: { k: Key }) =>
+  useModel().commands(k).includes("review") ? (
+    <button
+      type="button"
+      className="btn"
+      onClick={(e) => {
+        e.stopPropagation();
+        set({ compose: { key: k, kind: "review" } });
+      }}
+    >
+      <Icon n="agent" />
+      Review
+    </button>
+  ) : null;
 export const Section = ({
   title,
   side,

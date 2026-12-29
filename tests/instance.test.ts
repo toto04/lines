@@ -85,7 +85,7 @@ describe("a database from before", () => {
     expect(w).toMatchObject({ org: "PoliNetworkOrg", me: "toto04", box: "Naydra" });
     expect(w.plans.map((p) => p.name)).toEqual(["WeBeep Sync", "Website", "Infrastructure", "Everything else"]);
     expect(s.get("fullAt")).toBe("2026-01-01T00:00:00Z");
-    expect(version(path)).toBe(3);
+    expect(version(path)).toBe(4);
   });
   test("is copied first, and only once", () => {
     const path = old([issue("web#1")]);
@@ -276,8 +276,13 @@ describe("the machine with the agents", () => {
     (await serve(s)(new Request(`http://x/api/dispatch/poll?v=5${q}`))).json() as Promise<{ org: string }>;
   test("says its name, and the user's own name for it wins", async () => {
     const s = new Store(":memory:", SETTINGS);
-    expect(s.first.box).toBe(MACHINE);
+    const none = () => s.first.world().dispatcher.none;
+    expect([s.first.box, none()]).toEqual([MACHINE, true]);
+    // As the upgrade leaves it when there never was one.
+    s.db.query("INSERT INTO boxes(owner) VALUES(?)").run(s.first.id);
+    expect(none()).toBe(true);
     expect((await poll(s, "")).org).toBe("Acme");
+    expect(none()).toBe(false);
     expect(s.first.box).toBe(MACHINE);
     await poll(s, "&host=anna-mini");
     expect(s.first.box).toBe("anna-mini");

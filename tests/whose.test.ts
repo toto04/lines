@@ -134,6 +134,7 @@ function two() {
   s.setTeam(["me", "anna", "bruno"]);
   const marco = s.first;
   const anna = s.addUser("anna");
+  dispatcher(s, "5", anna);
   const write = (table: string, d: { id: string; created: string }) =>
     s.db.query(`INSERT INTO ${table}(id,owner,created,json) VALUES(?,?,?,?)`).run(d.id, marco.id, d.created, JSON.stringify(d));
   for (const [id, o] of Object.entries({
@@ -351,16 +352,54 @@ describe("side by side", () => {
     expect(anna.tag).not.toBe(tag);
   });
 
+  test("others get to know which item an agent is on, whose it is and since when, and no more", async () => {
+    const { marco, anna, hers } = two();
+    const told = { marco: 0, anna: 0 };
+    marco.onNews(() => told.marco++);
+    anna.onNews(() => told.anna++);
+    // The one that waits for an answer. What isn't about an item, a request for a review and a run that is over aren't here.
+    const asks = marco.getRun(`${MARK}-asks`);
+    expect((await world(hers)).busy).toEqual([{ on: "web#3", who: "me", since: asks.created }]);
+    expect((await world({ ask: hers.ask })).runs).toEqual([]);
+    const more = marco.addRun({ kind: "review", on: "web#5", pr: "web#5", title: `${MARK} t`, brief: `${MARK} b` });
+    expect(told).toEqual({ marco: 1, anna: 1 });
+    // How it goes with it is for Marco alone, and so is a second one on the same item.
+    marco.updateRun(more.id, { state: "working", thread: `${MARK}-th` });
+    marco.updateRun(more.id, { state: "question" });
+    marco.addRun({ kind: "custom", on: "web#5", title: `${MARK} t`, brief: `${MARK} b` });
+    expect(told).toEqual({ marco: 4, anna: 1 });
+    const w = await world(hers);
+    expect(w.busy).toHaveLength(2);
+    for (const b of w.busy ?? []) expect(Object.keys(b).sort()).toEqual(["on", "since", "who"]);
+    expect(w.busy).toContainEqual({ on: "web#5", who: "me", since: more.created });
+    expect(leaks(JSON.stringify(w))).toBe(false);
+    // An agent that has opened a pull request is on that, too, and the oldest one says since when.
+    const old = new Date(Date.now() - 36e5).toISOString();
+    marco.addRun({ kind: "work", on: "web#1", pr: "web#2", title: "x", brief: "x", created: old });
+    marco.addRun({ kind: "review", on: "web#2", pr: "web#2", title: "x", brief: "x" });
+    // Nobody hears of one that is on something Lines doesn't show.
+    marco.addRun({ kind: "work", on: "secret#1", title: "x", brief: "x" });
+    const by = Object.fromEntries((await world(hers)).busy?.map((b) => [b.on, b.since]) ?? []);
+    expect(by).toMatchObject({ "web#1": old, "web#2": old });
+    expect(Object.keys(by).sort()).toEqual(["web#1", "web#2", "web#3", "web#5"]);
+    // Marco's own page has his runs, and doesn't call them somebody else's.
+    expect(marco.world().busy).toEqual([]);
+    const before = told.anna;
+    marco.updateRun(`${MARK}-asks`, { state: "cancelled" });
+    expect(told.anna).toBe(before + 1);
+    expect(anna.world().busy?.map((b) => b.on)).not.toContain("web#3");
+  });
+
   test("one's agents don't take the other's run back when they take back an order", () => {
     const { marco, anna, order } = two();
     anna.putOrders([["web#2", "web#4"]], "it breaks", true, null);
     anna.ignoreOrder(order, true);
-    expect(marco.orders()[0]).toMatchObject({ ignored: true, must: true, runs: [`${MARK}-done`] });
+    expect(marco.orders()[0]).toMatchObject({ ignored: "anna", must: true, runs: [`${MARK}-done`] });
     anna.dropOrders([order]);
     expect([marco.orders(), anna.orders()]).toEqual([[], []]);
     // It's still ignored if somebody says it again, but no longer a must: that was taken back.
     marco.putOrders([["web#2", "web#4"]], "both change it", false, null);
-    expect(anna.orders()).toMatchObject([{ ignored: true, must: false }]);
+    expect(anna.orders()).toMatchObject([{ ignored: "anna", must: false }]);
   });
 
   test("one can't tell from an order that somebody else's agent is behind it", async () => {
@@ -599,6 +638,32 @@ describe("a database from when there was only one person", () => {
     expect(readdirSync(dir)).toContain("two.sqlite.v2");
     s.db.close();
   });
+  test("goes on from version 3 with orders that say who ignores them", () => {
+    const path = join(dir, "three.sqlite");
+    let s = new Store(path, SETTINGS);
+    s.addUser("anna");
+    const order = (id: string, o: object) => {
+      const doc = {
+        ...{ id, created: at(0), updated: at(1), first: "web#1", next: `web#${id}`, why: "why", must: true, runs: ["r"] },
+        ...o,
+      };
+      s.db.query("INSERT INTO orders VALUES(?,?,?)").run(id, doc.created, JSON.stringify(doc));
+      return doc;
+    };
+    const [yes, no, never] = [order("2", { ignored: true }), order("3", { ignored: false }), order("4", {})];
+    s.db.run("PRAGMA user_version=3");
+    s.db.close();
+    // A second start finds it done.
+    for (let i = 0; i < 2; i++) {
+      s = new Store(path, SETTINGS);
+      const saved = (s.db.query("SELECT json FROM orders ORDER BY id").all() as { json: string }[]).map((r) => JSON.parse(r.json));
+      const { ignored: _, ...followed } = no as typeof no & { ignored: boolean };
+      expect(saved).toEqual([{ ...yes, ignored: "me" }, followed, never]);
+      expect(s.db.query("PRAGMA user_version").get()).toEqual({ user_version: 4 });
+      s.db.close();
+    }
+    expect(readdirSync(dir)).toContain("three.sqlite.v3");
+  });
   test("another login in the settings is the same person, unless somebody else has that one", () => {
     const path = join(dir, "login.sqlite");
     let s = new Store(path, SETTINGS);
@@ -612,12 +677,15 @@ describe("a database from when there was only one person", () => {
     const own = s.first.addTask(todo("Own")).id;
     const hers = s.as(anna).addTask(todo("Hers")).id;
     s.first.updateTask(hers, { why: "Because" });
+    const [order] = s.first.putOrders([["web#2", "web#4"]], "both change it", false, null);
+    s.first.ignoreOrder((order ?? s.first.orders()[0])?.id as string, true);
     s.db.close();
     s = new Store(path, { me: "renamed" });
     expect([s.first.id, s.first.login, s.first.world().mine]).toEqual([id, "renamed", { "web#1": "Mine" }]);
     // Their to-dos come along.
     expect(s.first.getTask(own)).toMatchObject({ assignee: "renamed", by: "renamed" });
     expect(s.first.getTask(hers)).toMatchObject({ assignee: "renamed", by: "anna", also: ["renamed"] });
+    expect(s.first.orders()).toMatchObject([{ ignored: "renamed" }]);
     s.db.close();
     s = new Store(path, { me: "Anna" });
     expect([s.first.id, s.as(id).login, s.first.world().mine]).toEqual([anna, "renamed", {}]);

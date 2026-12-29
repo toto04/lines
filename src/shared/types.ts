@@ -184,8 +184,8 @@ export interface MergeOrder {
   must: boolean;
   /** The runs that said so. */
   runs: string[];
-  /** The user doesn't want to follow it. */
-  ignored?: boolean;
+  /** The login of whoever doesn't want to follow it. It counts for everybody. */
+  ignored?: string;
   /** The agents took back an order that the user ignores. Kept, so that it's still ignored if one of them says it again. */
   withdrawn?: boolean;
   /** The first is merged, and the agent on the next one has checked that it still fits. */
@@ -300,6 +300,13 @@ export interface OpenRoadmapRoot {
   plan: string;
 }
 
+/** That somebody else's agent is on something. Nothing more about it leaves the server: not what it does, nor how far it is. */
+export interface Busy {
+  on: Key;
+  who: string;
+  since: string;
+}
+
 export interface World {
   /** The organization on GitHub that all of this is about. */
   org: string;
@@ -314,9 +321,9 @@ export interface World {
   sync: { at: string | null; error: string | null; busy: boolean };
   /**
    * `old`: it runs a version that can't wake agents or ask for reviews yet. `behind`: it can't assign issues or settle
-   * threads yet.
+   * threads yet. `none`: no machine has ever asked for this person's work.
    */
-  dispatcher: { at: string | null; old: boolean; behind?: boolean; reviewEvidence?: boolean };
+  dispatcher: { at: string | null; old: boolean; behind?: boolean; reviewEvidence?: boolean; none?: boolean };
   /** Start of the time you were away, kept until the next long absence. */
   awaySince: string;
   plans: Plan[];
@@ -331,6 +338,8 @@ export interface World {
   /** Which pull request goes before which. A copy that a browser saved earlier doesn't have it. */
   orders?: MergeOrder[];
   runs: Run[];
+  /** What the agents of others are on. */
+  busy?: Busy[];
   questions: Question[];
   notes: Note[];
   /** Your private notes by key. */

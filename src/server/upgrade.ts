@@ -147,8 +147,19 @@ const todos: Step = (db, h) => {
   }
 };
 
+/** An order that is ignored says who did that. Until now there was only one person who could. */
+const ignores: Step = (db, h) => {
+  const me = h.me || (db.query("SELECT v FROM kv WHERE k='me'").get() as { v: string } | null)?.v || "";
+  const first = db.query("SELECT login FROM users ORDER BY login=?1 COLLATE NOCASE DESC, created, rowid LIMIT 1").get(me);
+  const save = db.query("UPDATE orders SET json=? WHERE id=?");
+  for (const r of db.query("SELECT id, json FROM orders").all() as { id: string; json: string }[]) {
+    const { ignored, ...o } = JSON.parse(r.json) as { ignored?: boolean };
+    if (ignored !== undefined) save.run(JSON.stringify(ignored && first ? { ...o, ignored: (first as { login: string }).login } : o), r.id);
+  }
+};
+
 /** Only ever add to the end. */
-const STEPS: Step[] = [names, owners, todos];
+const STEPS: Step[] = [names, owners, todos, ignores];
 
 /** The step this file is at. A new one has everything already. */
 function stepOf(db: Database, path: string): number {

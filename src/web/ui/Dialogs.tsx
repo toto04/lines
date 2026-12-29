@@ -1,10 +1,10 @@
 import { animate, motion, useIsPresent, useMotionValue, useMotionValueEvent } from "motion/react";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { age, refText } from "../../shared/logic";
+import { age, onIt, refText } from "../../shared/logic";
 import type { Key, RunKind } from "../../shared/types";
 import { type Composer, calm, github, go, select, send, set, toast, useModel, useUI, VIEWS } from "../state";
 import { KIND, useDispatcher } from "../views/Agents";
-import { Chip, cx, Face, GitHubLink, Mark, onIt, Ring } from "./bits";
+import { Chip, cx, Face, GitHubLink, Mark, Ring } from "./bits";
 import { SHEET, sparksFrom, useSwipeAway } from "./effects";
 import { Icon } from "./icons";
 import { Pattern } from "./Pattern";
@@ -123,7 +123,7 @@ export function Finder() {
         ? [cmd(`Open ${refText(sel)} on GitHub`, "out", () => window.open(github(sel) as string, "_blank", "noopener"))]
         : []),
       ...VIEWS.map((v) => cmd(`Go to ${v.name}`, v.id, () => go(v.id))),
-      cmd("New task for an agent", "plus", () => set({ find: false, compose: { key: null, kind: "custom" } })),
+      ...(m.machine ? [cmd("New task for an agent", "plus", () => set({ find: false, compose: { key: null, kind: "custom" } }))] : []),
       cmd("Read GitHub again now", "time", () => void send("sync").then((ok) => ok && toast("Reading GitHub"))),
     ];
     return [...out, ...cmds.filter((c) => hit(c.name))];

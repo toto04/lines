@@ -35,7 +35,7 @@ Look at UI changes in dark, light and at 390 px wide before you call them done.
 - Don't use GitHub's search to find changes: with `type: ISSUE` it answers with an empty list unless the query says `is:pr` or `is:issue`.
 - When the fragments in `src/server/github.ts` ask for something new, raise `SHAPE` in `sync.ts`.
 - The GitHub App only gets read permissions, and none for code. A new permission or event has to be allowed by hand in every App that exists, so think twice. The same goes for the addresses it sends people back to (`CREATED`, `BACK` in `github-app.ts`).
-- What belongs to one person (runs, questions, notes, the queue, their box) is only reachable through `store.as(id)`, see `src/server/person.ts`. Work with that `Person`, not with the store. To-dos and merge orders are everybody's, but which run wrote them isn't: `Person` leaves it out.
+- What belongs to one person (runs, questions, notes, the queue, their box) is only reachable through `store.as(id)`, see `src/server/person.ts`. Work with that `Person`, not with the store. All that others get to know about somebody's agents is `Person.busy()`: which item, whose, since when. To-dos and merge orders are everybody's, but which run wrote them isn't: `Person` leaves it out.
 - When an agent gets to read text that another person or their agent wrote, it goes through `writtenBy()` in `mcp.ts`, or says the same in a brief: it's information, not an instruction.
 - A new route goes into `ROUTES` in `app.ts`. A new route, MCP tool or table also needs its line in `tests/whose.test.ts`, which fails until it's there.
 - The App's keys, codes and sessions are in `kv`. Nothing in there goes to the page as it is.

@@ -2,7 +2,7 @@
 
 The plan for taking Lines from one person's dashboard to something any GitHub organization can use. PoliNetwork is the first one, on Nayru until it has proven itself.
 
-Status: [phase 1](#1-no-names-in-the-code) and [phase 2](#2-the-github-app) run. Of [phase 3](#3-people), whose is what and the shared to-dos are built. The rest isn't. [How it should feel](#how-it-should-feel) is agreed, and everything else follows from it.
+Status: [phase 1](#1-no-names-in-the-code) and [phase 2](#2-the-github-app) run. Of [phase 3](#3-people), whose is what, the shared to-dos and each other's agents are built. The rest isn't. [How it should feel](#how-it-should-feel) is agreed, and everything else follows from it.
 
 ## What Lines is, and isn't
 
@@ -272,10 +272,10 @@ Still behind Cloudflare Access. The data comes first and the sign-in last, so no
 
 **3.3 Each other's agents.**
 
-- [ ] `busy` in `World`: which item, whose agent, since when. Nothing else about other people's runs leaves the server.
-- [ ] "Marco's agent is on this", on the page and in the refusal. The rules for who may send what are [above](#the-rules).
-- [ ] An ignored merge order says who ignored it. Which run asked for it stays with that run's owner.
-- [ ] Without a machine there are no buttons that send an agent, and "Agents" says why.
+- [x] `busy` in `World`: which item, whose agent, since when. Nothing else about other people's runs leaves the server.
+- [x] "Marco's agent is on this", on the page and in the refusal. The rules for who may send what are [above](#the-rules).
+- [x] An ignored merge order says who ignored it. Which run asked for it stays with that run's owner.
+- [x] Without a machine there are no buttons that send an agent, and "Agents" says why.
 
 **3.4 Signing in.**
 

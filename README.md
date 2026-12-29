@@ -77,7 +77,7 @@ An agent ends its turn when its work is posted. From then on Lines watches the p
 | Assigned to you   | your open issues without a pull request or an agent, and why                                                 |
 | Anyone can take   | to-dos that nobody has, first those that hold up your own work. **I'll do it** makes one yours               |
 | Open for review   | pull requests by others that ask nobody by name, or only a team, until you have read their newest commit     |
-| Ready to hand off | issues of a plan that nobody has and nothing blocks                                                          |
+| Ready to hand off | issues of a plan that nobody has and nothing blocks. "Ready to start" as long as you have no machine         |
 | After a merge     | your to-dos that can't be done before something is merged. They come up by themselves                        |
 | You're waiting on | other people                                                                                                 |
 | By the others     | every other open pull request, folded away. Somebody else has the ball there                                 |
@@ -85,7 +85,9 @@ An agent ends its turn when its work is posted. From then on Lines watches the p
 - **Handing over an issue** assigns it to you on GitHub once the agent has really started. Whoever was assigned before stays. If you cancel, or the agent fails, it stays yours, and "Things need you" asks if it still is: send another agent, unassign yourself on GitHub, or say "I'm on it". That moves it to "Assigned to you", and Lines asks again after a week without a pull request.
 - **When an agent has made the changes a reviewer asked for**, Lines asks that reviewer to look again, once for each of their reviews. It waits for checks and CodeRabbit, up to 20 minutes, and asks nobody while checks fail. Agents push with your account, so the agent reports the full SHA it pushed. Dispatcher version 4 reads the PR head before delivering the round and checks the head and latest review again before sending a request. Missing evidence, changes to the PR while the request waits, or a request that failed or may have failed leave "Ask again" on your list when the PR is ready for another review.
 - **A comment after the fix** doesn't bring "Make changes" back, only a new request for changes does. If that comment is in a thread that is still open, answering it comes before asking for another look.
-- An issue takes one agent at a time. Before you send one, Lines says if somebody else is assigned or has a pull request open.
+- **An issue takes one agent at a time, whoever sent it.** While somebody else's is on it, the page says "anna's agent is on this" and since when, and doesn't offer another one. That is all anybody gets to know about other people's agents. Before you send one, Lines says if somebody else is assigned or has a pull request open.
+- Two people can each have an agent review the same pull request. The same reviewer is only asked once at a time, though, and CodeRabbit gets one command at a time, whoever pressed.
+- Without a machine you can't send agents, so no button offers it. "Agents" says why. One that is only off gets its work when it's back.
 - An agent can ask or report before the box has registered its thread. Lines keeps the question or report when the thread arrives. Until then an answer, or the news for its next round, waits in the queue.
 - An agent that is cancelled, or whose issue or pull request is closed, while the box starts it is told to stop.
 - Cancelling a run keeps its question history and drops answers that the box hasn't picked up yet.
@@ -142,7 +144,7 @@ Two pull requests can both be approved and free of conflicts with `main`, and st
 
 - To-dos and pull requests are one line: merge this, then do that by hand, then merge the next (`steps()` in `logic.ts`). The row shows what comes right after, the panel all of it.
 - After the first merge, the agent that watches the second is woken to merge `main` and check that both still fit, even if GitHub sees no conflict: two migrations with the same number are none. Until it's done, the second isn't on your list. Without an agent it is, with a word of caution.
-- "Ignore" in the panel switches an order off, and no agent can switch it on again. "Follow it" does.
+- "Ignore" in the panel switches an order off for everybody and says who did it. No agent can switch it on again. "Follow it" does, for anybody.
 - The check after the first merge counts as done when that agent has reported. A newer commit alone doesn't say that anybody looked.
 - An order that would go in a circle, with to-dos in between or not, is refused, and the agent hears what Lines knows already. It can take an order back with the rule `none`. A `must` goes no other way: `better` doesn't soften it, whoever says it. GitHub can still close a circle, when a pull request is opened again. Then nothing in it waits, and the pull requests say "Decide the order".
 - When a report only writes about an order, Lines answers with a request to set it.

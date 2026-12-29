@@ -1,7 +1,7 @@
 /** Everything about one thing, and the way to everything next to it. */
 import { AnimatePresence, animate, type MotionValue, motion, useIsPresent, useMotionValue } from "motion/react";
 import { type ReactNode, type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { age, asks, doing, isActive, listed, type Model, plural, refText, uniq } from "../../shared/logic";
+import { age, asks, doing, isActive, listed, type Model, onIt, plural, refText, uniq } from "../../shared/logic";
 import type { Action, Issue, Key, OpenRoadmapRoot, Pull, RunKind, Task } from "../../shared/types";
 import { back, calm, close, send, set, toast, useModel, useUI } from "../state";
 import { face, KIND, PullLine, RunCard } from "../views/Agents";
@@ -19,7 +19,6 @@ import {
   Mark,
   Md,
   Mini,
-  onIt,
   PlanButton,
   planStyle,
   RabbitBadge,
@@ -28,6 +27,7 @@ import {
   Strip,
   Swap,
   Take,
+  TheirAgents,
   useNow,
 } from "./bits";
 import { SHEET, sparksFrom, useSwipeAway } from "./effects";
@@ -145,10 +145,12 @@ function Deck({ p }: { p: Pull }) {
     .runsOn(p.key)
     .filter(isActive)
     .map((r) => r.kind);
+  const can = m.commands(p.key);
+  if (!can.length) return null;
   return (
     <Block title="Tell an agent">
       <div className="deck">
-        {m.commands(p.key).map((kind) => {
+        {can.map((kind) => {
           const [icon, label] = DO[kind];
           const lifts = kind === "rabbit-trigger" && p.rabbit?.lifts && +new Date(p.rabbit.lifts) > now ? p.rabbit.lifts : null;
           const on = kind !== "work" && active.includes(kind);
@@ -277,7 +279,7 @@ function Neighbour({ k, p }: { k: Key; p: Pull }) {
           className="quiet"
           title="Merge them in any order"
           onClick={async () => {
-            if (await send(`orders/${o.id}`, { ignored: true })) toast("The order doesn’t count any more");
+            if (await send(`orders/${o.id}`, { ignored: true })) toast("The order doesn’t count any more, for anybody");
           }}
         >
           Ignore
@@ -346,7 +348,8 @@ function Around({ p }: { p: Pull }) {
       {m.ignored(p).map((o) => (
         <p key={o.id} className="set-aside">
           <span>
-            You ignore that {refText(o.first)} goes before {refText(o.next)}.
+            {o.ignored === m.w.me ? "You ignore" : `${o.ignored} ignores`} that {refText(o.first)} goes before {refText(o.next)}. So it
+            counts for nobody.
           </span>
           <button type="button" className="quiet" onClick={() => void send(`orders/${o.id}`, { ignored: false })}>
             Follow it
@@ -433,7 +436,7 @@ function PlanBody({ id }: { id: string }) {
               k: s.issue.key,
               rel:
                 s.state === "taken"
-                  ? onIt(m.others(s.issue))
+                  ? m.theirs(s.issue.key) || onIt(m.others(s.issue))
                   : m.behind(s.issue.key)
                     ? `${m.behind(s.issue.key)} wait on it`
                     : refText(s.issue.key),
@@ -537,6 +540,7 @@ function TaskBody({ t }: { t: Task }) {
     <>
       <Kind>Outside GitHub{added}</Kind>
       <h2>{t.title}</h2>
+      <TheirAgents k={k} />
       <Banner
         act={act}
         who={theirs ? (t.assignee ?? undefined) : undefined}
@@ -656,6 +660,7 @@ function PullBody({ p }: { p: Pull }) {
       </Kind>
       <h2>{p.title}</h2>
       {agent && <AgentTag r={agent} />}
+      <TheirAgents k={p.key} />
       {n ? (
         <Banner act={n.act} title={n.verb}>
           {others.length && !n.by.includes(m.w.me) ? `${others.join(", ")}: ` : ""}
@@ -675,7 +680,7 @@ function PullBody({ p }: { p: Pull }) {
           {p.warning}
         </div>
       )}
-      {n && p.author === m.w.me && !p.draft && m.candidates(p).length > 0 && (
+      {n && p.author === m.w.me && !p.draft && m.machine && m.candidates(p).length > 0 && (
         <Block title="Ask for a review" side={p.requested.length > 0 && `asked ${p.requested.join(", ")}`}>
           <AskReview p={p} />
         </Block>
@@ -734,16 +739,23 @@ function IssueBody({ i }: { i: Issue }) {
   const gates = m.gatesOn(i.key);
   const blockers = m.blockers(i);
   const waits = blockers.length + gates.length;
-  const others = m.others(i);
+  const others = m.onIssue(i);
+  const theirs = m.theirs(i.key);
   const B: Record<typeof st, [Action, string, string]> = {
     done: ["done", "Done", age(i.closed, m.now)],
     pr: ["review", "In progress", "a pull request is open"],
-    taken: ["wait", onIt(others), `Leave it to them. No pull request yet, last change ${age(i.updated, m.now)}`],
+    taken: [
+      "wait",
+      theirs || onIt(others),
+      theirs
+        ? `Since ${age(m.theirsSince(i.key), m.now)}. No pull request yet`
+        : `Leave it to them. No pull request yet, last change ${age(i.updated, m.now)}`,
+    ],
     ready: ["start", "Can start", i.assignees.length ? "it’s assigned to you" : "nobody is on it"],
     blocked: [
       "stop",
       "Blocked",
-      `waits on ${plural(waits, "other thing")}${others.length ? `, and it’s assigned to ${others.join(" and ")}` : ""}`,
+      `waits on ${plural(waits, "other thing")}${m.others(i).length ? `, and it’s assigned to ${m.others(i).join(" and ")}` : ""}`,
     ],
   };
   const agent = m.agentsOn(i.key)[0];
@@ -782,6 +794,7 @@ function IssueBody({ i }: { i: Issue }) {
         Issue {refText(i.key)}
       </Kind>
       <h2>{i.title}</h2>
+      {title !== theirs && <TheirAgents k={i.key} />}
       <Banner act={act} title={title} who={title === B.taken[1] ? others[0] : undefined}>
         {why}
       </Banner>

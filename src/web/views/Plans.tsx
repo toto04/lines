@@ -1,8 +1,8 @@
 import { motion } from "motion/react";
-import { age, type Model, plural, refText } from "../../shared/logic";
+import { age, type Model, onIt, plural, refText } from "../../shared/logic";
 import type { Action, Plan } from "../../shared/types";
 import { calm, set, toPlan, useModel, useUI } from "../state";
-import { cx, Face, Flaps, Flow, flow, GitHubLink, Go, Half, Item, onIt, planStyle, Ring, Row, Section, Strip, Swap } from "../ui/bits";
+import { cx, Face, Flaps, Flow, flow, GitHubLink, Go, Half, Item, planStyle, Ring, Row, Section, Strip, Swap } from "../ui/bits";
 import { Icon } from "../ui/icons";
 import { PlanMap } from "../ui/Map";
 
@@ -279,7 +279,7 @@ function PlanPage({ id }: { id: string }) {
             <Flow>
               {loose.map((i) => {
                 const st = m.state(i);
-                const others = m.others(i);
+                const others = m.onIssue(i);
                 return (
                   <Row
                     key={i.key}
@@ -291,7 +291,7 @@ function PlanPage({ id }: { id: string }) {
                       verb: "",
                       by: [],
                       weight: 0,
-                      why: `${refText(i.key)}, ${st === "pr" ? "has an open pull request" : others.length ? onIt(others) : i.assignees.length ? "assigned to you" : "unassigned"}`,
+                      why: `${refText(i.key)}, ${st === "pr" ? "has an open pull request" : others.length ? m.theirs(i.key) || onIt(others) : i.assignees.length ? "assigned to you" : "unassigned"}`,
                     }}
                   />
                 );

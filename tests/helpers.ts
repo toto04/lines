@@ -170,9 +170,11 @@ export const LAYOUT: Layout = {
   ],
 };
 
+/** When a box in a test last asked for work: long ago, but it did. Without one nobody can send an agent. */
+const ASKED = "2020-01-01T00:00:00.000Z";
 export function store(...raw: (RawIssue | RawPull)[]) {
   const s = new Store(":memory:", SETTINGS);
-  s.db.query("INSERT INTO boxes(owner,name) VALUES(?,'Naydra')").run(s.first.id);
+  s.db.query("INSERT INTO boxes(owner,name,at) VALUES(?,'Naydra',?)").run(s.first.id, ASKED);
   s.set("layout", JSON.stringify(LAYOUT));
   // Tests start without the imported to-dos.
   s.db.run("DELETE FROM tasks");
@@ -181,6 +183,8 @@ export function store(...raw: (RawIssue | RawPull)[]) {
 }
 /** The version of the dispatcher on somebody's box, without its asking for work. */
 export const dispatcher = (s: Store, version: string, my = s.first) =>
-  s.db.query("INSERT INTO boxes(owner,version) VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET version=excluded.version").run(my.id, version);
+  s.db
+    .query("INSERT INTO boxes(owner,version,at) VALUES(?,?,?) ON CONFLICT(owner) DO UPDATE SET version=excluded.version")
+    .run(my.id, version, ASKED);
 /** Lets every request in as the first person. */
 export const signedIn = (s: Store, role: (req: Request) => Role) => async (req: Request) => ({ role: role(req), user: s.first.id });

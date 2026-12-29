@@ -267,8 +267,9 @@ function againTick(my: Person, at: number) {
   for (const p of m.pulls) {
     if (!p.head) continue;
     for (const v of p.reviews) {
-      if (canAskAgain(m, p, v, at))
-        my.addRun({ kind: "ask-review", on: p.key, title: p.title, brief: v.by, reviewRequest: { head: p.head, at: v.at } });
+      const ask = { kind: "ask-review" as const, on: p.key, brief: v.by };
+      if (canAskAgain(m, p, v, at) && !my.sentByOthers(ask))
+        my.addRun({ ...ask, title: p.title, reviewRequest: { head: p.head, at: v.at } });
     }
   }
 }

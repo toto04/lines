@@ -459,12 +459,14 @@ describe("the dispatcher's connection", () => {
   test("a first connection, a new version and a return change the world's tag, a further poll doesn't", async () => {
     const t = Date.now();
     setSystemTime(t);
-    const app = serve(store());
+    const s = store();
+    s.db.run("DELETE FROM boxes");
+    const app = serve(s);
     const none = await tagged(app);
-    expect(none.w?.dispatcher.at).toBeNull();
+    expect(none.w?.dispatcher).toMatchObject({ at: null, none: true });
     await poll(app, 1);
     const first = await tagged(app, none.tag);
-    expect(first.w?.dispatcher).toMatchObject({ at: new Date(t).toISOString(), old: true, behind: true });
+    expect(first.w?.dispatcher).toMatchObject({ at: new Date(t).toISOString(), none: false, old: true, behind: true });
     setSystemTime(t + 25_000);
     await poll(app, 1);
     expect((await tagged(app, first.tag)).status).toBe(304);
@@ -657,15 +659,15 @@ describe("the page's recovery", () => {
       localStorage: {
         getItem: (key: string) => {
           if (fail.read) throw new DOMException("Storage is disabled", "SecurityError");
-          return key === "lines-world-3" ? cached : null;
+          return key === "lines-world-4" ? cached : null;
         },
         setItem: (key: string, value: string) => {
           if (fail.write) throw new DOMException("Storage is full", "QuotaExceededError");
-          if (key === "lines-world-3") cached = value;
+          if (key === "lines-world-4") cached = value;
         },
         removeItem: (key: string) => {
           if (fail.read) throw new DOMException("Storage is disabled", "SecurityError");
-          if (key === "lines-world-3") cached = null;
+          if (key === "lines-world-4") cached = null;
         },
       },
       location: { hash: "" },

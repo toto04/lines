@@ -62,6 +62,10 @@ class Sim {
   /** The dispatcher starts again and has forgotten everything. */
   restart: () => void;
   lines: Lines;
+  /** The boxes of the others, by login. The first person's is `d`. */
+  others = new Map<string, { online: boolean; lines: Lines; d: Dispatcher }>();
+  /** Somebody else gets an account and connects a box. */
+  join: (login: string) => Person;
   /** How often something that worked isn't confirmed: T3 Code or GitHub to the dispatcher, or the dispatcher to Lines. */
   drops: () => boolean = () => false;
   /** Whether the dispatcher ends when something goes wrong, and starts again without its memory. */
@@ -90,21 +94,24 @@ class Sim {
       webhookSecret: "",
       pollMs: 0,
     });
-    const told = async (path: string, body: unknown) => {
-      if (this.drops()) throw new Error("Lines answered 502");
-      const r = await this.press(path, body);
-      if (this.drops()) throw new Error("Lines answered 502");
-      return r;
+    const linesOf = (who: string): Lines => {
+      const told = async (path: string, body: unknown) => {
+        if (this.drops()) throw new Error("Lines answered 502");
+        const r = await this.press(path, body, true, who);
+        if (this.drops()) throw new Error("Lines answered 502");
+        return r;
+      };
+      return {
+        poll: async () => (await this.call("GET", `/api/dispatch/poll?v=${this.version}`, undefined, who)).body as never,
+        // Like the real one, which throws at anything but a 200.
+        update: async (u) => void (await told("dispatch/update", u)),
+        sent: async (id, busy, error, reviewBase) => void (await told("dispatch/sent", { id, busy, error, reviewBase })),
+        attempt: async (id, asks, previous, observed) =>
+          this.version < 5 || ((await told("dispatch/attempt", { id, asks, previous, ...observed })) as unknown as { go: boolean }).go,
+        unclear: async (id, how) => void (await told("dispatch/sent", { id, unclear: how })),
+      };
     };
-    this.lines = {
-      poll: async () => (await this.call("GET", `/api/dispatch/poll?v=${this.version}`)).body as never,
-      // Like the real one, which throws at anything but a 200.
-      update: async (u) => void (await told("dispatch/update", u)),
-      sent: async (id, busy, error, reviewBase) => void (await told("dispatch/sent", { id, busy, error, reviewBase })),
-      attempt: async (id, asks, previous, observed) =>
-        this.version < 5 || ((await told("dispatch/attempt", { id, asks, previous, ...observed })) as unknown as { go: boolean }).go,
-      unclear: async (id, how) => void (await told("dispatch/sent", { id, unclear: how })),
-    };
+    this.lines = linesOf("me");
     const at = (id: string) => {
       if (this.down) throw new Error(this.down);
       const t = this.threads.get(id);
@@ -150,9 +157,9 @@ class Sim {
         return true;
       },
     };
-    this.restart = () => {
-      this.d = new Dispatcher(
-        this.lines,
+    const box = (lines: Lines, who: string) =>
+      new Dispatcher(
+        lines,
         t3,
         async (repo, number, body) => void this.commands.push(`${repo}#${number} ${body}`),
         async () => "main",
@@ -164,10 +171,10 @@ class Sim {
           if (this.drops()) throw new Error("HTTP 502: Bad Gateway");
         },
         async (repo, number, me) => {
-          expect(me).toBe("me");
+          expect(me).toBe(who);
           const i = this.issues.get(`${repo}#${number}`);
           if (!i) throw new Error("Not an issue");
-          i.assignees = [...new Set([...(i.assignees ?? []), "me"])];
+          i.assignees = [...new Set([...(i.assignees ?? []), who])];
           this.assigned.push(`${repo}#${number}`);
         },
         async (repo, number, reviewer) => {
@@ -191,8 +198,17 @@ class Sim {
           asked: async (repo, number, login) => !!this.pr(`${repo}#${number}`).requested?.includes(login),
         },
       );
+    this.restart = () => {
+      this.d = box(this.lines, "me");
     };
     this.restart();
+    this.join = (login) => {
+      const my = this.s.addUser(login);
+      dispatcher(this.s, "5", my);
+      const lines = linesOf(login);
+      this.others.set(login, { online: true, lines, d: box(lines, login) });
+      return my;
+    };
   }
   /** `who`: whose browser, box or agent it is. */
   async call(method: string, path: string, body?: unknown, who = "me") {
@@ -218,8 +234,8 @@ class Sim {
     return result.content[0]?.text ?? "";
   }
   /** The user presses something. Fails loudly unless told that it may be refused. */
-  async press(path: string, body: unknown = {}, ok = true) {
-    const r = await this.call("POST", `/api/${path}`, body);
+  async press(path: string, body: unknown = {}, ok = true, who = "me") {
+    const r = await this.call("POST", `/api/${path}`, body, who);
     if (ok && r.status >= 400) throw new Error(`${path}: ${JSON.stringify(r.body)}`);
     return r.body as Run;
   }
@@ -255,6 +271,12 @@ class Sim {
           // Like the loop of the dispatcher: what is left comes again with the next poll.
           if (this.crashes()) this.restart();
         }
+    for (const { online, lines, d } of this.others.values())
+      for (let i = 0; online && i < 2; i++) {
+        const { jobs, watch } = await lines.poll();
+        await d.batch(jobs);
+        await d.watch(watch);
+      }
     this.read();
   }
   /** Minutes go by, and nobody looks. */
@@ -269,16 +291,18 @@ class Sim {
       ...[...this.pulls].map(([k, o]) => pull(k, { ...o, opinions: o.opinions ?? o.reviews.filter((r) => r.state !== "COMMENTED") })),
     ]);
     this.s.sync = { at: now(), error: null, busy: false };
-    rabbitTick(this.s.first);
-    followTick(this.s.first);
+    for (const my of this.s.everybody()) {
+      rabbitTick(my);
+      followTick(my);
+    }
   }
-  thread = (run: string) => this.threads.get(this.s.first.getRun(run).thread ?? "") as Thread;
+  thread = (run: string, my = this.s.first) => this.threads.get(my.getRun(run).thread ?? "") as Thread;
   /** The agent ends its turn with a report. */
-  report(run: string, o: Partial<Parameters<Person["report"]>[1]> = {}) {
-    const t = this.thread(run);
+  report(run: string, o: Partial<Parameters<Person["report"]>[1]> = {}, my = this.s.first) {
+    const t = this.thread(run, my);
     t.running = false;
     if (o.pushed) this.claimed.add(o.pushed);
-    return this.s.first.report(run, { summary: "This round is done.", ...o });
+    return my.report(run, { summary: "This round is done.", ...o });
   }
   /** It pushes, says so, and ends its turn. */
   fixes(run: string, k: string, o = {}) {
@@ -1287,6 +1311,22 @@ describe("changes that a reviewer asked for", () => {
     x.fixes(run, k);
     for (let i = 0; i < 3; i++) await x.tick();
     expect(x.asked).toHaveLength(2);
+  });
+  test("don't bring a second request while somebody else's is on its way", async () => {
+    const { x, k, run } = await wanted();
+    await x.tick();
+    x.push(k);
+    await x.tick();
+    const bruno = x.s.addUser("bruno");
+    const theirs = bruno.addRun({ kind: "ask-review", on: k, title: "x", brief: "anna", reviewRequest: "manual" });
+    x.report(run, { pushed: x.pr(k).head });
+    await x.tick();
+    await x.tick();
+    expect(x.asked).toEqual([]);
+    // It never went out, so Lines asks after all.
+    bruno.cancelRun(theirs.id);
+    for (let i = 0; i < 2; i++) await x.tick();
+    expect(x.asked).toEqual([`${k} anna ${x.pr(k).head}`]);
   });
   test("aren't announced while checks run or fail", async () => {
     const { x, k, run } = await wanted();
@@ -2789,11 +2829,225 @@ function random(seed: number) {
   return { chance: (p: number) => next() < p, of: <T>(l: T[]): T | undefined => l[Math.floor(next() * l.length)] };
 }
 
+describe("each other's agents", () => {
+  const board = (my: Person) => my.model().board();
+  const lists = (my: Person, k: string) =>
+    Object.entries(board(my)).flatMap(([name, l]) => ((l as { key?: string }[]).some((d) => d.key === k) ? [name] : []));
+  const error = (r: { body: unknown }) => (r.body as { error?: string }).error;
+
+  test("when two send one to the same issue at the same moment, only one goes out, and the other person reads whose", async () => {
+    const x = new Sim();
+    const anna = x.join("anna");
+    x.addIssue("web#1");
+    x.read();
+    const send = (who: string) => x.call("POST", "/api/runs", { kind: "work", on: "web#1" }, who);
+    const both = await Promise.all([send("anna"), send("me")]);
+    expect(both.map((r) => r.status)).toEqual([201, 409]);
+    expect(error(both[1] as never)).toBe("anna’s agent is on this, and one is enough for an issue");
+    await x.tick();
+    expect(x.assigned).toEqual(["web#1"]);
+    expect([x.issues.get("web#1")?.assignees, x.threads.size]).toEqual([["anna"], 1]);
+    // It's free again as soon as that agent has gone, also when GitHub still says that Anna has it.
+    const run = anna.activeRuns()[0] as Run;
+    anna.updateRun(run.id, { state: "cancelled" });
+    expect((await send("me")).status).toBe(201);
+  });
+
+  test("the page says it before GitHub does, and doesn't offer another one", async () => {
+    const x = new Sim();
+    const anna = x.join("anna");
+    x.addIssue("web#1");
+    x.addIssue("web#2", { assignees: ["me"] });
+    x.read();
+    expect(x.where("web#1")).toEqual(["ready"]);
+    const at = now();
+    for (const on of ["web#1", "web#2"]) expect((await x.call("POST", "/api/runs", { kind: "work", on }, "anna")).status).toBe(201);
+    x.time(5);
+    const m = x.s.first.model();
+    expect(m.w.busy).toEqual(["web#2", "web#1"].map((on) => ({ on, who: "anna", since: at })));
+    expect(m.state(m.issue("web#1") as never)).toBe("taken");
+    expect([m.commands("web#1"), m.cautions("web#1"), m.theirs("web#1")]).toEqual([
+      [],
+      ["anna’s agent is on this."],
+      "anna’s agent is on this",
+    ]);
+    expect(x.where("web#1")).toEqual([]);
+    // Nobody is assigned yet, so no brief says so.
+    expect(m.brief("work", "web#1")).not.toContain("assigned");
+    // The user's own issue stays with what is theirs, but there is nothing to start while somebody else's agent is on it.
+    expect(x.where("web#2")).toEqual(["mine"]);
+    expect(x.why("web#2")).toMatchObject({ act: "wait", on: "anna", why: "anna’s agent is on this", verb: "" });
+    expect(await x.mcpData("lines_context", { key: "web#1" })).toMatchObject({
+      state: "taken",
+      agentsOfOthers: [{ whose: "anna", since: at }],
+    });
+    // Not even when an agent of the user's gave it back before: there is nothing to go on with for now.
+    x.s.first.addRun({ kind: "work", on: "web#2", title: "x", brief: "x", state: "cancelled" });
+    expect(x.where("web#2")).toEqual(["mine"]);
+    // To Anna it's her own agent, and nobody else's.
+    expect([anna.model().w.busy, lists(anna, "web#1")]).toEqual([[], ["agents"]]);
+    expect(await x.mcpData("lines_context", { key: "web#1" }, "anna")).toMatchObject({ agentsOfOthers: [] });
+  });
+
+  test("the first of two pull requests is one's, the second the other's: after the merge only the second one's agent wakes", async () => {
+    const x = new Sim();
+    const anna = x.join("anna");
+    const people = { me: x.s.first, anna };
+    const watched = async (who: "me" | "anna", i: string) => {
+      x.addIssue(i);
+      x.read();
+      const { id } = await x.press("runs", { kind: "work", on: i }, true, who);
+      await x.tick();
+      const k = x.addPull({ author: who, decision: "APPROVED", branch: `lines/${id}`, closes: [i] });
+      x.read();
+      x.report(id, {}, people[who]);
+      await x.tick();
+      return { id, k, heard: () => x.thread(id, people[who]).heard };
+    };
+    const [a, b, c] = [await watched("me", "web#1"), await watched("anna", "web#2"), await watched("me", "web#3")];
+    await x.mcp("lines_merge_order", { order: [a.k, b.k], why: "both change the same table", run: b.id }, false, "anna");
+    // Both see the same order, from where they are. Whose agent it was, only Anna knows.
+    expect([x.where(a.k), lists(anna, b.k)]).toEqual([["todo"], ["wait"]]);
+    expect([x.s.first.orders()[0]?.runs, anna.orders()[0]?.runs]).toEqual([[], [b.id]]);
+    const before = [a, b, c].map((r) => r.heard().length);
+    x.end(a.k, "MERGED");
+    x.pr(a.k).merged = now();
+    await x.tick();
+    expect(b.heard().slice(before[1])).toEqual([expect.stringContaining(`${a.k} was merged, and this one was meant to go in after it`)]);
+    expect([a, c].map((r) => r.heard().length)).toEqual([before[0], before[2]] as number[]);
+  });
+
+  test("two people's agents review one pull request, and each wakes only for its own threads", async () => {
+    const x = new Sim();
+    const anna = x.join("anna");
+    const k = x.addPull({ author: "bruno" });
+    x.read();
+    const runs = { me: "", anna: "" };
+    for (const who of ["me", "anna"] as const) runs[who] = (await x.press("runs", { kind: "review", on: k }, true, who)).id;
+    await x.tick();
+    const mine = () => x.thread(runs.me).heard.length;
+    const hers = () => x.thread(runs.anna, anna).heard.length;
+    x.report(runs.me);
+    x.report(runs.anna, {}, anna);
+    await x.tick();
+    expect([x.s.first.getRun(runs.me).state, anna.getRun(runs.anna).state]).toEqual(["watching", "watching"]);
+    const before = [mine(), hers()];
+    // Bruno answers what Anna wrote.
+    x.pr(k).threads = [
+      { from: "me", at: now() },
+      { from: "anna", last: "bruno", at: now() },
+    ];
+    x.pr(k).updated = now();
+    await x.tick(5);
+    expect([mine(), hers()]).toEqual([before[0], (before[1] ?? 0) + 1] as number[]);
+    x.report(runs.anna, {}, anna);
+    x.time(5);
+    x.pr(k).threads = [
+      { from: "me", last: "bruno", at: now() },
+      { from: "anna", last: "anna", at: now() },
+    ];
+    x.pr(k).updated = now();
+    await x.tick(5);
+    expect([mine(), hers()]).toEqual([before[0], before[1]].map((n) => (n ?? 0) + 1));
+  });
+
+  test("one's box is off for a day, and the other's work goes on", async () => {
+    const x = new Sim();
+    const anna = x.join("anna");
+    for (const k of ["web#1", "web#2"]) x.addIssue(k);
+    x.read();
+    x.online = false;
+    const { id } = await x.hand("work", "web#1");
+    const other = (await x.press("runs", { kind: "work", on: "web#2" }, true, "anna")).id;
+    for (let h = 0; h < 24; h += 6) await x.tick(6 * 60);
+    expect([x.s.first.getRun(id).state, anna.getRun(other).state, x.assigned]).toEqual(["queued", "working", ["web#2"]]);
+    const k = x.addPull({ author: "anna", branch: `lines/${other}`, closes: ["web#2"] });
+    await x.tick();
+    x.report(other, {}, anna);
+    await x.tick();
+    expect(anna.getRun(other)).toMatchObject({ state: "watching", pr: k });
+    // The issue still counts as taken: the agent goes out when the box is back.
+    expect(error(await x.call("POST", "/api/runs", { kind: "work", on: "web#1" }, "anna"))).toContain("me’s agent is on this");
+    x.online = true;
+    await x.tick();
+    expect([x.s.first.getRun(id).state, x.assigned]).toEqual(["working", ["web#2", "web#1"]]);
+  });
+
+  test("a review is asked for once, and CodeRabbit gets one command, whoever presses", async () => {
+    const x = new Sim();
+    const anna = x.join("anna");
+    const k = x.addPull({ author: "me", rabbit: { status: "PENDING", comment: "Reviews paused", at: now() } });
+    x.read();
+    for (const [run, said] of [
+      [{ kind: "ask-review", on: k, brief: "bruno" }, "bruno is being asked already"],
+      [{ kind: "rabbit-trigger", on: k, brief: "review" }, "CodeRabbit is being asked already"],
+    ] as const) {
+      const add = (my: Person, o = {}) => my.addRun({ ...run, title: "x", ...o });
+      const first = add(anna);
+      expect(() => add(x.s.first)).toThrow(said);
+      // Somebody else, or something else, is another question.
+      if (run.kind === "ask-review") add(x.s.first, { brief: "carla" });
+      anna.updateRun(first.id, { state: "reported" });
+      expect(add(x.s.first).state).toBe("queued");
+    }
+    // A single step on GitHub isn't an agent, so it's nobody else's business.
+    expect(x.s.first.world().busy).toEqual([]);
+    expect(anna.world().busy).toEqual([]);
+  });
+
+  test("without a machine nothing offers an agent, and none can be sent", async () => {
+    const x = new Sim();
+    const anna = x.s.addUser("anna");
+    const k = x.addPull({ author: "anna" });
+    const other = x.addPull({ author: "bruno" });
+    x.addIssue("web#1");
+    x.read();
+    const m = anna.model();
+    expect([m.machine, ...[k, other, "web#1"].map(m.commands.bind(m))]).toEqual([false, [], [], []]);
+    expect(x.s.first.model().commands("web#1")).toEqual(["work"]);
+    for (const run of [
+      { kind: "work", on: "web#1" },
+      { kind: "review", on: other },
+      { kind: "ask-review", on: k, brief: "bruno" },
+      { kind: "custom", on: null, brief: "Hi" },
+    ]) {
+      const r = await x.call("POST", "/api/runs", run, "anna");
+      expect([r.status, error(r)]).toEqual([409, expect.stringContaining("No machine is connected to your account")]);
+    }
+    // It's enough that it was there once. One that is only off gets its work later.
+    await x.call("GET", "/api/dispatch/poll?v=5", undefined, "anna");
+    x.time(24 * 60);
+    expect(anna.model().commands("web#1")).toEqual(["work"]);
+    expect((await x.call("POST", "/api/runs", { kind: "work", on: "web#1" }, "anna")).status).toBe(201);
+  });
+
+  test("an ignored order says by whom, to everybody and their agents", async () => {
+    const x = new Sim();
+    const anna = x.join("anna");
+    const [a, b] = [x.addPull({ author: "me" }), x.addPull({ author: "anna" })];
+    x.read();
+    await x.mcp("lines_merge_order", { order: [a, b], why: "both change it" });
+    const [o] = x.s.first.orders();
+    const set = (who: string, ignored: boolean) => x.press(`orders/${o?.id}`, { ignored }, true, who);
+    await set("anna", true);
+    expect([x.s.first, anna].map((my) => my.orders()[0]?.ignored)).toEqual(["anna", "anna"]);
+    // The first one who said it stays, when a page from before sends it again.
+    await set("me", true);
+    expect(x.s.first.orders()[0]?.ignored).toBe("anna");
+    const again = (who: string) => x.mcp("lines_merge_order", { order: [a, b], why: "both change it" }, false, who);
+    expect(await again("me")).toContain("anna");
+    expect(await again("anna")).toContain("the user");
+    await set("me", false);
+    expect(anna.orders()[0]?.ignored).toBeUndefined();
+  });
+});
+
 describe("to-dos of a team", () => {
   /** Two people, and an approved pull request of the first one that waits for a to-do that nobody has. */
   const team = async (o = {}) => {
     const x = new Sim();
     const anna = x.s.addUser("anna");
+    dispatcher(x.s, "5", anna);
     const k = x.addPull({ author: "me", decision: "APPROVED" });
     x.read();
     const { id, status } = await x.mcpData<{ id: string; status: string }>("lines_todo", {

@@ -45,7 +45,7 @@ export interface State {
 }
 
 const PREFS = "lines-prefs";
-const CACHE = "lines-world-3";
+const CACHE = "lines-world-4";
 const forgetCache = (name = CACHE) => {
   try {
     localStorage.removeItem(name);
@@ -294,8 +294,8 @@ export function start() {
   const first = location.hash.slice(1).split("/")[0];
   const view = first === "status" ? first : VIEWS.find((v) => v.id === first)?.id;
   if (view) set({ view });
-  // Its to-dos don't say who has them.
-  forgetCache("lines-world-2");
+  // It doesn't say who ignores an order.
+  forgetCache("lines-world-3");
   try {
     const old = localStorage.getItem(CACHE);
     if (old) take(parseWorld(old), true);
