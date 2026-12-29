@@ -1,0 +1,282 @@
+/**
+ * Lines' own GitHub App. The organization creates it from Lines' setup page (GitHub's manifest flow), so nobody copies a
+ * token. It can only read. Its keys are in the database and never leave the server.
+ */
+import { createPrivateKey, randomBytes, sign } from "node:crypto";
+import { GitHubError } from "./github";
+import { Conflict, type Kv } from "./store";
+
+const API = "https://api.github.com";
+/** No code, and nothing to write. */
+export const PERMISSIONS = {
+  metadata: "read",
+  issues: "read",
+  pull_requests: "read",
+  checks: "read",
+  statuses: "read",
+  members: "read",
+} as const;
+const EVENTS = [
+  "issues",
+  "issue_comment",
+  "issue_dependencies",
+  "sub_issues",
+  "pull_request",
+  "pull_request_review",
+  "pull_request_review_comment",
+  "pull_request_review_thread",
+  "check_run",
+  "check_suite",
+  "status",
+  "repository",
+];
+/** Where GitHub sends people back to. The App keeps these addresses, so changing them means changing every App by hand. */
+export const CREATED = "/setup/created";
+export const BACK = "/auth/github";
+export const HOOK = "/webhooks/github";
+const TICKET = 36e5;
+
+interface Saved {
+  org: string;
+  id: number;
+  slug: string;
+  name: string;
+  clientId: string;
+  clientSecret: string;
+  key: string;
+  /** null: GitHub can't reach this Lines, so the App was made without a webhook. */
+  hook: string | null;
+  /** It has been installed, so Lines reads with it. */
+  ready?: boolean;
+}
+export interface Repo {
+  id: string;
+  name: string;
+  isPrivate: boolean;
+}
+export interface Delivery {
+  at: string;
+  event: string;
+  code: number;
+}
+
+/** Can GitHub send something to this address? */
+export function reachable(url: string): boolean {
+  const { protocol, hostname: h } = new URL(url);
+  const inside =
+    !h.includes(".") ||
+    /\.(local|localhost|internal|lan|home|test|home\.arpa)$/.test(h) ||
+    /^(0|10|127|169\.254|192\.168|172\.(1[6-9]|2\d|3[01])|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\./.test(h);
+  // An IPv6 address is in brackets and has no dots.
+  return protocol === "https:" && !inside;
+}
+
+export async function rest(path: string, token?: string, method = "GET"): Promise<{ status: number; data: unknown }> {
+  try {
+    const res = await fetch(`${API}${path}`, {
+      method,
+      headers: { ...(token && { authorization: `Bearer ${token}` }), accept: "application/vnd.github+json", "user-agent": "lines" },
+      signal: AbortSignal.timeout(20_000),
+    });
+    return { status: res.status, data: await res.json().catch(() => null) };
+  } catch (e) {
+    throw new GitHubError(`GitHub can't be reached. ${e instanceof Error ? e.message : e}`);
+  }
+}
+const failed = (what: string, r: { status: number; data: unknown }) =>
+  new GitHubError(`${what} (${(r.data as { message?: string } | null)?.message ?? "no reason given"}, HTTP ${r.status})`);
+
+export class GitHubApp {
+  private cached: { token: string; until: number } | null = null;
+  constructor(private kv: Kv) {}
+
+  get saved(): Saved | null {
+    return JSON.parse(this.kv.get("app") || "null") as Saved | null;
+  }
+  private save(s: Saved) {
+    this.kv.set("app", JSON.stringify(s));
+    this.cached = null;
+  }
+  private need(): Saved {
+    const s = this.saved;
+    if (!s) throw new GitHubError("Lines has no GitHub App yet");
+    return s;
+  }
+
+  /* Who came back from GitHub has to be who left for it. */
+  private ticket(kind: "create" | "install"): string {
+    const old = JSON.parse(this.kv.get(`ticket-${kind}`) || "null") as { state: string; until: number } | null;
+    const t =
+      old && old.until > Date.now() + TICKET / 2 ? old : { state: randomBytes(24).toString("base64url"), until: Date.now() + TICKET };
+    this.kv.set(`ticket-${kind}`, JSON.stringify(t));
+    return t.state;
+  }
+  private use(kind: "create" | "install", state: string | null) {
+    const t = JSON.parse(this.kv.get(`ticket-${kind}`) || "null") as { state: string; until: number } | null;
+    if (!t || t.state !== state || t.until < Date.now()) throw new Conflict("This way back from GitHub is too old. Start again from here.");
+    this.kv.set(`ticket-${kind}`, "");
+  }
+
+  /** What the page sends to GitHub so that it offers to create the App. */
+  async begin(org: string, url: string): Promise<{ action: string; manifest: string }> {
+    if (!/^[a-z\d](?:[a-z\d-]{0,38})$/i.test(org)) throw new Conflict("Type only the name, as in github.com/<name>.");
+    if (this.saved && !(await this.gone())) throw new Conflict(`There is a GitHub App already: ${this.saved.name}`);
+    const found = await rest(`/orgs/${org}`);
+    if (found.status === 404)
+      throw new Conflict(`GitHub knows no organization called ${org}. A personal account isn't one: Lines needs an organization.`);
+    // Without an answer the form still works. GitHub checks the name itself.
+    const name = (found.status === 200 && (found.data as { login?: string }).login) || org;
+    const manifest = {
+      name: `Lines for ${name}`.slice(0, 34),
+      url,
+      description: "Shows this organization's pull requests, issues and plans. It only reads.",
+      public: false,
+      redirect_url: url + CREATED,
+      callback_urls: [url + BACK],
+      request_oauth_on_install: true,
+      default_permissions: PERMISSIONS,
+      ...(reachable(url) && { hook_attributes: { url: url + HOOK, active: true }, default_events: EVENTS }),
+    };
+    return {
+      action: `https://github.com/organizations/${name}/settings/apps/new?state=${this.ticket("create")}`,
+      manifest: JSON.stringify(manifest),
+    };
+  }
+
+  /** GitHub has created the App, and gives its keys away once. */
+  async created(code: string | null, state: string | null, org: string | null): Promise<Saved> {
+    this.use("create", state);
+    const r = await rest(`/app-manifests/${encodeURIComponent(code ?? "")}/conversions`, undefined, "POST");
+    if (r.status !== 201) throw failed("GitHub didn't hand over the App's keys", r);
+    const a = r.data as {
+      id: number;
+      slug: string;
+      name: string;
+      owner: { login: string };
+      client_id: string;
+      client_secret: string;
+      webhook_secret: string | null;
+      pem: string;
+    };
+    if (org && a.owner.login.toLowerCase() !== org.toLowerCase())
+      throw new Conflict(`That App belongs to ${a.owner.login}, and this Lines is about ${org}. Delete it on GitHub and start again.`);
+    const s: Saved = {
+      org: a.owner.login,
+      id: a.id,
+      slug: a.slug,
+      name: a.name,
+      clientId: a.client_id,
+      clientSecret: a.client_secret,
+      key: a.pem,
+      hook: a.webhook_secret || null,
+    };
+    this.save(s);
+    return s;
+  }
+
+  installUrl = () => `https://github.com/apps/${this.need().slug}/installations/new?state=${this.ticket("install")}`;
+  signInUrl = (url: string) =>
+    `https://github.com/login/oauth/authorize?${new URLSearchParams({ client_id: this.need().clientId, redirect_uri: url + BACK, state: this.ticket("install") })}`;
+  /** The App's own page, for its owners. */
+  get settingsUrl() {
+    const s = this.need();
+    return `https://github.com/organizations/${s.org}/settings/apps/${s.slug}`;
+  }
+
+  /** Who came back. Their token is used for this one question and then thrown away. */
+  async who(code: string | null, state: string | null): Promise<string> {
+    this.use("install", state);
+    const s = this.need();
+    let token: string | undefined;
+    try {
+      const res = await fetch("https://github.com/login/oauth/access_token", {
+        method: "POST",
+        headers: { accept: "application/json", "content-type": "application/json", "user-agent": "lines" },
+        body: JSON.stringify({ client_id: s.clientId, client_secret: s.clientSecret, code }),
+        signal: AbortSignal.timeout(20_000),
+      });
+      token = ((await res.json()) as { access_token?: string }).access_token;
+    } catch {
+      // Said below.
+    }
+    if (!token) throw new Conflict("GitHub didn't say who you are. Try again.");
+    const me = await rest("/user", token);
+    const login = (me.data as { login?: string } | null)?.login;
+    if (me.status !== 200 || !login) throw new Conflict("GitHub didn't say who you are. Try again.");
+    return login;
+  }
+
+  /** What the App shows to speak for itself. It's good for ten minutes at most. */
+  private jwt(): string {
+    const s = this.need();
+    const now = Math.floor(Date.now() / 1000);
+    const part = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
+    // A minute back, because the two clocks needn't agree.
+    const text = `${part({ alg: "RS256", typ: "JWT" })}.${part({ iat: now - 60, exp: now + 540, iss: s.clientId })}`;
+    return `${text}.${sign("sha256", Buffer.from(text), createPrivateKey(s.key)).toString("base64url")}`;
+  }
+  /** Somebody has deleted it on GitHub. */
+  async gone(): Promise<boolean> {
+    const { status } = await rest("/app", this.jwt());
+    return status === 401 || status === 404;
+  }
+  async installation(): Promise<{ id: number; url: string; permissions: Record<string, string> } | null> {
+    const s = this.need();
+    const r = await rest(`/orgs/${s.org}/installation`, this.jwt());
+    if (r.status === 404) return null;
+    if (r.status === 401) throw new GitHubError(`GitHub doesn't know the App "${s.name}" any more`);
+    if (r.status !== 200) throw failed("GitHub didn't say if the App is installed", r);
+    const i = r.data as { id: number; html_url: string; permissions: Record<string, string> };
+    return { id: i.id, url: i.html_url, permissions: i.permissions };
+  }
+  /** From now on Lines reads with it. */
+  ready() {
+    const s = this.need();
+    if (!s.ready) this.save({ ...s, ready: true });
+  }
+
+  /** For reading. GitHub gives them out for an hour. */
+  async token(): Promise<string> {
+    if (this.cached && this.cached.until > Date.now() + 5 * 60_000) return this.cached.token;
+    const s = this.need();
+    const i = await this.installation();
+    if (!i) throw new GitHubError(`The GitHub App "${s.name}" isn't installed on ${s.org} any more`);
+    const r = await rest(`/app/installations/${i.id}/access_tokens`, this.jwt(), "POST");
+    if (r.status !== 201) throw failed(`GitHub didn't let the App "${s.name}" in`, r);
+    const { token, expires_at } = r.data as { token: string; expires_at: string };
+    this.cached = { token, until: Date.parse(expires_at) };
+    return token;
+  }
+  /** GitHub refused the token, so the next read needs another one. */
+  forget() {
+    this.cached = null;
+  }
+
+  /** The repos that an admin chose on GitHub when they installed the App. */
+  async repos(): Promise<Repo[]> {
+    const out: Repo[] = [];
+    for (let page = 1; ; page++) {
+      const r = await rest(`/installation/repositories?per_page=100&page=${page}`, await this.token());
+      if (r.status === 401) this.forget();
+      if (r.status !== 200) throw failed("GitHub didn't list the App's repos", r);
+      const d = r.data as { total_count: number; repositories: { node_id: string; name: string; private: boolean }[] };
+      out.push(...d.repositories.map((x) => ({ id: x.node_id, name: x.name, isPrivate: x.private })));
+      if (out.length >= d.total_count) break;
+      // What is missing here would be removed from Lines' copy.
+      if (!d.repositories.length) throw new GitHubError("GitHub didn't list all of the App's repos");
+    }
+    if (!out.length) throw new GitHubError("The GitHub App wasn't given any repos. Choose them on GitHub.");
+    return out;
+  }
+
+  /** The last webhooks, as GitHub saw them, newest first. */
+  async deliveries(): Promise<Delivery[]> {
+    const r = await rest("/app/hook/deliveries?per_page=20", this.jwt());
+    if (r.status !== 200) return [];
+    return (r.data as { delivered_at: string; event: string; status_code: number }[]).map((d) => ({
+      at: d.delivered_at,
+      event: d.event,
+      code: d.status_code,
+    }));
+  }
+}

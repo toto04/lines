@@ -24,17 +24,30 @@ const PULSE = `... on PullRequest{id updatedAt mergeable headRefOid reviewDecisi
 statusCheckRollup{state contexts(first:60){nodes{... on CheckRun{title status conclusion} ... on StatusContext{description state}}}}}`;
 
 export class GitHubError extends Error {}
+/** How Lines gets in: with its GitHub App, or with a person's token. */
+export interface Access {
+  token: () => Promise<string>;
+  /** GitHub refused the token. Says if there can be another one. */
+  renew: () => boolean;
+  /** The repos that the App may read. null: a token isn't limited to some. */
+  given: () => Promise<{ name: string; id: string }[] | null>;
+}
+export const withToken = (token: string): Access => ({ token: async () => token, renew: () => false, given: async () => null });
+
 /** What Lines reads, and as whom. Every read below starts from one. */
 export interface Source {
   org: string;
-  token: string;
+  access: Access;
+  /** What `access.given` said last. An App can see every public repo, also those that nobody gave it. */
+  given: Set<string> | null;
   /** Repos to leave out. */
   skipRepos: string[];
   privateRepos: boolean;
   /** What GitHub said last about how much the token may still ask. */
   quota: { remaining: number; resetAt: string };
 }
-export const sourceOf = (s: Omit<Source, "quota">): Source => ({ ...s, quota: { remaining: Number.POSITIVE_INFINITY, resetAt: "" } });
+export const NO_QUOTA = { remaining: Number.POSITIVE_INFINITY, resetAt: "" };
+export const sourceOf = (s: Omit<Source, "quota" | "given">): Source => ({ ...s, given: null, quota: NO_QUOTA });
 
 interface Problem {
   message: string;
@@ -54,11 +67,12 @@ async function gql<T>(
   let last = "";
   for (let attempt = 0; attempt < 4; attempt++) {
     if (attempt) await Bun.sleep(1500 * 2 ** attempt);
+    const token = await src.access.token();
     let res: Response;
     try {
       res = await fetch("https://api.github.com/graphql", {
         method: "POST",
-        headers: { authorization: `Bearer ${src.token}`, "content-type": "application/json", "user-agent": "lines" },
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "user-agent": "lines" },
         body: JSON.stringify({ query, variables }),
         signal: AbortSignal.timeout(45_000),
       });
@@ -66,7 +80,11 @@ async function gql<T>(
       last = String(e);
       continue;
     }
-    if (res.status === 401) throw new GitHubError("GitHub refused the token");
+    if (res.status === 401) {
+      last = "it refused the token";
+      if (!attempt && src.access.renew()) continue;
+      throw new GitHubError("GitHub refused the token");
+    }
     if (res.status === 403 || res.status === 429) throw new GitHubError("GitHub's rate limit is used up");
     const body = (await res.json().catch(() => null)) as {
       data?: T & { rateLimit?: Source["quota"] };
@@ -112,8 +130,8 @@ const readable = <T>(errors: Problem[], data: T) =>
     const list = path.slice(0, from + 4).reduce<unknown>((at, p) => (at as Record<string | number, unknown> | null)?.[p], data);
     return Array.isArray(list) && list[entry]?.requestedReviewer === null;
   });
-const wanted = (src: Source, r: { name: string; isPrivate?: boolean }) =>
-  !src.skipRepos.includes(r.name) && (src.privateRepos || !r.isPrivate);
+export const wanted = (src: Source, r: { name: string; isPrivate?: boolean }) =>
+  !src.skipRepos.includes(r.name) && (src.privateRepos || !r.isPrivate) && (!src.given || src.given.has(r.name));
 const keep =
   (src: Source) =>
   (r: Raw | null): r is Raw =>
@@ -417,11 +435,12 @@ export async function fetchByIds(src: Source, ids: string[]): Promise<Raw[]> {
 export async function fetchTeam(src: Source, known: string[], names: Iterable<string>): Promise<string[]> {
   const out = new Set<string>();
   const left = [...names];
+  const token = await src.access.token();
   while (left.length)
     await Promise.all(
       left.splice(0, 10).map(async (r) => {
         const res = await fetch(`https://api.github.com/repos/${src.org}/${r}/assignees?per_page=100`, {
-          headers: { authorization: `Bearer ${src.token}`, accept: "application/vnd.github+json", "user-agent": "lines" },
+          headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "user-agent": "lines" },
           signal: AbortSignal.timeout(20_000),
         });
         if (!res.ok) {

@@ -1,22 +1,23 @@
-# The variables come from Portainer's stack settings, or from an .env file next to this one.
+# Works as it is: start it, open the page and type the code from `docker compose logs lines`.
+# The variables are all optional (.env.example). They come from an .env file next to this one, or Portainer's stack settings.
 services:
   lines:
     image: ghcr.io/toto04/lines:latest
     restart: unless-stopped
     environment:
-      GITHUB_TOKEN: ${GITHUB_TOKEN:?}
-      # Needed for a new database, which remembers them.
+      LINES_URL: ${LINES_URL:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       LINES_ORG: ${LINES_ORG:-}
       LINES_ME: ${LINES_ME:-}
-      LINES_AUTH: access
-      ACCESS_TEAM_DOMAIN: ${ACCESS_TEAM_DOMAIN:?}
-      ACCESS_AUD: ${ACCESS_AUD:?}
+      LINES_AUTH: ${LINES_AUTH:-}
+      ACCESS_TEAM_DOMAIN: ${ACCESS_TEAM_DOMAIN:-}
+      ACCESS_AUD: ${ACCESS_AUD:-}
       LINES_EMAILS: ${LINES_EMAILS:-}
-      LINES_AGENT_TOKEN: ${LINES_AGENT_TOKEN:?}
+      LINES_AGENT_TOKEN: ${LINES_AGENT_TOKEN:-}
       LINES_WIDGET_TOKEN: ${LINES_WIDGET_TOKEN:-}
       LINES_WEBHOOK_SECRET: ${LINES_WEBHOOK_SECRET:-}
     ports:
-      # Point the tunnel here. Lines refuses requests that didn't come through Cloudflare Access.
+      # Point the proxy or the tunnel here.
       - "${LINES_PORT:-3000}:3000"
     volumes:
       - lines-data:/data

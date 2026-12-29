@@ -5,7 +5,8 @@ import { Model, refText } from "../shared/logic";
 import type { Action, Key, RunKind, World } from "../shared/types";
 import { createFeed, parseWorld } from "./feed";
 
-export type View = "now" | "plans" | "time" | "people" | "agents";
+export type View = "now" | "plans" | "time" | "people" | "agents" | "status";
+/** What the bar at the top offers. "Status" opens from its own corner. */
 export const VIEWS: { id: View; name: string }[] = [
   { id: "now", name: "Now" },
   { id: "plans", name: "Plans" },
@@ -19,7 +20,7 @@ export interface Composer {
 }
 export interface State {
   model: Model | null;
-  link: "live" | "stale" | "signed-out";
+  link: "live" | "stale" | "signed-out" | "door";
   /** When the dispatcher last asked for work. Newer than what the model says, which doesn't change for it. */
   heard: string | null;
   view: View;
@@ -110,7 +111,7 @@ function hash() {
 }
 export function readHash() {
   const [v, k] = location.hash.slice(1).split("/");
-  const view = VIEWS.find((x) => x.id === v)?.id ?? "now";
+  const view = v === "status" ? v : (VIEWS.find((x) => x.id === v)?.id ?? "now");
   let key: string | null = null;
   try {
     key = k ? decodeURIComponent(k) : null;
@@ -273,7 +274,8 @@ export async function send(path: string, body?: unknown, method = "POST"): Promi
       return false;
     }
     if (!res.ok) {
-      const e = (await res.json().catch(() => null)) as { error?: string } | null;
+      const e = (await res.json().catch(() => null)) as { error?: string; door?: boolean } | null;
+      if (e?.door) set({ link: "door" });
       toast(e?.error ?? "That didn’t work. Try again.");
       return false;
     }
@@ -287,8 +289,9 @@ export async function send(path: string, body?: unknown, method = "POST"): Promi
 
 export function start() {
   asked = location.hash;
-  const first = VIEWS.find((v) => v.id === location.hash.slice(1).split("/")[0]);
-  if (first) set({ view: first.id });
+  const first = location.hash.slice(1).split("/")[0];
+  const view = first === "status" ? first : VIEWS.find((v) => v.id === first)?.id;
+  if (view) set({ view });
   try {
     const old = localStorage.getItem(CACHE);
     if (old) take(parseWorld(old), true);
@@ -307,7 +310,7 @@ export function start() {
       alive = Date.now();
       feed.beat(e.data);
     });
-    es.onerror = () => set({ link: s.link === "signed-out" ? "signed-out" : "stale" });
+    es.onerror = () => set({ link: s.link === "signed-out" || s.link === "door" ? s.link : "stale" });
     es.onopen = () => {
       if (s.link !== "live") void feed.refresh();
     };

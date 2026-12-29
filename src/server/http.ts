@@ -1,0 +1,66 @@
+/** What every answer of the server has in common, before and after Lines is set up. */
+import { existsSync } from "node:fs";
+import { join, normalize } from "node:path";
+import { z } from "zod";
+import { Denied } from "./auth";
+import { Conflict, NotFound } from "./store";
+
+export const json = (v: unknown, status = 200, headers: Record<string, string> = {}) =>
+  Response.json(v, { status, headers: { "cache-control": "no-store", ...headers } });
+
+const TYPES: Record<string, string> = {
+  html: "text/html; charset=utf-8",
+  js: "text/javascript",
+  css: "text/css",
+  svg: "image/svg+xml",
+  png: "image/png",
+  woff2: "font/woff2",
+  webmanifest: "application/manifest+json",
+  json: "application/json",
+};
+const SECURITY = {
+  // The one form that leaves for GitHub creates the App.
+  "content-security-policy":
+    "default-src 'self'; img-src 'self' data: https://github.com https://avatars.githubusercontent.com; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self' https://github.com",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "same-origin",
+};
+
+/** The page and what belongs to it. Every address that isn't a file is the page. */
+export async function file(dist: string, path: string): Promise<Response> {
+  const p = normalize(path).replace(/^(\.\.[/\\])+/, "");
+  const full = join(dist, p === "/" ? "index.html" : p);
+  const found = full.startsWith(dist) && existsSync(full) && !full.endsWith("/");
+  if (!found && /\.\w+$/.test(p)) return new Response("Not found", { status: 404 });
+  const f = Bun.file(found ? full : join(dist, "index.html"));
+  if (!(await f.exists())) return new Response("The web app isn't built yet. Run `bun run build`.", { status: 503 });
+  const type = TYPES[(found ? full : "index.html").split(".").pop() ?? ""] ?? "application/octet-stream";
+  return new Response(f, {
+    headers: {
+      ...SECURITY,
+      "content-type": type,
+      "cache-control": p.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache",
+    },
+  });
+}
+
+/** A custom header can't be sent from another site without permission, so this stops forged requests. */
+export function ownPage(req: Request) {
+  if (req.headers.get("x-lines") !== "1") throw new Denied("Missing header", 403);
+}
+
+/** Turns what a route throws into an answer. */
+export async function answered(work: () => Promise<Response>): Promise<Response> {
+  try {
+    return await work();
+  } catch (e) {
+    // `door` tells the page that this browser can sign in right here, with a code.
+    if (e instanceof Denied) return json({ error: e.message, ...(e.door && { door: true }) }, e.status);
+    if (e instanceof NotFound) return json({ error: e.message }, 404);
+    if (e instanceof Conflict) return json({ error: e.message }, 409);
+    if (e instanceof z.ZodError) return json({ error: z.prettifyError(e) }, 400);
+    if (e instanceof SyntaxError) return json({ error: "The body isn't valid JSON" }, 400);
+    console.error(e);
+    return json({ error: "Something broke in Lines" }, 500);
+  }
+}

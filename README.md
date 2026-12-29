@@ -9,12 +9,12 @@ A solid coloured sign is something to do. A ring is a plan, a stop is an issue, 
 ## How it fits together
 
 ```
-GitHub ──read──▶ Lines (a container, behind Cloudflare Access) ◀── you, on the Mac and iPhone
+GitHub ──read──▶ Lines (a container) ◀── you, on the Mac and iPhone
                    ▲ poll for jobs        ▲ MCP: to-dos, notes, questions, reports
                    └── dispatcher ──▶ T3 Code ──▶ agents (all on your box)
 ```
 
-- **Server** (`src/server`): Bun and SQLite. Reads GitHub every minute and never writes to it. Each server and its database are about one organization. It asks each repo for its latest changes and only reads those in full, about 400 of the 5,000 points an hour that GitHub allows.
+- **Server** (`src/server`): Bun and SQLite. Reads GitHub every minute and never writes to it. Each server and its database are about one organization. It asks each repo for its latest changes and only reads those in full, about 400 of the 5,000 points an hour that GitHub allows. Webhooks make it look at once, at most every 10 seconds.
 - **Rules** (`src/shared/logic.ts`): what needs whom, what blocks what. The page, the widgets and the MCP server all use this one file.
 - **Page** (`src/web`): React.
 - **Dispatcher** (`src/dispatcher`): runs on the box, the machine with your agents, and only connects outward. It starts T3 Code threads, passes your answers on, posts CodeRabbit's `review` and `resume` commands, asks people for the reviews you pick, asks them to look again when an agent has made the changes they wanted, and assigns you the issues that you hand over. It does nothing else on GitHub by itself.
@@ -28,6 +28,25 @@ Once a day Lines reads every issue, every open pull request and those closed in 
 - **Missing from a list isn't enough.** Lines asks GitHub about each missing record by its id before it removes it. What still exists is read again, under its new address if it has one.
 - Older merged and closed pull requests aren't read again. They stay as long as their repo is in scope.
 - Your notes, runs, to-dos and questions stay, even when what they are about is gone.
+
+## How it gets into GitHub
+
+Lines has a GitHub App of its own (`src/server/github-app.ts`). An owner of the organization creates it from Lines' page, where GitHub shows what it may do, and chooses its repos. It reads issues, pull requests, checks, commit statuses, members and metadata. It can't read code or write anything.
+
+- **Its keys** are in the database, and so in every backup of it. They never leave the server. Whoever has them can read what the App can read, which for public repos is nothing new.
+- **Only the chosen repos** are read, and private ones never. When the choice changes on GitHub, Lines reads everything again and forgets what it may no longer read.
+- **Webhooks** come to `/webhooks/github`, signed with a secret of the App. One only tells Lines to look, and which stored issues it is about. If GitHub can't reach the address that the App was created from, there are none, and Lines is up to a minute behind.
+- **"Status"**, behind the dot at the top, says when GitHub was last read, what happened to the last webhook, how many points are left, which repos are left out, and what to do about it.
+- **`GITHUB_TOKEN`** still works. Lines uses it until its App is installed.
+
+## Who gets in
+
+| In front of Lines | How a browser signs in                                                                                           |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Cloudflare Access | Access signs each request, and Lines checks that (`ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`)                            |
+| nothing           | with a code from the log, once. It works for 30 days. `docker compose exec lines bun run code` makes another one |
+
+Everybody who gets in sees the same dashboard, because Lines is for one person for now.
 
 ## Agents that stay with a pull request
 
@@ -174,11 +193,21 @@ bun run check && bun run typecheck && bun test
 
 The database is `data/lines.sqlite` and remembers the first two, so later starts can leave them out. For another organization, also set `LINES_DB` to another file.
 
+Leave out `LINES_ORG`, `LINES_ME` and the token to see the setup page. On `localhost` it creates an App without webhooks. `tests/github.ts` is a made-up GitHub that plays along without a real App.
+
 For live reload of the page, also run `LINES_DEV_API=<that address> bun run dev:web`.
 
 ## Deployment
 
-`docs/setup.md` has every step: GitHub token, Cloudflare Access, service tokens, the box. A push to `main` publishes `ghcr.io/toto04/lines`, and `compose.yml` runs it.
+You need Docker, an address with TLS in front of it, and an owner of the organization.
+
+1. Copy `compose.yml` and run `docker compose up -d`.
+2. Open the address and type the code from `docker compose logs lines`.
+3. Type the organization's name and press "Create the GitHub App". Confirm it on GitHub, choose the repos, install.
+
+Lines then reads GitHub for about a minute, and you're on "Now". A push to `main` publishes the image, `ghcr.io/toto04/lines`.
+
+`docs/setup.md` has the steps for the one at lines.tommasomorganti.com, which is behind Cloudflare Access: service tokens, the box, the webhook.
 
 **When a new version changes the database**, it first saves a copy next to it, such as `lines.sqlite.v0`. To go back, stop Lines, put the copy back in place of `lines.sqlite` (without the `-wal` and `-shm` files) and start the older version. What happened after the update is lost then. An older version that knows about this refuses a database it is too old for. The copies are never deleted: do that by hand once all is well.
 

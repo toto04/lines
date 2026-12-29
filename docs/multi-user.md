@@ -2,7 +2,7 @@
 
 The plan for taking Lines from one person's dashboard to something any GitHub organization can use. PoliNetwork is the first one, on Nayru until it has proven itself.
 
-Status: [phase 1](#1-no-names-in-the-code) is built, the rest isn't. [How it should feel](#how-it-should-feel) is agreed, and everything else follows from it.
+Status: [phase 1](#1-no-names-in-the-code) runs. [Phase 2](#2-the-github-app) is built, but PoliNetwork hasn't moved over yet. The rest isn't built. [How it should feel](#how-it-should-feel) is agreed, and everything else follows from it.
 
 ## What Lines is, and isn't
 
@@ -241,9 +241,11 @@ Nothing changes for you.
 
 Still one user, still behind Cloudflare Access.
 
-- [ ] Setup code, setup page and manifest flow. The page's security header has to allow a form to github.com.
-- [ ] Reading with the App's token, and webhooks with their own secret.
-- [ ] A status page: last read, last webhook, points left, repos left out and why.
+- [x] Setup code, setup page and manifest flow. The page's security header has to allow a form to github.com.
+- [x] Reading with the App's token, and webhooks with their own secret.
+- [x] A status page: last read, last webhook, points left, repos left out and why.
+- [x] Where nothing is in front of Lines, the setup code also signs the browser in. Accounts take its place in phase 3.
+- [ ] A try with a real App on a small organization. It answers the first two questions [below](#still-to-try-out).
 - [ ] PoliNetwork moves over, and the personal token is deleted.
 
 **Done when** an empty container becomes a working dashboard in under five minutes, without a file edited.
@@ -330,6 +332,10 @@ We don't build these now. We only avoid making them hard.
 
 **More than one organization.** One organization stays one database file, and nothing in the code is global: what depends on the organization gets it passed in. Keys like `backend#12` never need the organization in front.
 
+## Found out
+
+- The webhook's address and secret [can be changed](https://docs.github.com/en/rest/apps/webhooks) by the App itself. The addresses for signing in can't: an owner changes them on GitHub.
+
 ## Still to try out
 
 Each before the phase that needs it:
@@ -338,6 +344,5 @@ Each before the phase that needs it:
 | ------------------------------------------------------------------------- | ----- | ----------------------------------------------------- |
 | Does the App hear about checks by other Apps? GitHub's docs don't say     | 2     | the read every minute covers it, as today             |
 | Can the App read a pull request's last commit without access to code?     | 2     | public repos should be fine; matters for private ones |
-| Can the webhook's address be changed later without a new App?             | 2     | the settings page links to the App on GitHub          |
 | Can people outside the organization start a sign-in with its private App? | 3     | nothing: Lines refuses them anyway                    |
 | Can `t3 project` list what T3 Code knows?                                 | 4     | `lines-box` looks through folders                     |

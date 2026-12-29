@@ -1,6 +1,6 @@
 /** Everything Lines remembers: a copy of GitHub, plus what only lives here (to-dos, runs, questions, notes, how plans look). */
 import { Database } from "bun:sqlite";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Observation } from "../dispatcher/dispatch";
 import { ACTIVE, connected, isActive, Model, pushedBy } from "../shared/logic";
@@ -80,7 +80,54 @@ const INDEXES = {
 };
 interface SyncWrite {
   at: string;
-  full?: { shape: string; listed: number; repos: Record<string, string>; team: string[] };
+  /** `given`: the repos that the GitHub App may read, as `givenTo` in sync.ts writes them. */
+  full?: { shape: string; listed: number; repos: Record<string, string>; team: string[]; given: string };
+}
+
+/** The small facts that aren't about a single record: settings, keys, times. */
+export interface Kv {
+  get(k: string): string | null;
+  set(k: string, v: string): void;
+}
+const kvOf = (db: Database): Kv => ({
+  get: (k) => (db.query("SELECT v FROM kv WHERE k=?").get(k) as { v: string } | null)?.v ?? null,
+  set: (k, v) => void db.query("INSERT INTO kv VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(k, v),
+});
+function createTables(db: Database) {
+  db.run("CREATE TABLE IF NOT EXISTS gh(key TEXT PRIMARY KEY, json TEXT NOT NULL)");
+  // Small documents that always load together: one table each, stored as JSON.
+  for (const t of ["tasks", "runs", "questions", "notes", "outbox", "plans", "orders"])
+    db.run(`CREATE TABLE IF NOT EXISTS ${t}(id TEXT PRIMARY KEY, created TEXT NOT NULL, json TEXT NOT NULL)`);
+  for (const [name, on] of Object.entries(INDEXES)) db.run(`CREATE INDEX IF NOT EXISTS ${name} ON ${on}`);
+  db.run("CREATE TABLE IF NOT EXISTS mine(key TEXT PRIMARY KEY, text TEXT NOT NULL)");
+  db.run("CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT NOT NULL)");
+}
+function openFile(path: string): Database {
+  if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
+  const db = new Database(path, { create: true, strict: true });
+  // `bun run code` writes from a second process.
+  db.run("PRAGMA busy_timeout=5000");
+  return db;
+}
+/** A database that nobody has set up yet: it doesn't say whose it is. One from before version 1 always knows, see upgrade.ts. */
+export function isBlank(path: string, settings: { org: string; me: string }): boolean {
+  if (!existsSync(path)) return !(settings.org && settings.me);
+  const db = openFile(path);
+  try {
+    const has = !!db.query("SELECT 1 FROM sqlite_master WHERE name='kv'").get();
+    const { user_version } = db.query("PRAGMA user_version").get() as { user_version: number };
+    if (has && !user_version) return false;
+    const { get } = has ? kvOf(db) : { get: () => null };
+    return !((settings.org || get("org")) && (settings.me || get("me")));
+  } finally {
+    db.close();
+  }
+}
+/** Only the small facts, for a database that isn't about an organization yet. */
+export function openKv(path: string): { kv: Kv; close: () => void } {
+  const db = openFile(path);
+  upgrade(db, path, { org: "" }, { tables: () => createTables(db), settle: () => {} });
+  return { kv: kvOf(db), close: () => db.close() };
 }
 
 /** A message for a T3 Code thread that is already running. */
@@ -110,6 +157,7 @@ export interface Outgoing {
 
 export class Store {
   readonly db: Database;
+  private kv: Kv;
   private raws = new Map<Key, Raw>();
   private stamps = new Map<string, string>();
   private linked = new Map<string, string>();
@@ -127,15 +175,15 @@ export class Store {
 
   /** The settings only have to be there the first time. After that the database knows. */
   constructor(path: string, settings: { org?: string; me?: string } = {}) {
-    if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
-    this.db = new Database(path, { create: true, strict: true });
+    this.db = openFile(path);
+    this.kv = kvOf(this.db);
     // All of it or nothing: a start with a wrong setting must not leave that setting in the file.
     const { org, me } = upgrade(
       this.db,
       path,
       { org: settings.org ?? "" },
       {
-        tables: () => this.tables(),
+        tables: () => createTables(this.db),
         settle: () => ({ org: this.about(settings.org), me: this.whose(settings.me) }),
       },
     );
@@ -149,15 +197,6 @@ export class Store {
     }
     this.people = JSON.parse(this.get("team") ?? "[]");
     this.sync.at = this.get("syncAt");
-  }
-  private tables() {
-    this.db.run("CREATE TABLE IF NOT EXISTS gh(key TEXT PRIMARY KEY, json TEXT NOT NULL)");
-    // Small documents that always load together: one table each, stored as JSON.
-    for (const t of ["tasks", "runs", "questions", "notes", "outbox", "plans", "orders"])
-      this.db.run(`CREATE TABLE IF NOT EXISTS ${t}(id TEXT PRIMARY KEY, created TEXT NOT NULL, json TEXT NOT NULL)`);
-    for (const [name, on] of Object.entries(INDEXES)) this.db.run(`CREATE INDEX IF NOT EXISTS ${name} ON ${on}`);
-    this.db.run("CREATE TABLE IF NOT EXISTS mine(key TEXT PRIMARY KEY, text TEXT NOT NULL)");
-    this.db.run("CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT NOT NULL)");
   }
   /** One database is about one organization: its keys don't say which one, so two would get mixed up. */
   private about(asked = ""): string {
@@ -183,12 +222,8 @@ export class Store {
     return this.get("box") ?? MACHINE;
   }
 
-  get(k: string): string | null {
-    return (this.db.query("SELECT v FROM kv WHERE k=?").get(k) as { v: string } | null)?.v ?? null;
-  }
-  set(k: string, v: string) {
-    this.db.query("INSERT INTO kv VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v").run(k, v);
-  }
+  get = (k: string) => this.kv.get(k);
+  set = (k: string, v: string) => this.kv.set(k, v);
   private put(table: "tasks" | "runs" | "questions" | "notes" | "outbox" | "plans" | "orders", o: { id: string; created?: string }) {
     this.db
       .query(`INSERT INTO ${table} VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET json=excluded.json`)
@@ -295,6 +330,7 @@ export class Store {
         this.set("fullAt", sync.at);
         this.set("fullListed", String(full.listed));
         this.set("fullRepos", JSON.stringify(full.repos));
+        this.set("fullGiven", full.given);
       }
       if (sync) this.set("syncAt", sync.at);
     })();

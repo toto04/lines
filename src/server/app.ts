@@ -1,14 +1,14 @@
 /** Every route. Built around plain Request → Response so tests can call it without a port. */
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { existsSync } from "node:fs";
-import { join, normalize } from "node:path";
 import { z } from "zod";
 import { refused } from "../dispatcher/outcome.ts";
 import { COMMIT_SHA, isActive, reviewsChanges } from "../shared/logic";
-import type { Key, Run } from "../shared/types";
+import type { Key, Run, StatusInfo } from "../shared/types";
 import { Denied, type Role } from "./auth";
 import { canSettle, follow, followTick, fullBrief, roleOf, stillAsks } from "./follow";
+import { answered, file, json, ownPage } from "./http";
 import { handleMcp } from "./mcp";
+import type { Setup } from "./setup";
 import {
   Conflict,
   DELIVERY_WAIT,
@@ -113,24 +113,6 @@ const Body = {
   }),
 };
 
-const json = (v: unknown, status = 200) => Response.json(v, { status, headers: { "cache-control": "no-store" } });
-const TYPES: Record<string, string> = {
-  html: "text/html; charset=utf-8",
-  js: "text/javascript",
-  css: "text/css",
-  svg: "image/svg+xml",
-  png: "image/png",
-  woff2: "font/woff2",
-  webmanifest: "application/manifest+json",
-  json: "application/json",
-};
-const SECURITY = {
-  "content-security-policy":
-    "default-src 'self'; img-src 'self' data: https://github.com https://avatars.githubusercontent.com; style-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-  "x-content-type-options": "nosniff",
-  "referrer-policy": "same-origin",
-};
-
 export interface AppOptions {
   store: Store;
   auth: (req: Request) => Promise<Role>;
@@ -139,9 +121,27 @@ export interface AppOptions {
   /** Read an issue and everything below it now. */
   look: (root: Key) => Promise<void>;
   dist: string;
-  webhookSecret: string;
+  /** The secrets a webhook may be signed with. */
+  webhookSecret: string | (() => string[]);
+  /** GitHub says that something changed, and names these records. */
+  hooked?: (ids: string[]) => unknown;
+  setup?: Setup;
+  status?: () => Promise<StatusInfo>;
+  /** Browsers sign in on the page itself, so everybody may load it. What it shows stays behind the door. */
+  open?: boolean;
   pollMs?: number;
   beatMs?: number;
+}
+
+/** The issues and pull requests that a webhook is about. Nothing else in it is used, and GitHub is asked about them again. */
+function named(body: string): string[] {
+  try {
+    const e = JSON.parse(body) as Record<string, { node_id?: unknown } | undefined>;
+    const about = ["issue", "pull_request", "sub_issue", "parent_issue", "blocked_issue", "blocking_issue"];
+    return about.map((k) => e[k]?.node_id).filter((x) => typeof x === "string");
+  } catch {
+    return [];
+  }
 }
 
 export function createApp(o: AppOptions) {
@@ -457,30 +457,18 @@ export function createApp(o: AppOptions) {
     return store.getRun(id);
   }
 
-  async function file(path: string): Promise<Response> {
-    const p = normalize(path).replace(/^(\.\.[/\\])+/, "");
-    const full = join(o.dist, p === "/" ? "index.html" : p);
-    const found = full.startsWith(o.dist) && existsSync(full) && !full.endsWith("/");
-    if (!found && /\.\w+$/.test(p)) return new Response("Not found", { status: 404 });
-    const f = Bun.file(found ? full : join(o.dist, "index.html"));
-    if (!(await f.exists())) return new Response("The web app isn't built yet. Run `bun run build`.", { status: 503 });
-    const type = TYPES[(found ? full : "index.html").split(".").pop() ?? ""] ?? "application/octet-stream";
-    return new Response(f, {
-      headers: {
-        ...SECURITY,
-        "content-type": type,
-        "cache-control": p.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache",
-      },
-    });
-  }
-
   async function webhook(req: Request): Promise<Response> {
-    if (!o.webhookSecret) return new Response("Not found", { status: 404 });
+    const secrets = (typeof o.webhookSecret === "string" ? [o.webhookSecret] : o.webhookSecret()).filter(Boolean);
+    if (!secrets.length) return new Response("Not found", { status: 404 });
     const body = await req.text();
-    const want = Buffer.from(`sha256=${createHmac("sha256", o.webhookSecret).update(body).digest("hex")}`);
     const got = Buffer.from(req.headers.get("x-hub-signature-256") ?? "");
-    if (want.length !== got.length || !timingSafeEqual(want, got)) return new Response("Bad signature", { status: 401 });
-    o.poke();
+    const signed = secrets.some((s) => {
+      const want = Buffer.from(`sha256=${createHmac("sha256", s).update(body).digest("hex")}`);
+      return want.length === got.length && timingSafeEqual(want, got);
+    });
+    if (!signed) return new Response("Bad signature", { status: 401 });
+    store.set("hookAt", new Date().toISOString());
+    (o.hooked ?? o.poke)(named(body));
     return new Response(null, { status: 202 });
   }
 
@@ -489,6 +477,10 @@ export function createApp(o: AppOptions) {
     const at = `${req.method} ${url.pathname}`;
     if (at === "GET /healthz") return json({ ok: true });
     if (at === "POST /webhooks/github") return webhook(req);
+
+    const setup = await o.setup?.(req, url);
+    if (setup) return setup;
+    if (o.open && req.method === "GET" && !/^\/(api|mcp)\b/.test(url.pathname)) return file(o.dist, url.pathname);
 
     const role = await o.auth(req);
     const only = (...r: Role[]) => {
@@ -588,12 +580,12 @@ export function createApp(o: AppOptions) {
         });
       }
       if (url.pathname === "/api/events") return events(req.signal);
+      if (url.pathname === "/api/status" && o.status) return json(await o.status());
       if (url.pathname.startsWith("/api/")) return json({ error: "Not found" }, 404);
-      return file(url.pathname);
+      return file(o.dist, url.pathname);
     }
 
-    // A custom header can't be sent from another site without permission, so this stops forged requests.
-    if (req.headers.get("x-lines") !== "1") throw new Denied("Missing header", 403);
+    ownPage(req);
     if (at === "POST /api/seen") {
       store.seen();
       return json({ ok: true });
@@ -638,17 +630,5 @@ export function createApp(o: AppOptions) {
     return json({ error: "Not found" }, 404);
   }
 
-  return async (req: Request): Promise<Response> => {
-    try {
-      return await route(req);
-    } catch (e) {
-      if (e instanceof Denied) return json({ error: e.message }, e.status);
-      if (e instanceof NotFound) return json({ error: e.message }, 404);
-      if (e instanceof Conflict) return json({ error: e.message }, 409);
-      if (e instanceof z.ZodError) return json({ error: z.prettifyError(e) }, 400);
-      if (e instanceof SyntaxError) return json({ error: "The body isn't valid JSON" }, 400);
-      console.error(e);
-      return json({ error: "Something broke in Lines" }, 500);
-    }
-  };
+  return (req: Request): Promise<Response> => answered(() => route(req));
 }

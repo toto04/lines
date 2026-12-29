@@ -34,6 +34,8 @@ Look at UI changes in dark, light and at 390 px wide before you call them done.
 - GitHub allows 5,000 points an hour for everything the user's account does, the agents' `gh` included. Count what a query costs (`rateLimit { cost }`) before you add a field to one that runs every minute. GitHub keeps more than one counter and each answer shows one of them, so don't measure by comparing `remaining`.
 - Don't use GitHub's search to find changes: with `type: ISSUE` it answers with an empty list unless the query says `is:pr` or `is:issue`.
 - When the fragments in `src/server/github.ts` ask for something new, raise `SHAPE` in `sync.ts`.
+- The GitHub App only gets read permissions, and none for code. A new permission or event has to be allowed by hand in every App that exists, so think twice. The same goes for the addresses it sends people back to (`CREATED`, `BACK` in `github-app.ts`).
+- The App's keys, codes and sessions are in `kv`. Nothing in there goes to the page as it is.
 - Only a full read removes records. When you change what `fetchAll()` reads, change `missed` there too: it says which stored records should have come back.
 - A job type the running dispatcher doesn't know has to wait for its version (`DISPATCHER` and `DISPATCHER_TIDY` in `store.ts`). The server updates first, the box later, and what the old one can do must go on.
 - No organization, person or machine is named in `src`, except in `src/server/upgrade.ts`. A test looks for them. The page takes them from `World` (`org`, `me`, `box`), and addresses on GitHub come from `Org` in `src/shared/org.ts`.

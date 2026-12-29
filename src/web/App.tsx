@@ -11,9 +11,18 @@ import { Agents } from "./views/Agents";
 import { Now } from "./views/Now";
 import { People } from "./views/People";
 import { Plans } from "./views/Plans";
+import { Setup } from "./views/Setup";
+import { Status as StatusView } from "./views/Status";
 import { Time } from "./views/Time";
 
-const VIEW: Record<View, () => React.ReactNode> = { now: Now, plans: Plans, time: Time, people: People, agents: Agents };
+const VIEW: Record<View, () => React.ReactNode> = {
+  now: Now,
+  plans: Plans,
+  time: Time,
+  people: People,
+  agents: Agents,
+  status: StatusView,
+};
 
 function keys(e: KeyboardEvent) {
   const s = get();
@@ -57,10 +66,15 @@ function Status() {
     );
   const bad = link === "stale" || sync.error;
   return (
-    <span className={`status${bad ? " bad" : ""}`} title={sync.error ?? `GitHub was read ${age(sync.at, m.now)}`}>
+    <button
+      type="button"
+      className={`status${bad ? " bad" : ""}`}
+      title={sync.error ?? `GitHub was read ${age(sync.at, m.now)}`}
+      onClick={() => go("status")}
+    >
       <i />
       {link === "stale" ? "Offline" : sync.error ? `GitHub: ${age(sync.at, m.now)}` : "Live"}
-    </span>
+    </button>
   );
 }
 
@@ -192,8 +206,12 @@ export function App() {
         </defs>
       </svg>
       <Ambient />
-      {ready ? (
+      {link === "door" ? (
+        <Setup />
+      ) : ready ? (
         <Shell />
+      ) : error ? (
+        <Setup error={error} />
       ) : (
         <div className="boot">
           <svg viewBox="0 0 220 70" aria-hidden="true">
@@ -206,8 +224,6 @@ export function App() {
               <button type="button" className="btn" onClick={() => location.reload()}>
                 Sign in again
               </button>
-            ) : error ? (
-              `Can’t read GitHub: ${error}`
             ) : (
               "Reading GitHub. The first time takes about a minute."
             )}

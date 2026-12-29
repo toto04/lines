@@ -7,21 +7,29 @@ const list = (s: string | undefined, d: string[] = []) =>
         .map((x) => x.trim())
         .filter(Boolean);
 
+const access = !!(e.ACCESS_TEAM_DOMAIN || e.ACCESS_AUD);
+
 export const env = {
   port: Number(e.PORT ?? 0),
   host: e.HOST ?? "127.0.0.1",
   db: e.LINES_DB ?? "data/lines.sqlite",
-  /** The organization on GitHub, and the login of the person whose work this is. A database that has been used knows both. */
+  /** The organization on GitHub, and the login of the person whose work this is. The setup page finds out both. */
   org: e.LINES_ORG?.trim() ?? "",
   me: e.LINES_ME?.trim() ?? "",
+  /** Where people open Lines, if that isn't the address the setup page is opened at. */
+  url: (e.LINES_URL ?? "").trim().replace(/\/+$/, ""),
+  /** Read with until there is a GitHub App. */
   githubToken: e.GITHUB_TOKEN ?? "",
   /** Repos to leave out. Private ones are always left out unless LINES_PRIVATE_REPOS=1. */
   skipRepos: list(e.LINES_SKIP_REPOS),
   privateRepos: e.LINES_PRIVATE_REPOS === "1",
   pollSeconds: Number(e.LINES_POLL_SECONDS ?? 60),
   webhookSecret: e.LINES_WEBHOOK_SECRET ?? "",
-  /** "access": every request must carry a valid Cloudflare Access token. "off": local development only. */
-  auth: (e.LINES_AUTH ?? "access") as "access" | "off",
+  /**
+   * "access": every request must carry a valid Cloudflare Access token. "code": a browser signs in with a code from the log.
+   * "off": local development only. Left out, it follows from the settings for Access.
+   */
+  auth: (e.LINES_AUTH || (access ? "access" : "code")) as "access" | "code" | "off",
   accessTeam: (e.ACCESS_TEAM_DOMAIN ?? "").replace(/^https?:\/\//, "").replace(/\/$/, ""),
   accessAud: e.ACCESS_AUD ?? "",
   /** People who may use the app. Empty: everybody the Access policy lets through. */
@@ -32,9 +40,13 @@ export const env = {
   widgetToken: e.LINES_WIDGET_TOKEN ?? "",
 };
 
+export type Env = typeof env;
+
 export function checkEnv() {
   const bad: string[] = [];
-  if (!["access", "off"].includes(env.auth)) bad.push("LINES_AUTH must be access or off");
+  if (!["access", "code", "off"].includes(env.auth)) bad.push("LINES_AUTH must be access, code or off");
+  if (env.url && !/^https?:\/\/[^/]+$/.test(env.url))
+    bad.push("LINES_URL must be an address without a path, such as https://lines.example.org");
   if (env.auth === "access" && !(env.accessTeam && env.accessAud))
     bad.push("ACCESS_TEAM_DOMAIN and ACCESS_AUD are needed with LINES_AUTH=access");
   if (env.auth === "off" && process.env.NODE_ENV === "production") bad.push("LINES_AUTH=off is for development only");

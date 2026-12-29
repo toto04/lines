@@ -9,7 +9,8 @@ export interface FeedOptions {
   show: (w: World) => void;
   /** Keeps it for the next time the page opens without a connection. */
   save: (text: string) => void;
-  link: (l: "live" | "stale" | "signed-out") => void;
+  /** `door`: Lines itself asks this browser to sign in, or to be set up. */
+  link: (l: "live" | "stale" | "signed-out" | "door") => void;
   /** When the dispatcher last asked for work, by the page's own clock. */
   heard: (at: string | null) => void;
 }
@@ -60,7 +61,8 @@ export function createFeed(o: FeedOptions) {
       if (late()) return false;
       // An expired Access session redirects to its sign-in page.
       if (res.type === "opaqueredirect" || res.status === 401 || res.status === 403) {
-        o.link("signed-out");
+        const said = res.type === "opaqueredirect" ? null : ((await res.json().catch(() => null)) as { door?: boolean } | null);
+        if (!late()) o.link(said?.door ? "door" : "signed-out");
         return false;
       }
       if (res.status === 304) {

@@ -328,6 +328,40 @@ export interface World {
   mine: Record<Key, string>;
 }
 
+/** Where the setup stands. `code`: this browser has to sign in first. */
+export interface SetupState {
+  step: "code" | "org" | "install" | "who" | "done";
+  org: string | null;
+  /** Where to go on GitHub for this step. */
+  app: { name: string; url: string } | null;
+  /** What went wrong on the way back from GitHub. */
+  problem: string | null;
+}
+
+/** How Lines and GitHub get along, for the page "Status". */
+export interface StatusInfo {
+  /** `app`: with its own GitHub App. `token`: with GITHUB_TOKEN. */
+  by: "app" | "token" | "nothing";
+  app: {
+    name: string;
+    settings: string;
+    /** Where to choose its repos, once it's installed. */
+    repos: string | null;
+    /** Where to install it, if it isn't. */
+    install: string | null;
+    /** Somebody has deleted it on GitHub. */
+    gone: boolean;
+  } | null;
+  /** GITHUB_TOKEN is still set, though Lines has an App. */
+  leftover: boolean;
+  read: { at: string | null; error: string | null; full: string | null };
+  hooks: { on: boolean; at: string | null; problem: string | null };
+  quota: { left: number; limit: number; resets: string } | null;
+  repos: { read: string[]; left: { name: string; why: string }[] };
+  /** What couldn't be found out right now, and other things that need an admin. */
+  problems: string[];
+}
+
 export interface Widget {
   at: string;
   total: number;

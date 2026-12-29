@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, setSystemTime, spyOn
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Source, sourceOf } from "../src/server/github";
+import { type Source, sourceOf, withToken } from "../src/server/github";
 import type { Raw } from "../src/server/raw";
 import { Store } from "../src/server/store";
 import { Syncer } from "../src/server/sync";
@@ -132,7 +132,7 @@ beforeEach(() => {
   time = T0;
   setSystemTime(time);
   gh = new FakeGitHub();
-  source = sourceOf({ org: SETTINGS.org, token: "made-up", skipRepos: [], privateRepos: false });
+  source = sourceOf({ org: SETTINGS.org, access: withToken("made-up"), skipRepos: [], privateRepos: false });
   mocks = [
     spyOn(globalThis, "fetch").mockImplementation(gh.fetch as never),
     spyOn(Bun, "sleep").mockResolvedValue(undefined),
