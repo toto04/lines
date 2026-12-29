@@ -5,7 +5,7 @@
 import { createPrivateKey, randomBytes, sign } from "node:crypto";
 import { Conflict } from "./errors";
 import { GitHubError } from "./github";
-import type { Kv } from "./store";
+import type { Kv, Someone } from "./store";
 
 const API = "https://api.github.com";
 /** No code, and nothing to write. */
@@ -176,35 +176,77 @@ export class GitHubApp {
   }
 
   installUrl = () => `https://github.com/apps/${this.need().slug}/installations/new?state=${this.ticket("install")}`;
-  signInUrl = (url: string) =>
-    `https://github.com/login/oauth/authorize?${new URLSearchParams({ client_id: this.need().clientId, redirect_uri: url + BACK, state: this.ticket("install") })}`;
+  /** `way`: how this browser proves on its way back that it's the one that left (door.ts). In the setup there is one for all. */
+  signInUrl = (url: string, way?: { state: string; challenge: string }) =>
+    `https://github.com/login/oauth/authorize?${new URLSearchParams({
+      client_id: this.need().clientId,
+      redirect_uri: url + BACK,
+      state: way?.state ?? this.ticket("install"),
+      ...(way && { code_challenge: way.challenge, code_challenge_method: "S256" }),
+    })}`;
   /** The App's own page, for its owners. */
   get settingsUrl() {
     const s = this.need();
     return `https://github.com/organizations/${s.org}/settings/apps/${s.slug}`;
   }
 
-  /** Who came back. Their token is used for this one question and then thrown away. */
-  async who(code: string | null, state: string | null): Promise<string> {
+  /** Somebody comes back from installing it. */
+  installedBy(state: string | null) {
     this.use("install", state);
+  }
+  /** Who came back. Their token is used for this one question and then thrown away. */
+  async who(code: string | null, verifier?: string): Promise<Someone> {
     const s = this.need();
     let token: string | undefined;
     try {
       const res = await fetch("https://github.com/login/oauth/access_token", {
         method: "POST",
         headers: { accept: "application/json", "content-type": "application/json", "user-agent": "lines" },
-        body: JSON.stringify({ client_id: s.clientId, client_secret: s.clientSecret, code }),
+        body: JSON.stringify({
+          client_id: s.clientId,
+          client_secret: s.clientSecret,
+          code,
+          ...(verifier && { code_verifier: verifier }),
+        }),
         signal: AbortSignal.timeout(20_000),
       });
       token = ((await res.json()) as { access_token?: string }).access_token;
     } catch {
       // Said below.
     }
-    if (!token) throw new Conflict("GitHub didn't say who you are. Try again.");
-    const me = await rest("/user", token);
-    const login = (me.data as { login?: string } | null)?.login;
-    if (me.status !== 200 || !login) throw new Conflict("GitHub didn't say who you are. Try again.");
-    return login;
+    const me = token ? await rest("/user", token) : null;
+    const { id, login } = (me?.data ?? {}) as Partial<Someone>;
+    if (me?.status !== 200 || !Number.isInteger(id) || !login) throw new Conflict("GitHub didn't say who you are. Try again.");
+    return { id: id as number, login };
+  }
+
+  /** Are they in the organization? Somebody who was only invited isn't yet. */
+  async isMember({ id, login }: Someone): Promise<boolean> {
+    const r = await rest(`/orgs/${this.need().org}/memberships/${encodeURIComponent(login)}`, await this.token());
+    if (r.status === 401) this.forget();
+    if (r.status === 404) return false;
+    const m = r.data as { state?: string; user?: { id?: number } } | null;
+    if (r.status !== 200 || !m?.user) throw failed("GitHub didn't say who is a member", r);
+    return m.state === "active" && m.user.id === id;
+  }
+  /** Everybody in the organization: their login by their number. */
+  async members(): Promise<Map<number, string>> {
+    const out = new Map<number, string>();
+    for (let page = 1; ; page++) {
+      const r = await rest(`/orgs/${this.need().org}/members?per_page=100&page=${page}`, await this.token());
+      if (r.status === 401) this.forget();
+      if (r.status !== 200 || !Array.isArray(r.data)) throw failed("GitHub didn't list the members", r);
+      for (const m of r.data as Someone[]) out.set(m.id, m.login);
+      if (r.data.length < 100) return out;
+    }
+  }
+  /** For somebody who isn't on that list. Their login may be another one by now, or there is no such account any more. */
+  async hasLeft(id: number): Promise<boolean> {
+    const r = await rest(`/user/${id}`, await this.token());
+    if (r.status === 404) return true;
+    const u = r.data as Partial<Someone> | null;
+    if (r.status !== 200 || !u?.login) throw failed("GitHub didn't say who that is", r);
+    return !(await this.isMember({ id, login: u.login }));
   }
 
   /** What the App shows to speak for itself. */

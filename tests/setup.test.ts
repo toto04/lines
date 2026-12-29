@@ -1,113 +1,17 @@
 /** From an empty container to a working Lines, and from a personal token to the App. */
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import type { Env } from "../src/server/env";
 import { origin } from "../src/server/env";
 import { reachable } from "../src/server/github-app";
-import { createLines } from "../src/server/lines";
 import { hookProblem } from "../src/server/status";
 import { isBlank, Store } from "../src/server/store";
-import type { SetupState, StatusInfo, World } from "../src/shared/types";
-import { GitHub } from "./github";
-import { issue, pull } from "./helpers";
+import { dir, ENV, fresh, gh, HOME, open, running, until } from "./browser";
+import { issue } from "./helpers";
 
-const HOME = "https://lines.example.org";
-const ENV: Env = {
-  port: 0,
-  host: "127.0.0.1",
-  db: "",
-  org: "",
-  me: "",
-  url: "",
-  githubToken: "",
-  skipRepos: [],
-  privateRepos: false,
-  pollSeconds: 3600,
-  webhookSecret: "",
-  auth: "code",
-  accessTeam: "",
-  accessAud: "",
-  emails: [],
-  agentToken: "agent-token-agent-token-agent",
-  widgetToken: "",
-};
-
-let dir: string;
-let gh: GitHub;
-let mocks: { mockRestore(): void }[];
-let running: ReturnType<typeof createLines>[];
-beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "lines-"));
-  writeFileSync(join(dir, "index.html"), "the page");
-  gh = new GitHub();
-  gh.raws = [issue("web#1", { title: "First" }), pull("web#2"), issue("api#3")];
-  running = [];
-  mocks = [
-    spyOn(globalThis, "fetch").mockImplementation(gh.fetch as never),
-    spyOn(Bun, "sleep").mockResolvedValue(undefined),
-    spyOn(console, "error").mockImplementation(() => {}),
-    spyOn(console, "log").mockImplementation(() => {}),
-  ];
-});
-afterEach(async () => {
-  for (const l of running) await l.close();
-  for (const m of mocks) m.mockRestore();
-  rmSync(dir, { recursive: true });
-});
-
-/** Lines, and a browser that keeps its cookie. */
-function open(settings: Partial<Env> = {}, origin = HOME) {
-  const lines = createLines({ ...ENV, db: join(dir, "lines.sqlite"), ...settings }, dir);
-  running.push(lines);
-  let cookie = "";
-  const call = async (method: string, to: string, body?: unknown, headers: Record<string, string> = {}) => {
-    const res = await lines.handle(
-      new Request(new URL(to, origin), {
-        method,
-        headers: { ...(cookie && { cookie }), ...(method !== "GET" && { "x-lines": "1", origin }), ...headers },
-        body: body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body),
-        redirect: "manual",
-      }),
-    );
-    const set = res.headers.get("set-cookie");
-    if (set) cookie = set.split(";")[0] as string;
-    const packed = res.headers.get("content-encoding") === "gzip";
-    const text = packed ? new TextDecoder().decode(Bun.gunzipSync(await res.arrayBuffer())) : await res.text();
-    return {
-      status: res.status,
-      to: res.headers.get("location"),
-      set,
-      text,
-      data: (/^[[{]/.test(text) ? JSON.parse(text) : null) as never,
-    };
-  };
-  const setup = async () => (await call("GET", "/api/setup")).data as SetupState;
-  const signIn = async (code = lines.codes?.make()) => call("POST", "/api/setup/code", { code });
-  const form = async (org?: string) => {
-    const r = await call("POST", "/api/setup/app", { org });
-    expect(r.status).toBe(200);
-    return r.data as { action: string; manifest: string };
-  };
-  /** Everything an owner does, as fast as they can. */
-  const connect = async (org?: string, repos?: string[]) => {
-    const created = await call("GET", gh.create(await form(org)));
-    return call("GET", gh.install(created.to as string, origin, repos));
-  };
-  const world = async () => (await call("GET", "/api/world")).data as World;
-  const status = async () => (await call("GET", "/api/status")).data as StatusInfo;
-  const read = async () => {
-    await until(() => !!lines.store && !!lines.store.sync.at && !lines.store.sync.busy);
-  };
-  return { lines, call, setup, signIn, form, connect, world, status, read, forgetCookie: () => (cookie = "") };
-}
-async function until(ok: () => boolean) {
-  for (let i = 0; i < 400 && !ok(); i++) await new Promise((r) => setTimeout(r, 5));
-  expect(ok()).toBe(true);
-}
+fresh();
 
 describe("an empty container", () => {
   test("becomes a working Lines without a setting", async () => {
@@ -170,9 +74,8 @@ describe("an empty container", () => {
     expect(new URL(url).searchParams.get("redirect_uri")).toBe(`${HOME}/auth/github`);
     await l.call("GET", `/auth/github?code=who&state=${new URL(url).searchParams.get("state")}`);
     expect(await l.setup()).toMatchObject({ step: "done" });
-    await again();
     await l.read();
-    expect((await l.world()).me).toBe("anna");
+    expect(await l.world()).toMatchObject({ me: "anna", admin: true });
   });
 
   test("two looks at the same moment set it up once", async () => {
@@ -181,7 +84,8 @@ describe("an empty container", () => {
     const created = await l.call("GET", gh.create(await l.form("Acme")));
     gh.install(created.to as string, HOME);
     const steps = await Promise.all([l.setup(), l.setup(), l.setup()]);
-    expect(steps.map((s) => s.step)).toEqual(["done", "done", "done"]);
+    // It works now, and nobody is signed in yet.
+    expect(steps.map((s) => s.step)).toEqual(["sign-in", "sign-in", "sign-in"]);
     await l.read();
     await new Promise((r) => setTimeout(r, 40));
     expect(gh.reads).toEqual({ full: 1, minute: 0 });
@@ -231,12 +135,17 @@ describe("the door", () => {
       ["GET", "/api/status"],
       ["POST", "/api/setup/app"],
       ["GET", "/setup/created?code=created&state=x"],
-      ["GET", "/auth/github?code=who&state=x"],
+      ["GET", "/api/account"],
+      ["POST", "/api/account/sign-out"],
+      ["POST", "/api/members/u1"],
     ] as const)
       expect([path, await l.call(method, path, method === "POST" ? { org: "Acme" } : undefined)]).toMatchObject([
         path,
         { status: 401, data: { door: true } },
       ]);
+    // Whoever comes from GitHub without having left for it only gets told so.
+    expect((await l.call("GET", "/auth/github?code=who&state=x")).to).toBe("/?sign-in=old");
+    expect((await l.call("POST", "/api/sign-in")).status).toBe(409);
     expect(gh.calls).toEqual([]);
   });
 
@@ -248,7 +157,7 @@ describe("the door", () => {
     const right = await l.signIn(` ${code.toLowerCase().replaceAll("-", " ")} `);
     expect(right.set).toMatch(/HttpOnly; SameSite=Lax; .*Secure/);
     expect((await l.signIn(code)).status).toBe(403);
-    const token = /lines-session=([\w-]+)/.exec(right.set ?? "")?.[1] as string;
+    const token = /lines-setup=([\w-]+)/.exec(right.set ?? "")?.[1] as string;
     const file = readFileSync(join(dir, "lines.sqlite"), "latin1");
     expect([file.includes(token), file.includes(code.replaceAll("-", ""))]).toEqual([false, false]);
     // A page that is served without TLS couldn't use a cookie that asks for it.
@@ -288,19 +197,24 @@ describe("the door", () => {
     expect((await l.call("GET", "/api/world")).status).toBe(200);
     l.forgetCookie();
     expect(await l.call("GET", "/api/world")).toMatchObject({ status: 401, data: { door: true } });
-    expect(await l.setup()).toEqual({ step: "code", org: null, app: null, problem: null });
+    expect(await l.setup()).toEqual({ step: "sign-in", org: null, app: null, problem: null });
     // Agents have a token of their own.
     const agent = { authorization: `Bearer ${ENV.agentToken}` };
     expect((await l.call("GET", "/api/widget", undefined, agent)).status).toBe(200);
     expect((await l.call("POST", "/api/setup/app", {}, agent)).status).toBe(403);
+    // A code only gets as far as the setup.
     await l.signIn();
+    expect((await l.call("GET", "/api/world")).status).toBe(401);
+    await l.github();
     expect((await l.call("GET", "/api/world")).status).toBe(200);
   });
 
   test("isn't there behind Cloudflare Access", async () => {
     const l = open({ auth: "access", accessTeam: "team.example", accessAud: "aud" });
     for (const path of ["/", "/api/setup", "/api/world"]) expect((await l.call("GET", path)).status).toBe(401);
-    expect((await l.call("POST", "/api/setup/code", { code: "AAAA-AAAA-AAAA" })).status).toBe(403);
+    expect((await l.call("POST", "/api/setup/code", { code: "AAAA-AAAA-AAAA" })).status).toBe(401);
+    expect((await l.call("POST", "/api/sign-in")).status).toBe(401);
+    expect((await l.call("GET", "/auth/github?code=who&state=x")).status).toBe(401);
     expect((await l.call("GET", "/healthz")).status).toBe(200);
   });
 });
@@ -346,7 +260,11 @@ describe("what can go wrong on the way", () => {
     await l.call("GET", `/auth/github?code=who&setup_action=request&state=${state}`);
     expect(await l.setup()).toMatchObject({ step: "install", problem: expect.stringContaining("approve") });
     gh.installed = ["web"];
-    expect(await l.setup()).toMatchObject({ step: "done", problem: null });
+    expect(await l.setup()).toMatchObject({ step: "sign-in", opened: true, problem: null });
+    // GitHub said who it was before the App could be used.
+    await l.github();
+    expect(await l.world()).toMatchObject({ me: "anna", admin: true });
+    expect(l.lines.store?.members()).toHaveLength(1);
   });
   test("the App is deleted before it's installed, because it was for the wrong organization", async () => {
     const l = open();
@@ -387,8 +305,9 @@ describe("what can go wrong on the way", () => {
     expect((await l.call("GET", gh.install(created.to as string, HOME))).status).toBe(500);
     newer.run("PRAGMA user_version=1");
     newer.close();
-    expect(await l.setup()).toMatchObject({ step: "done" });
+    expect(await l.setup()).toMatchObject({ step: "sign-in" });
     await l.read();
+    await l.github();
     expect((await l.world()).items).toHaveLength(3);
   });
   test("a clock that is wrong isn't a deleted App", async () => {
@@ -556,11 +475,12 @@ describe("reading with the App", () => {
   test("gets a new token when GitHub refuses the last one", async () => {
     const l = await ready();
     const { minute } = gh.reads;
-    gh.valid = gh.token;
+    const { token } = gh;
+    gh.valid = token;
     // The list of repos comes first and fails once. The next read has a new token.
     await sync(l, () => !!l.store.sync.error);
     await sync(l, () => gh.reads.minute > minute && !l.store.sync.error);
-    expect(gh.token).toBe(2);
+    expect(gh.token).toBe(token + 1);
   });
 
   test("a webhook with the App's own secret makes it look, and a crowd of them only once for now", async () => {

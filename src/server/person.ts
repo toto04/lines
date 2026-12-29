@@ -11,7 +11,7 @@ import type { Busy, Follow, Item, Key, MergeOrder, Note, Question, Run, RunKind,
 import { afterIn } from "./derive";
 import { Docs, field, isOpen, NO_THREAD, newId, now, type Owned, type Shared, THREAD_TARGET, UNSETTLED, UNSURE } from "./docs";
 import { Conflict } from "./errors";
-import type { Store } from "./store";
+import type { Account, Store } from "./store";
 
 /** The first dispatcher that can wake agents and ask for reviews says 2. */
 export const DISPATCHER = 2;
@@ -37,6 +37,7 @@ const TRIES = 8;
 const AWAY_AFTER = 45 * 60_000;
 /** A name fit for a sentence. */
 const BOX = /^[\p{L}\d][\p{L}\d ._’'-]{0,39}$/u;
+const CANT_READ = "Lines can’t read GitHub right now. An admin can see why.";
 /** What the dispatcher does on GitHub by itself, where other people see it. */
 export const isCommand = (r: Pick<Run, "kind">) => r.kind === "ask-review" || r.kind === "rabbit-trigger";
 
@@ -78,15 +79,28 @@ export class Person {
   constructor(
     private store: Store,
     private db: Database,
-    /** Stays the same when the login changes. */
-    readonly id: string,
-    /** On GitHub. */
-    readonly login: string,
-    readonly admin: boolean,
+    /** Only the store changes it. */
+    private account: Readonly<Account>,
   ) {
-    this.own = new Docs<Owned>(db, id);
+    this.own = new Docs<Owned>(db, account.id);
     this.shared = new Docs<Shared>(db, null);
     this.shown = this.busy();
+  }
+
+  /** Stays the same when the login changes. */
+  get id() {
+    return this.account.id;
+  }
+  /** On GitHub. */
+  get login() {
+    return this.account.login;
+  }
+  get admin() {
+    return !!this.account.admin;
+  }
+  /** Why they can't use Lines any more. */
+  get out() {
+    return this.account.out;
   }
 
   /* What everybody shares */
@@ -217,7 +231,8 @@ export class Person {
       admin: this.admin,
       now: now(),
       version: this.version,
-      sync: this.sync,
+      // What went wrong can name repos that Lines leaves out, so only admins get to read it.
+      sync: { ...this.sync, error: this.sync.error && !this.admin ? CANT_READ : this.sync.error },
       dispatcher: {
         at: this.polledAt(),
         old: v < DISPATCHER,
@@ -679,6 +694,10 @@ export class Person {
       for (const q of this.unanswered(i)) this.own.put("questions", { ...q, answer: "(cancelled)" } as Question);
       return this.updateRun(i, { state: "cancelled" });
     })();
+  }
+  /** They can't use Lines any more. */
+  stopAll() {
+    for (const r of this.activeRuns()) this.cancelRun(r.id);
   }
   /** Nothing in the queue for this run is wanted any more, except what ends it. */
   private drop(i: string) {

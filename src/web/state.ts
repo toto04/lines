@@ -5,8 +5,10 @@ import { Model, refText } from "../shared/logic";
 import type { Action, Key, RunKind, World } from "../shared/types";
 import { createFeed, parseWorld } from "./feed";
 
-export type View = "now" | "plans" | "time" | "people" | "agents" | "status";
-/** What the bar at the top offers. "Status" opens from its own corner. */
+export type View = "now" | "plans" | "time" | "people" | "agents" | "status" | "you";
+/** They open from their own corner. */
+const CORNER: readonly string[] = ["status", "you"] satisfies View[];
+/** What the bar at the top offers. */
 export const VIEWS: { id: View; name: string }[] = [
   { id: "now", name: "Now" },
   { id: "plans", name: "Plans" },
@@ -109,9 +111,10 @@ function hash() {
   const h = s.sel ? `#${s.view}/${encodeURIComponent(s.sel)}` : `#${s.view}`;
   if (location.hash !== h) history.replaceState(null, "", h);
 }
+const viewOf = (v = "") => (CORNER.includes(v) ? (v as View) : VIEWS.find((x) => x.id === v)?.id);
 export function readHash() {
   const [v, k] = location.hash.slice(1).split("/");
-  const view = v === "status" ? v : (VIEWS.find((x) => x.id === v)?.id ?? "now");
+  const view = viewOf(v) ?? "now";
   let key: string | null = null;
   try {
     key = k ? decodeURIComponent(k) : null;
@@ -239,6 +242,12 @@ function arrive(last: boolean) {
 /* server */
 /** Shows a world: the saved copy first, then what the server sends. */
 function take(w: World, saved = false) {
+  // Somebody else has signed in with this browser, in another tab. Nothing that is open here is theirs.
+  if (s.model && s.model.w.me !== w.me) {
+    forgetCache();
+    location.reload();
+    return;
+  }
   const model = new Model({ ...w, now: new Date().toISOString() });
   if (s.model) remind(s.model, model);
   // A plan that finishes while it's open stays open. The next visit starts with one that is under way.
@@ -247,6 +256,10 @@ function take(w: World, saved = false) {
   set({ model, link: saved ? "stale" : "live", plan: keep ? s.plan : ((going[0] ?? over[0]?.plan ?? w.plans[0])?.id ?? null) });
   arrive(!saved);
   sayNews();
+}
+function shut() {
+  forgetCache();
+  set({ link: "door", model: null, sel: null, find: false, compose: null, toast: null });
 }
 const feed = createFeed({
   // One that hangs, for example after the Mac slept, would hold up all the others.
@@ -260,10 +273,15 @@ const feed = createFeed({
       forgetCache();
     }
   },
-  link: (link) => set({ link }),
+  link: (link) => {
+    // Nobody is signed in any more, and whoever is next may be somebody else.
+    if (link === "door") shut();
+    else set({ link });
+  },
   heard: (heard) => set({ heard }),
 });
-export async function send(path: string, body?: unknown, method = "POST"): Promise<boolean> {
+/** `again`: read the world after it, to see what it did. */
+export async function send(path: string, body?: unknown, method = "POST", again = true): Promise<boolean> {
   try {
     const res = await fetch(`/api/${path}`, {
       method,
@@ -277,11 +295,14 @@ export async function send(path: string, body?: unknown, method = "POST"): Promi
     }
     if (!res.ok) {
       const e = (await res.json().catch(() => null)) as { error?: string; door?: boolean } | null;
-      if (e?.door) set({ link: "door" });
+      if (e?.door) {
+        shut();
+        return false;
+      }
       toast(e?.error ?? "That didn’t work. Try again.");
       return false;
     }
-    await feed.load();
+    if (again) await feed.load();
     return true;
   } catch {
     toast("No connection to Lines. Nothing was sent.");
@@ -289,10 +310,43 @@ export async function send(path: string, body?: unknown, method = "POST"): Promi
   }
 }
 
+const WAY = "lines-way";
+/** Leaves for GitHub, and comes back to where the user wanted to go. Returns what went wrong, if it did. */
+export async function signIn(): Promise<string | undefined> {
+  try {
+    const res = await fetch("/api/sign-in", { method: "POST", headers: { "x-lines": "1" }, redirect: "manual" });
+    const data = (await res.json().catch(() => null)) as { url?: string; error?: string } | null;
+    if (!res.ok || !data?.url) return data?.error ?? "That didn’t work. Try again.";
+    try {
+      sessionStorage.setItem(WAY, location.hash);
+    } catch {
+      // It starts at "Now" then.
+    }
+    location.assign(data.url);
+  } catch {
+    return "No connection to Lines. Try again.";
+  }
+}
+export async function signOut(everywhere = false) {
+  if (!(await send("account/sign-out", { everywhere }, "POST", false))) return;
+  shut();
+  location.replace("/");
+}
+/** The address from before the way to GitHub. */
+function wayBack() {
+  try {
+    const to = sessionStorage.getItem(WAY);
+    sessionStorage.removeItem(WAY);
+    if (to && !location.hash) history.replaceState(null, "", to);
+  } catch {
+    // The browser may have disabled storage.
+  }
+}
+
 export function start() {
+  wayBack();
   asked = location.hash;
-  const first = location.hash.slice(1).split("/")[0];
-  const view = first === "status" ? first : VIEWS.find((v) => v.id === first)?.id;
+  const view = viewOf(location.hash.slice(1).split("/")[0]);
   if (view) set({ view });
   // It doesn't say who ignores an order.
   forgetCache("lines-world-3");
@@ -314,7 +368,11 @@ export function start() {
       alive = Date.now();
       feed.beat(e.data);
     });
-    es.onerror = () => set({ link: s.link === "signed-out" || s.link === "door" ? s.link : "stale" });
+    es.onerror = () => {
+      set({ link: s.link === "signed-out" || s.link === "door" ? s.link : "stale" });
+      // The server refused. Asking says why: nobody may be signed in here any more.
+      if (es?.readyState === EventSource.CLOSED && s.link === "stale") void feed.refresh();
+    };
     es.onopen = () => {
       if (s.link !== "live") void feed.refresh();
     };

@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react";
 import { age } from "../shared/logic";
 import { back, close, get, github, go, select, set, start, useModel, useUI, VIEWS, type View, wide } from "./state";
 import { Ambient } from "./ui/Ambient";
+import { Face } from "./ui/bits";
 import { Compose, Finder } from "./ui/Dialogs";
 import { Sparks, Tracks, useSteadyTaps } from "./ui/effects";
 import { Icon } from "./ui/icons";
@@ -14,6 +15,7 @@ import { Plans } from "./views/Plans";
 import { Setup } from "./views/Setup";
 import { Status as StatusView } from "./views/Status";
 import { Time } from "./views/Time";
+import { You } from "./views/You";
 
 const VIEW: Record<View, () => React.ReactNode> = {
   now: Now,
@@ -22,6 +24,7 @@ const VIEW: Record<View, () => React.ReactNode> = {
   people: People,
   agents: Agents,
   status: StatusView,
+  you: You,
 };
 
 function keys(e: KeyboardEvent) {
@@ -134,6 +137,15 @@ function Shell() {
           <Icon n="find" />
           <span>Find or do anything</span>
           <kbd>/</kbd>
+        </button>
+        <button
+          id="you"
+          type="button"
+          aria-label={`Your page, ${m.w.me}`}
+          aria-current={view === "you" ? "page" : undefined}
+          onClick={() => go("you")}
+        >
+          <Face u={m.w.me} size={34} />
         </button>
       </header>
       <motion.main ref={main} tabIndex={-1} layoutScroll>

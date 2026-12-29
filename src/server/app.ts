@@ -2,8 +2,8 @@
 import { z } from "zod";
 import { refused } from "../dispatcher/outcome.ts";
 import { COMMIT_SHA, isActive, reviewsChanges } from "../shared/logic";
-import type { Key, Run, StatusInfo } from "../shared/types";
-import { Denied, type Role } from "./auth";
+import type { AccountInfo, Key, Run, StatusInfo } from "../shared/types";
+import { type Caller, Denied, type Role } from "./auth";
 import { Conflict, NotFound } from "./errors";
 import { canSettle, follow, followTick, fullBrief, roleOf, stillAsks } from "./follow";
 import { answered, file, json, ownPage, signedBody } from "./http";
@@ -86,6 +86,8 @@ const Body = {
       .default(null),
     plan: z.string().max(60).optional(),
   }),
+  signOut: z.object({ everywhere: z.boolean().default(false) }),
+  member: z.object({ admin: z.boolean().optional(), out: z.boolean().optional() }),
   mine: z.object({ key: z.string().max(120), text: z.string().max(8000) }),
   update: z.object({
     run: z.string(),
@@ -118,8 +120,12 @@ const Body = {
 
 export interface AppOptions {
   store: Store;
-  /** What a request may do, and in whose name: the id of an account. */
-  auth: (req: Request) => Promise<{ role: Role; user: string }>;
+  /** What a request may do, and in whose name. */
+  auth: (req: Request) => Promise<Caller>;
+  /** Lets a request come as far as the page, which has the door to sign in. What the page shows is behind that. */
+  front?: (req: Request) => Promise<unknown>;
+  /** Ends the session of this browser, or all of this person's, and returns the cookie that says so. */
+  signOut?: (req: Request, user: string, everywhere: boolean) => string;
   /** Ask GitHub now. */
   poke: () => unknown;
   /** Read an issue and everything below it now. */
@@ -131,8 +137,6 @@ export interface AppOptions {
   hooked?: (ids: string[]) => unknown;
   setup?: Setup;
   status?: () => Promise<StatusInfo>;
-  /** Browsers sign in on the page itself, so everybody may load it. What it shows stays behind the door. */
-  open?: boolean;
   pollMs?: number;
   beatMs?: number;
 }
@@ -161,7 +165,11 @@ export const ROUTES = {
   "POST /api/dispatch/update": ["agent"],
   "GET /api/world": ["user"],
   "GET /api/events": ["user"],
-  "GET /api/status": ["user"],
+  // It names private repos that Lines leaves out. With a code from the server it's there for when nobody can sign in.
+  "GET /api/status": ["admin", "setup"],
+  "GET /api/account": ["user"],
+  "POST /api/account/sign-out": ["user"],
+  "POST /api/members/:id": ["admin"],
   "POST /api/seen": ["user"],
   "POST /api/sync": ["user"],
   "POST /api/runs": ["user"],
@@ -176,7 +184,7 @@ export const ROUTES = {
   "POST /api/orders/:id": ["user"],
   "POST /api/questions/:id/answer": ["user"],
   "PUT /api/mine": ["user"],
-} as const satisfies Record<string, readonly Role[]>;
+} as const satisfies Record<string, readonly (Role | "admin")[]>;
 type Route = keyof typeof ROUTES;
 interface Call {
   /** Whoever asks. Handlers get nothing else that knows about people. */
@@ -185,6 +193,7 @@ interface Call {
   url: URL;
   /** From the address, where it has one. */
   id: string;
+  still?: () => boolean;
 }
 
 const missing = () => json({ error: "Not found" }, 404);
@@ -347,6 +356,7 @@ export function createApp(o: AppOptions) {
         signal.addEventListener("abort", end, { once: true });
       });
       if (signal.aborted) return { org, jobs: [], watch: [] };
+      if (my.out) throw new Denied("This account can't use Lines any more", 403);
       my.withdrawWakes();
       list = jobs(my, clientVersion);
     }
@@ -385,7 +395,8 @@ export function createApp(o: AppOptions) {
   const reviewRound = (r: Run, head?: string): Run["reviewRound"] =>
     head && reviewsChanges(r) ? { head: head.toLowerCase(), from: new Date().toISOString() } : undefined;
 
-  function events(my: Person, signal: AbortSignal) {
+  /** `still`: whoever opened it is still signed in. */
+  function events(my: Person, signal: AbortSignal, still = () => true) {
     const enc = new TextEncoder();
     let stop = () => {};
     const body = new ReadableStream<Uint8Array>({
@@ -395,6 +406,8 @@ export function createApp(o: AppOptions) {
           return;
         }
         const say = (s: string) => {
+          // The page asks again then, and gets to the door.
+          if (!still()) return abort();
           try {
             c.enqueue(enc.encode(s));
           } catch {
@@ -412,10 +425,14 @@ export function createApp(o: AppOptions) {
           clearInterval(t);
           signal.removeEventListener("abort", abort);
         };
-        const abort = () => {
+        function abort() {
           stop();
-          c.close();
-        };
+          try {
+            c.close();
+          } catch {
+            // It was closed already.
+          }
+        }
         signal.addEventListener("abort", abort, { once: true });
         tell();
         beat();
@@ -595,6 +612,9 @@ export function createApp(o: AppOptions) {
     return json(my.addTask({ ...b, plan, assignee, gates: [], message: null, origin: "person", run: null }), 201);
   }
 
+  /** Says nothing about people, so it needs nobody. */
+  const status = async () => (o.status ? json(await o.status()) : missing());
+
   const handlers: Record<Route, (c: Call) => Response | Promise<Response>> = {
     "GET /api/widget": ({ my }) => json(my.model().widget()),
     "POST /mcp": ({ my, req }) => handleMcp(my, req, o),
@@ -607,8 +627,18 @@ export function createApp(o: AppOptions) {
     "POST /api/dispatch/sent": ({ my, req }) => sent(my, req),
     "POST /api/dispatch/update": ({ my, req }) => update(my, req),
     "GET /api/world": world,
-    "GET /api/events": ({ my, req }) => events(my, req.signal),
-    "GET /api/status": async () => (o.status ? json(await o.status()) : missing()),
+    "GET /api/events": ({ my, req, still }) => events(my, req.signal, still),
+    "GET /api/status": status,
+    "GET /api/account": ({ my }) => json({ signOut: !!o.signOut, members: my.admin ? store.members() : null } satisfies AccountInfo),
+    "POST /api/account/sign-out": async ({ my, req }) => {
+      const { everywhere } = await read(req, Body.signOut);
+      if (!o.signOut) throw new Conflict("Nobody has to sign in here");
+      return json({ ok: true }, 200, { "set-cookie": o.signOut(req, my.id, everywhere) });
+    },
+    "POST /api/members/:id": async ({ my, req, id }) => {
+      store.change(my, id, await read(req, Body.member));
+      return json({ ok: true });
+    },
     "POST /api/seen": ({ my }) => {
       my.seen();
       return json({ ok: true });
@@ -642,7 +672,7 @@ export function createApp(o: AppOptions) {
   function routeOf(req: Request, { pathname }: URL): { route: Route | null; id: string } {
     // It answers every other method itself.
     if (pathname === "/mcp") return { route: "POST /mcp", id: "" };
-    const m = /^(\/api\/(?:runs|tasks|questions|orders)\/)([\w-]+)((?:\/\w+)?)$/.exec(pathname);
+    const m = /^(\/api\/(?:runs|tasks|questions|orders|members)\/)([\w-]+)((?:\/\w+)?)$/.exec(pathname);
     const at = `${req.method} ${m ? `${m[1]}:id${m[3]}` : pathname}`;
     return { route: Object.hasOwn(ROUTES, at) ? (at as Route) : null, id: m?.[2] ?? "" };
   }
@@ -655,16 +685,24 @@ export function createApp(o: AppOptions) {
 
     const setup = await o.setup?.route(req, url);
     if (setup) return setup;
-    const page = req.method === "GET" && !/^\/(api|mcp)\b/.test(url.pathname);
-    if (o.open && page) return file(o.dist, url.pathname);
+    if (req.method === "GET" && !/^\/(api|mcp)\b/.test(url.pathname)) {
+      await o.front?.(req);
+      return file(o.dist, url.pathname);
+    }
 
-    const { role, user } = await o.auth(req);
+    const { role, user, still } = await o.auth(req);
     const { route, id } = routeOf(req, url);
-    const may: readonly Role[] = route ? ROUTES[route] : url.pathname.startsWith("/api/dispatch/") ? ["agent"] : ["user"];
-    if (!may.includes(role)) throw new Denied("This token can't do that", 403);
+    const may: readonly (Role | "admin")[] = route ? ROUTES[route] : url.pathname.startsWith("/api/dispatch/") ? ["agent"] : ["user"];
+    if (role === "setup") {
+      // Nobody knows who this is, so there is no `Person` for them.
+      if (route === "GET /api/status") return status();
+      throw new Denied("This browser isn't signed in", 401, true);
+    }
+    const my = store.as(user);
+    if (!may.includes(role) && !(role === "user" && my.admin && may.includes("admin")))
+      throw new Denied(role === "user" && may.includes("admin") ? "Only an admin can do that" : "This token can't do that", 403);
     if (role === "user" && req.method !== "GET") ownPage(req);
-    if (route) return handlers[route]({ my: store.as(user), req, url, id });
-    return page ? file(o.dist, url.pathname) : missing();
+    return route ? handlers[route]({ my, req, url, id, still }) : missing();
   }
 
   return (req: Request): Promise<Response> => answered(() => answer(req));

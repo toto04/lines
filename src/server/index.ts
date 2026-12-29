@@ -15,7 +15,7 @@ const { hostname, port } = Bun.serve({
 });
 if (lines.store) {
   console.log(`Lines for ${lines.store.org.name} on http://${hostname}:${port} (${lines.store.size} issues and PRs stored)`);
-  if (lines.codes) console.log("To sign in another browser, run `bun run code` in the container.");
+  if (lines.codes) console.log("If nobody can sign in, run `bun run code` in the container.");
 } else {
   console.log(`Lines on http://${hostname}:${port} isn't set up yet. Open it in a browser.`);
   if (lines.codes) console.log(`The page asks for this code: ${lines.codes.make()}`);

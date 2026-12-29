@@ -2854,6 +2854,42 @@ describe("each other's agents", () => {
     expect((await send("me")).status).toBe(201);
   });
 
+  test("somebody leaves the organization while their agent works, and the rest goes on without them", async () => {
+    const x = new Sim();
+    const anna = x.join("anna");
+    x.addIssue("web#1");
+    x.addIssue("web#2");
+    const pr = x.addPull({ author: "bruno" });
+    x.read();
+    for (const [kind, on] of [
+      ["work", "web#1"],
+      ["review", pr],
+    ])
+      expect((await x.call("POST", "/api/runs", { kind, on }, "anna")).status).toBe(201);
+    expect((await x.call("POST", "/api/runs", { kind: "work", on: "web#2" })).status).toBe(201);
+    await x.tick();
+    const todo = anna.addTask({
+      ...{ title: "Ask", why: "", detail: "", assignee: "anna", asks: null, plan: "other", from: null, gates: [] },
+      ...{ message: null, origin: "person", run: null },
+    });
+    expect(x.s.first.world().busy?.map((b) => b.on)).toEqual(["web#1", pr]);
+    x.s.leave(anna.id, "left");
+    expect(anna.activeRuns()).toEqual([]);
+    expect(x.s.first.world().busy).toEqual([]);
+    // Mine still works, and I can go on with what theirs was on.
+    expect(x.s.first.activeRuns().map((r) => r.on)).toEqual(["web#2"]);
+    expect((await x.call("POST", "/api/runs", { kind: "work", on: "web#1" })).status).toBe(201);
+    // Nothing that happens on GitHub wakes an agent of theirs again.
+    x.s.saveRaw([pull(pr, { author: "bruno", requested: ["anna"], head: "bbbbbbbbbb", updated: now() })]);
+    x.read();
+    expect([anna.activeRuns(), anna.outbox().filter((o) => o.type !== "stop")]).toEqual([[], []]);
+    // Their to-do waits for an admin, who can give it back for them.
+    const t = x.s.first.getTask(todo.id);
+    expect(t.assignee).toBe("anna");
+    expect((await x.call("POST", `/api/tasks/${t.id}/free`, { from: "anna", claim: t.claim })).status).toBe(200);
+    expect(x.s.first.getTask(todo.id).assignee).toBeNull();
+  });
+
   test("the page says it before GitHub does, and doesn't offer another one", async () => {
     const x = new Sim();
     const anna = x.join("anna");

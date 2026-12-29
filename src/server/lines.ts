@@ -1,10 +1,12 @@
 /** Puts the parts together: only the setup at first, and everything else as soon as Lines knows what it's about. */
 import { createApp } from "./app";
-import { auth as authOf } from "./auth";
+import { createAuth, frontOf } from "./auth";
 import { Codes } from "./codes";
+import { Door } from "./door";
 import type { Env } from "./env";
 import { type Access, GitHubError, sourceOf, withToken } from "./github";
 import { GitHubApp } from "./github-app";
+import { checkMembers, MEMBERS_EVERY } from "./members";
 import { createSetup, setupOnly } from "./setup";
 import { statusOf } from "./status";
 import { isBlank, type Kv, openKv, Store } from "./store";
@@ -14,10 +16,15 @@ export function createLines(env: Env, dist: string) {
   /** Until Lines is set up, its small facts are all there is. Afterwards they belong to the store. */
   let facts: Kv;
   const kv: Kv = { get: (k) => facts.get(k), set: (k, v) => facts.set(k, v) };
-  const codes = env.auth === "code" ? new Codes(kv) : null;
-  const auth = authOf(env, (req) => !!codes?.signedIn(req));
+  const codes = env.auth === "off" ? null : new Codes(kv);
   const github = new GitHubApp(kv);
   let store: Store | null = null;
+  const front = frontOf(env);
+  const door = new Door(
+    () => env.url || kv.get("url") || "",
+    () => store?.sessions ?? null,
+  );
+  const auth = createAuth({ front, door, codes, store: () => store });
   let handle: (req: Request) => Promise<Response>;
   let close: () => void | Promise<void>;
   /** What to do once Lines can read GitHub. */
@@ -25,8 +32,11 @@ export function createLines(env: Env, dist: string) {
   const setup = createSetup({
     kv,
     github,
+    front,
     auth,
+    door,
     codes,
+    store: () => store,
     settings: { org: env.org, me: env.me, url: env.url, token: env.githubToken },
     connected: () => connected(),
   });
@@ -65,7 +75,14 @@ export function createLines(env: Env, dist: string) {
     connected = () => syncer.connected();
     handle = createApp({
       store: s,
-      auth: async (req) => ({ role: await auth(req), user: s.first.id }),
+      auth,
+      front,
+      signOut: codes
+        ? (req, user, everywhere) => {
+            if (everywhere) s.sessions.endAll(user);
+            return door.close(req);
+          }
+        : undefined,
       poke: () => syncer.now(),
       hooked: (ids) => syncer.soon(ids),
       look: (root) => syncer.look(root),
@@ -73,10 +90,15 @@ export function createLines(env: Env, dist: string) {
       webhookSecret: () => [github.saved?.hook ?? "", env.webhookSecret],
       setup,
       status: () => statusOf({ store: s, source, github, token: !!env.githubToken, secret: !!env.webhookSecret }),
-      open: env.auth === "code",
     });
     const stop = syncer.start();
+    const look = () => {
+      if (github.saved?.ready) checkMembers(s, github).catch((e) => console.error("members:", e instanceof Error ? e.message : e));
+    };
+    look();
+    const members = setInterval(look, MEMBERS_EVERY);
     close = async () => {
+      clearInterval(members);
       await stop();
       s.db.close();
     };
@@ -87,7 +109,7 @@ export function createLines(env: Env, dist: string) {
     const file = openKv(env.db);
     facts = file.kv;
     close = file.close;
-    handle = setupOnly(setup, github, auth, dist, env.auth !== "access");
+    handle = setupOnly(setup, github, front, dist);
     connected = () => {
       run();
       file.close();

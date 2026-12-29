@@ -62,9 +62,11 @@ const INDEXES = {
 export function createTables(db: Database) {
   db.run("CREATE TABLE IF NOT EXISTS gh(key TEXT PRIMARY KEY, json TEXT NOT NULL)");
   db.run("CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT NOT NULL)");
+  // `github`: the number of their account there, once they have signed in. `out`: why they can't use Lines any more.
   db.run(
-    "CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, login TEXT NOT NULL UNIQUE COLLATE NOCASE, admin INTEGER NOT NULL, created TEXT NOT NULL, lastSeen TEXT, awaySince TEXT)",
+    "CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, login TEXT NOT NULL UNIQUE COLLATE NOCASE, admin INTEGER NOT NULL, created TEXT NOT NULL, lastSeen TEXT, awaySince TEXT, github INTEGER, out TEXT)",
   );
+  db.run("CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY, owner TEXT NOT NULL, created TEXT NOT NULL, until TEXT NOT NULL)");
   // One for each person. `at`: when it last asked for work.
   db.run("CREATE TABLE IF NOT EXISTS boxes(owner TEXT PRIMARY KEY, name TEXT, version TEXT, at TEXT)");
   db.run("CREATE TABLE IF NOT EXISTS mine(owner TEXT NOT NULL, key TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY(owner, key))");
@@ -75,6 +77,8 @@ export function createTables(db: Database) {
 /** Only once the tables are up to date: they name columns that an older one doesn't have. */
 export function createIndexes(db: Database) {
   for (const [name, on] of Object.entries(INDEXES)) db.run(`CREATE INDEX IF NOT EXISTS ${name} ON ${on}`);
+  // One person on GitHub never gets two accounts.
+  db.run("CREATE UNIQUE INDEX IF NOT EXISTS users_github ON users(github)");
 }
 
 interface Doc {

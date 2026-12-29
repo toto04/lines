@@ -4,7 +4,7 @@ import { Dispatcher, type Lines } from "../src/dispatcher/dispatch";
 import { Refused } from "../src/dispatcher/outcome";
 import type { Threads } from "../src/dispatcher/t3";
 import { createApp, type Job } from "../src/server/app";
-import { createAuth } from "../src/server/auth";
+import { createFront } from "../src/server/auth";
 import type { Store } from "../src/server/store";
 import { rabbitTick } from "../src/server/sync";
 import type { Run, World } from "../src/shared/types";
@@ -13,10 +13,14 @@ import { dispatcher, issue, LIMITED, pull, store } from "./helpers";
 const AGENT = "agent-token-agent-token-agent";
 const WIDGET = "widget-token-widget-token-wid";
 const conf = { team: "team.example", aud: "aud-1", emails: [], agentToken: AGENT, widgetToken: WIDGET };
-function setup(s: Store, auth = createAuth({ ...conf, mode: "off" })) {
+function setup(s: Store) {
+  const front = createFront({ ...conf, mode: "off" });
   const app = createApp({
     store: s,
-    auth: async (r) => ({ role: await auth(r), user: s.first.id }),
+    auth: async (r) => {
+      const at = await front(r);
+      return { role: at === "browser" ? "user" : at, user: s.first.id };
+    },
     poke: () => {},
     look: async () => {},
     dist: "/nonexistent",
@@ -52,7 +56,7 @@ describe("who may do what", () => {
     const { publicKey, privateKey } = await generateKeyPair("RS256");
     const other = await generateKeyPair("RS256");
     const jwks = createLocalJWKSet({ keys: [{ ...(await exportJWK(publicKey)), alg: "RS256" }] });
-    const auth = createAuth({ ...conf, mode: "access", emails: ["me@example.org"] }, jwks);
+    const front = createFront({ ...conf, mode: "access", emails: ["me@example.org"] }, jwks);
     const jwt = (claims: Record<string, unknown>, o: { aud?: string; iss?: string; key?: CryptoKey; exp?: string } = {}) =>
       new SignJWT(claims)
         .setProtectedHeader({ alg: "RS256" })
@@ -62,14 +66,14 @@ describe("who may do what", () => {
         .setExpirationTime(o.exp ?? "5m")
         .sign(o.key ?? privateKey);
     const role = (token?: string, bearer?: string) =>
-      auth(
+      front(
         new Request("http://x/", {
           headers: { ...(token && { "cf-access-jwt-assertion": token }), ...(bearer && { authorization: `Bearer ${bearer}` }) },
         }),
       ).catch((e: Error) => e.message);
     const me = await jwt({ email: "Me@example.org" });
     const service = await jwt({ common_name: "abc.access" });
-    expect(await role(me)).toBe("user");
+    expect(await role(me)).toBe("browser");
     expect(await role(service, AGENT)).toBe("agent");
     expect(await role(service, WIDGET)).toBe("widget");
     expect(await role(service)).toMatch(/needs a Lines token/);

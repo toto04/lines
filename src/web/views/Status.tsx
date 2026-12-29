@@ -22,13 +22,39 @@ const Out = ({ to, children }: { to: string; children: ReactNode }) => (
 
 export function Status() {
   const m = useModel();
+  const { at, error } = m.w.sync;
+  return (
+    <>
+      <header className="plain-hero">
+        <h1>
+          <span>Status</span>
+        </h1>
+        <p className="soft">
+          {m.w.admin ? `How Lines reads ${m.w.org} on GitHub, and what is in the way.` : `Lines reads ${m.w.org} on GitHub every minute.`}
+        </p>
+      </header>
+      {m.w.admin ? (
+        // Every read of GitHub gives the page a new time, and then the rest may be different too.
+        <Details org={m.w.org} now={m.now} fresh={`${at} ${error}`} />
+      ) : (
+        <dl className="vitals glass card">
+          <Fact name="Last read" bad={!!error}>
+            {at ? age(at, m.now) : "Not yet"}
+            <small>{error ?? "Everything is fine."}</small>
+          </Fact>
+        </dl>
+      )}
+    </>
+  );
+}
+
+/** Also without a world to look at: whoever has a code from the server sees it when nobody can sign in. */
+export function Details({ org, now, fresh }: { org: string; now: number; fresh: string }) {
   const [s, setS] = useState<StatusInfo | null>(null);
   const [failed, setFailed] = useState(false);
   const [problem, setProblem] = useState<string>();
   const [busy, setBusy] = useState(false);
-  // Every read of GitHub gives the page a new time, and then the rest may be different too.
-  const { at, error } = m.w.sync;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: they are the reason to ask again
+  // biome-ignore lint/correctness/useExhaustiveDependencies: it's the reason to ask again
   useEffect(() => {
     let gone = false;
     // What went wrong on the way back from GitHub is said once, here.
@@ -48,7 +74,7 @@ export function Status() {
     return () => {
       gone = true;
     };
-  }, [at, error]);
+  }, [fresh]);
 
   const connect = async () => {
     setBusy(true);
@@ -57,12 +83,6 @@ export function Status() {
   };
   return (
     <>
-      <header className="plain-hero">
-        <h1>
-          <span>Status</span>
-        </h1>
-        <p className="soft">How Lines reads {m.w.org} on GitHub, and what is in the way.</p>
-      </header>
       {problem && (
         <p className="note warn" role="alert">
           {problem}
@@ -80,11 +100,11 @@ export function Status() {
             ))}
           <dl className="vitals glass card">
             <Fact name="Last read" bad={!!s.read.error}>
-              {s.read.at ? age(s.read.at, m.now) : "Not yet"}
+              {s.read.at ? age(s.read.at, now) : "Not yet"}
               {s.read.error && <small>{s.read.error}</small>}
             </Fact>
             <Fact name="Last webhook" bad={s.hooks.on && !!s.hooks.problem}>
-              {s.hooks.at ? age(s.hooks.at, m.now) : s.hooks.on ? "None yet" : "Off"}
+              {s.hooks.at ? age(s.hooks.at, now) : s.hooks.on ? "None yet" : "Off"}
               <small>{s.hooks.problem ?? (s.hooks.on ? "Changes show up at once." : "Changes show up within a minute.")}</small>
             </Fact>
             <Fact name="Points left this hour" bad={!!s.quota && s.quota.left < 300}>
@@ -92,7 +112,7 @@ export function Status() {
               <small>{s.by === "app" ? "Only Lines uses these." : "Everything that uses your GitHub account shares these."}</small>
             </Fact>
             <Fact name="Everything read again">
-              {s.read.full ? age(s.read.full, m.now) : "Not yet"}
+              {s.read.full ? age(s.read.full, now) : "Not yet"}
               <small>Once a day, to find what was deleted or moved.</small>
             </Fact>
           </dl>
@@ -103,7 +123,7 @@ export function Status() {
                   <p>
                     {s.by === "app" ? (
                       <>
-                        The GitHub App <b>{s.app.name}</b> isn’t installed on {m.w.org} any more.
+                        The GitHub App <b>{s.app.name}</b> isn’t installed on {org} any more.
                       </>
                     ) : (
                       <>
@@ -148,7 +168,7 @@ export function Status() {
                       <Icon n="out" />
                     </button>
                   </div>
-                  <p className="soft">You have to be signed in to GitHub as an owner of {m.w.org}.</p>
+                  <p className="soft">You have to be signed in to GitHub as an owner of {org}.</p>
                 </>
               )}
             </div>

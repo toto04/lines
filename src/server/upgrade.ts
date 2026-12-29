@@ -159,8 +159,16 @@ const ignores: Step = (db, h) => {
   }
 };
 
+/** Until version 5, whoever got in was the first person. A code from the log signed a browser in, which it doesn't any more. */
+const accounts: Step = (db) => {
+  for (const column of ["github INTEGER", "out TEXT"])
+    if (!db.query("SELECT 1 FROM pragma_table_info('users') WHERE name=?").get(column.split(" ")[0] as string))
+      db.run(`ALTER TABLE users ADD COLUMN ${column}`);
+  db.run("DELETE FROM kv WHERE k='sessions'");
+};
+
 /** Only ever add to the end. */
-const STEPS: Step[] = [names, owners, todos, ignores];
+const STEPS: Step[] = [names, owners, todos, ignores, accounts];
 
 /** The step this file is at. A new one has everything already. */
 function stepOf(db: Database, path: string): number {

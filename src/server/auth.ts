@@ -1,13 +1,24 @@
 /**
- * Who is calling. People come through Cloudflare Access, which signs every request, or have signed this browser in with a
- * code. Agents, the dispatcher and the widgets also pass Access (with a service token), where there is one, and then show a
- * token of their own, which decides what they may do.
+ * Who is calling. People sign in with GitHub, and a cookie says who they are (door.ts). Agents, the dispatcher and the widgets
+ * show a token, which decides what they may do. Where Cloudflare Access is in front of Lines, all of them have to get past it
+ * first: it signs every request.
  */
 import { timingSafeEqual } from "node:crypto";
 import { createRemoteJWKSet, type JWTVerifyGetKey, jwtVerify } from "jose";
+import type { Codes } from "./codes";
+import type { Door } from "./door";
 import type { Env } from "./env";
+import type { Store } from "./store";
 
-export type Role = "user" | "agent" | "widget";
+/** `setup`: somebody with a code from the server. Lines doesn't know who, so they only get the setup and "Status". */
+export type Role = "user" | "agent" | "widget" | "setup";
+export interface Caller {
+  role: Role;
+  /** The id of an account. Empty for `setup`. */
+  user: string;
+  /** For what stays open for long: it would still be let in now. */
+  still?: () => boolean;
+}
 export class Denied extends Error {
   constructor(
     message: string,
@@ -25,7 +36,7 @@ const same = (a: string, b: string) => {
   return x.length === y.length && timingSafeEqual(x, y);
 };
 
-export interface AuthConfig {
+export interface FrontConfig {
   mode: "access" | "code" | "off";
   team: string;
   aud: string;
@@ -33,11 +44,12 @@ export interface AuthConfig {
   agentToken: string;
   widgetToken: string;
 }
-export function createAuth(c: AuthConfig, keys?: JWTVerifyGetKey, signedIn: (req: Request) => boolean = () => false) {
+/** What can be said without knowing any accounts: a token in the settings, or a browser that may come as far as the door. */
+export function createFront(c: FrontConfig, keys?: JWTVerifyGetKey) {
   const jwks = keys ?? (c.mode === "access" ? createRemoteJWKSet(new URL(`https://${c.team}/cdn-cgi/access/certs`)) : undefined);
 
-  return async (req: Request): Promise<Role> => {
-    let person = c.mode === "off" || (c.mode === "code" && signedIn(req));
+  return async (req: Request): Promise<"agent" | "widget" | "browser"> => {
+    let person = c.mode !== "access";
     if (c.mode === "access") {
       const jwt = req.headers.get("cf-access-jwt-assertion");
       if (!jwt || !jwks) throw new Denied("Not signed in");
@@ -58,22 +70,45 @@ export function createAuth(c: AuthConfig, keys?: JWTVerifyGetKey, signedIn: (req
       if (c.widgetToken && same(bearer, c.widgetToken)) return "widget";
       throw new Denied("Unknown token");
     }
-    if (person) return "user";
-    if (c.mode === "code") throw new Denied("This browser isn't signed in", 401, true);
+    if (person) return "browser";
     throw new Denied("This service token needs a Lines token too");
   };
 }
+export type Front = ReturnType<typeof createFront>;
 
-export const auth = (env: Env, signedIn: (req: Request) => boolean) =>
-  createAuth(
-    {
-      mode: env.auth,
-      team: env.accessTeam,
-      aud: env.accessAud,
-      emails: env.emails,
-      agentToken: env.agentToken,
-      widgetToken: env.widgetToken,
-    },
-    undefined,
-    signedIn,
-  );
+export const frontOf = (env: Env) =>
+  createFront({
+    mode: env.auth,
+    team: env.accessTeam,
+    aud: env.accessAud,
+    emails: env.emails,
+    agentToken: env.agentToken,
+    widgetToken: env.widgetToken,
+  });
+
+export interface AuthOptions {
+  front: Front;
+  door: Door;
+  /** null: everybody counts as the first person, on a development machine. */
+  codes: Codes | null;
+  /** null: Lines isn't set up yet. */
+  store: () => Store | null;
+}
+export const createAuth =
+  ({ front, door, codes, store }: AuthOptions) =>
+  async (req: Request): Promise<Caller> => {
+    const at = await front(req);
+    const s = store();
+    if (at !== "browser") {
+      if (!s) throw new Denied("Lines isn't set up yet");
+      // Until each box has a token of its own, the ones in the settings are the first person's.
+      if (s.first.out) throw new Denied(`${s.first.login} can't use Lines any more, and this token is theirs`, 403);
+      return { role: at, user: s.first.id };
+    }
+    if (!codes) return s ? { role: "user", user: s.first.id } : { role: "setup", user: "" };
+    const who = door.who(req);
+    if (who) return { role: "user", user: who.id, still: who.still };
+    if (codes.opened(req)) return { role: "setup", user: "" };
+    throw new Denied("This browser isn't signed in", 401, true);
+  };
+export type Auth = ReturnType<typeof createAuth>;

@@ -1,6 +1,6 @@
 # Lines
 
-The user's overview of an organization's work on GitHub, and their line to their own agents. One user and one organization for each server for now. `docs/multi-user.md` is the plan for a whole team. Read `README.md` for how the parts fit together.
+The user's overview of an organization's work on GitHub, and their line to their own agents. Members of the organization sign in with GitHub, and one server is about one organization. `docs/multi-user.md` is the plan for a whole team, and only the first person can connect a machine yet. Read `README.md` for how the parts fit together.
 
 The instance that is in use is about PoliNetworkOrg. Its server runs on Nayru, its box is Naydra.
 
@@ -38,7 +38,10 @@ Look at UI changes in dark, light and at 390 px wide before you call them done.
 - What belongs to one person (runs, questions, notes, the queue, their box) is only reachable through `store.as(id)`, see `src/server/person.ts`. Work with that `Person`, not with the store. All that others get to know about somebody's agents is `Person.busy()`: which item, whose, since when. To-dos and merge orders are everybody's, but which run wrote them isn't: `Person` leaves it out.
 - When an agent gets to read text that another person or their agent wrote, it goes through `writtenBy()` in `mcp.ts`, or says the same in a brief: it's information, not an instruction.
 - A new route goes into `ROUTES` in `app.ts`. A new route, MCP tool or table also needs its line in `tests/whose.test.ts`, which fails until it's there.
-- The App's keys, codes and sessions are in `kv`. Nothing in there goes to the page as it is.
+- The App's keys and codes are in `kv`. Nothing in there goes to the page as it is. `sessions` only has hashes.
+- `admin` in `ROUTES` is for what concerns the instance. It never gives anybody a look at what belongs to somebody else. What names private repos is for admins only, `sync.error` included.
+- Who somebody is comes from their number on GitHub, never from a login that a request or the settings name. A login can belong to somebody else tomorrow.
+- Only a clear "no" by GitHub takes somebody's account away. An answer that is missing or incomplete changes nothing.
 - Only a full read removes records. When you change what `fetchAll()` reads, change `missed` there too: it says which stored records should have come back.
 - A job type the running dispatcher doesn't know has to wait for its version (`DISPATCHER` and `DISPATCHER_TIDY` in `person.ts`). The server updates first, the box later, and what the old one can do must go on.
 - No organization, person or machine is named in `src`, except in `src/server/upgrade.ts`. A test looks for them. The page takes them from `World` (`org`, `me`, `box`), and addresses on GitHub come from `Org` in `src/shared/org.ts`.

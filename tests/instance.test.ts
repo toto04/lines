@@ -85,7 +85,7 @@ describe("a database from before", () => {
     expect(w).toMatchObject({ org: "PoliNetworkOrg", me: "toto04", box: "Naydra" });
     expect(w.plans.map((p) => p.name)).toEqual(["WeBeep Sync", "Website", "Infrastructure", "Everything else"]);
     expect(s.get("fullAt")).toBe("2026-01-01T00:00:00Z");
-    expect(version(path)).toBe(4);
+    expect(version(path)).toBe(5);
   });
   test("is copied first, and only once", () => {
     const path = old([issue("web#1")]);

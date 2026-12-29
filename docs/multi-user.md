@@ -2,7 +2,7 @@
 
 The plan for taking Lines from one person's dashboard to something any GitHub organization can use. PoliNetwork is the first one, on Nayru until it has proven itself.
 
-Status: [phase 1](#1-no-names-in-the-code) and [phase 2](#2-the-github-app) run. Of [phase 3](#3-people), whose is what, the shared to-dos and each other's agents are built. The rest isn't. [How it should feel](#how-it-should-feel) is agreed, and everything else follows from it.
+Status: [phase 1](#1-no-names-in-the-code) and [phase 2](#2-the-github-app) run. Of [phase 3](#3-people), everything up to signing in is built. Tokens and the second person are next. [How it should feel](#how-it-should-feel) is agreed, and everything else follows from it.
 
 ## What Lines is, and isn't
 
@@ -139,7 +139,7 @@ GitHub ──App: reads, webhooks──▶ Lines ◀── everybody, each with 
 - **GitHub tokens of people are never kept.** Lines asks GitHub who it is and throws the token away.
 - With GitHub, a session lasts 30 days, because Lines sees by itself who has left. With OIDC it can't, so there a session lasts 12 hours and is renewed by a round trip to the provider, usually without a click. This also picks up changed permissions.
 - Somebody who loses access loses their sessions, box and tokens at the next check. What their agents were on is free again, and an admin frees their to-dos. With OIDC, where Lines can't ask in between, a box pauses when its owner hasn't signed in for 30 days.
-- Admins can remove people, free to-dos and change the settings. There are no other roles.
+- Admins can remove people, free to-dos, make others admins and change the settings. There are no other roles. Nobody can do that to themselves, so there is always an admin left.
 - An OIDC change is tried with a real sign-in before it's saved. A command inside the container makes a new setup code, in case nobody can get in.
 
 ### What is shared and what isn't
@@ -159,17 +159,17 @@ Agents' notes become private because text from one person's agent would otherwis
 
 One SQLite file, as today.
 
-| What                         | Change                                                                                               |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `users`                      | new: an id of its own, login, admin, away times. GitHub number, OIDC subject, last confirmed: in 3.4 |
-| `sessions`, `tokens`         | new: hashes only. A token belongs to a person and is for a box, a widget or an agent elsewhere       |
-| `boxes`                      | new: owner, name, version, last seen, repos. Takes over `dispatcherAt` and `dispatcherV`             |
-| `runs`, `questions`, `notes` | get `owner`, and so does the queue for the box (`outbox`)                                            |
-| `mine`                       | key becomes person and item                                                                          |
-| `tasks`                      | `who` becomes `assignee` (a login or nobody) and `asks` ("Direttivo", or nobody). `by`: who wrote it |
-| `orders`                     | `runs` stays on the server. `ignored` says who                                                       |
-| `plans`                      | stays as it is. Layout and names of plans from before phase 1 are in `kv`                            |
-| `kv`                         | settings, and the App's keys                                                                         |
+| What                         | Change                                                                                                                                          |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `users`                      | new: an id of its own, login, admin, away times. GitHub number, and why they can't use Lines any more. OIDC subject, last confirmed: in phase 6 |
+| `sessions`, `tokens`         | new: hashes only. A token (3.5) belongs to a person and is for a box, a widget or an agent elsewhere                                            |
+| `boxes`                      | new: owner, name, version, last seen, repos. Takes over `dispatcherAt` and `dispatcherV`                                                        |
+| `runs`, `questions`, `notes` | get `owner`, and so does the queue for the box (`outbox`)                                                                                       |
+| `mine`                       | key becomes person and item                                                                                                                     |
+| `tasks`                      | `who` becomes `assignee` (a login or nobody) and `asks` ("Direttivo", or nobody). `by`: who wrote it                                            |
+| `orders`                     | `runs` stays on the server. `ignored` says who                                                                                                  |
+| `plans`                      | stays as it is. Layout and names of plans from before phase 1 are in `kv`                                                                       |
+| `kv`                         | settings, and the App's keys                                                                                                                    |
 
 - `who` means two things today: who does it, and who has to answer. They have to be apart before anybody can take a to-do.
 - Everything that exists goes to `LINES_ME` when the file is upgraded.
@@ -279,11 +279,13 @@ Still behind Cloudflare Access. The data comes first and the sign-in last, so no
 
 **3.4 Signing in.**
 
-- [ ] Accounts, sessions and GitHub sign-in through the App, which has the address for it already. Each browser has its own way there and back. In the setup there is only one for all.
-- [ ] Your face at the top right leads to your own page: sign out, tokens and, for admins, people.
-- [ ] "Status" is for admins, because it names private repos that Lines leaves out. Everybody else sees when Lines last read GitHub, and if something is wrong.
-- [ ] The setup code only opens the setup and "Status", for when nobody can sign in. Whoever sets up a new Lines gets the first account.
-- [ ] The copy for offline use is deleted when you sign out or somebody else signs in.
+- [x] Accounts, sessions and GitHub sign-in through the App, which has the address for it already. Each browser has its own way there and back. In the setup there is only one for all.
+- [x] Your face at the top right leads to your own page: sign out and, for admins, who has an account. They can remove somebody, let them back in, and make others admins. Tokens come in 3.5.
+- [x] "Status" is for admins, because it names private repos that Lines leaves out. Everybody else sees when Lines last read GitHub, and if something is wrong.
+- [x] The setup code only opens the setup and "Status", for when nobody can sign in. Whoever sets up a new Lines gets the first account, and whoever signs in after typing a code is an admin: they run the server.
+- [x] The copy for offline use is deleted when you sign out or somebody else signs in.
+- [x] Every hour, whoever isn't in the organization any more loses sessions and box, and their agents' work is free.
+- [ ] A try on an iPhone's home screen, see [below](#still-to-try-out).
 
 **3.5 Tokens.**
 
@@ -374,6 +376,9 @@ We don't build these now. We only avoid making them hard.
 - The App can read a pull request's last commit and its checks without access to code, in public repos.
 - The App can list the organization's members, with their numbers and who is an owner. It costs one point.
 - [Only members of the organization](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/making-a-github-app-public-or-private) can sign in with its private App.
+
+- The App can ask if one person is a member, and who has a number: 404 is a clear no. So nobody loses Lines because a list was incomplete.
+- `LINES_ME` only counts until that person signs in. After that their number on GitHub says who they are, so a login that somebody else takes over opens nothing.
 
 ## Still to try out
 

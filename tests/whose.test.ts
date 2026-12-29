@@ -41,6 +41,10 @@ function as(s: Store, my: Person) {
     webhookSecret: "",
     pollMs: 1,
     // Without an App and a token it asks GitHub nothing.
+    signOut: (_, user, everywhere) => {
+      if (everywhere) s.sessions.endAll(user);
+      return "gone=1";
+    },
     status: () => statusOf({ store: s, source, github: new GitHubApp(s), token: false, secret: false }),
   });
   const ask = async (path: string, o: Send = {}) => {
@@ -155,6 +159,7 @@ function two() {
     ...{ run: `${MARK}-works`, thread: `${MARK}-thread`, type: "say", text: `${MARK} message` },
   });
   marco.note("web#1", `${MARK} my own words`);
+  s.sessions.make(marco.id);
   marco.heard("5", Date.now(), { name: `${MARK} box` });
   marco.seen(Date.parse("2001-02-03T04:05:06Z"));
   marco.seen();
@@ -169,7 +174,7 @@ function two() {
 }
 /** All rows that belong to somebody. */
 const rows = (s: Store, my: Person) =>
-  [...OWNED, "mine", "boxes"]
+  [...OWNED, "mine", "boxes", "sessions"]
     .map((t) => s.db.query(`SELECT * FROM ${t} WHERE owner=?`).all(my.id))
     .concat([s.db.query("SELECT * FROM users WHERE id=?").all(my.id)]);
 /** The time that Marco was away counts as private too. */
@@ -210,7 +215,11 @@ describe("what one person has", () => {
         ]),
       "GET /api/world": () => [["/api/world"]],
       "GET /api/events": () => [["/api/events"]],
-      "GET /api/status": () => [["/api/status"]],
+      // Both are for admins. The next test looks at what one of those gets.
+      "GET /api/status": () => [],
+      "POST /api/members/:id": () => [],
+      "GET /api/account": () => [["/api/account"]],
+      "POST /api/account/sign-out": () => [false, true].map((everywhere) => ["/api/account/sign-out", { body: { everywhere } }]),
       "POST /api/seen": () => [["/api/seen", { method: "POST" }]],
       "POST /api/sync": () => [["/api/sync", { method: "POST" }]],
       // The same issue and pull requests that Marco's agents are on.
@@ -255,6 +264,31 @@ describe("what one person has", () => {
     // What she did is hers alone.
     expect(x.anna.world().mine).toEqual({ "web#1": "My words" });
     expect(x.marco.world().runs.some((r) => r.title === "Hello")).toBe(false);
+  });
+
+  test("stays theirs for an admin too, who only gets to know who has an account", async () => {
+    const x = two();
+    const bruno = x.s.addUser("bruno");
+    const before = rows(x.s, x.marco);
+    for (const [path, o] of [
+      ["/api/status"],
+      [`/api/members/${bruno.id}`, { body: { out: true } }],
+      [`/api/members/${x.marco.id}`, { body: { admin: false } }],
+      [`/api/members/${x.anna.id}`, { body: { admin: true } }],
+    ] as [string, Send?][])
+      expect([path, (await x.hers.ask(path, o)).status]).toEqual([path, 403]);
+    expect(rows(x.s, x.marco)).toEqual(before);
+    expect(JSON.parse((await x.hers.ask("/api/account")).text)).toEqual({ signOut: true, members: null });
+
+    x.s.change(x.marco, x.anna.id, { admin: true });
+    for (const path of ["/api/status", "/api/account", "/api/world"]) {
+      const got = await x.hers.ask(path);
+      expect([path, got.status, leaks(got.text)]).toEqual([path, 200, false]);
+    }
+    const { members } = JSON.parse((await x.hers.ask("/api/account")).text) as { members: object[] };
+    expect(members).toHaveLength(3);
+    for (const m of members) expect(Object.keys(m).sort()).toEqual(["admin", "created", "id", "login", "out"]);
+    expect(rows(x.s, x.marco)).toEqual(before);
   });
 
   test("never reaches anybody else's agent, and can't be touched by one", async () => {
@@ -303,7 +337,7 @@ describe("what one person has", () => {
     const tables = (s.db.query("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]).map((t) => t.name);
     const owned = tables.filter((t) => s.db.query("SELECT 1 FROM pragma_table_info(?) WHERE name='owner'").get(t));
     // A table that loses its owner, or gets one, is a decision.
-    expect(owned.sort()).toEqual(["boxes", "mine", "notes", "outbox", "questions", "runs"]);
+    expect(owned.sort()).toEqual(["boxes", "mine", "notes", "outbox", "questions", "runs", "sessions"]);
     // `users` has everybody, and a person only reads their own row. `kv` has the settings and the App's keys.
     expect(tables.filter((t) => !owned.includes(t)).sort()).toEqual(["gh", "kv", "orders", "plans", "tasks", "users"]);
   });
@@ -666,7 +700,7 @@ describe("a database from when there was only one person", () => {
       const saved = (s.db.query("SELECT json FROM orders ORDER BY id").all() as { json: string }[]).map((r) => JSON.parse(r.json));
       const { ignored: _, ...followed } = no as typeof no & { ignored: boolean };
       expect(saved).toEqual([{ ...yes, ignored: "me" }, followed, never]);
-      expect(s.db.query("PRAGMA user_version").get()).toEqual({ user_version: 4 });
+      expect(s.db.query("PRAGMA user_version").get()).toEqual({ user_version: 5 });
       s.db.close();
     }
     expect(readdirSync(dir)).toContain("three.sqlite.v3");

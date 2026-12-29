@@ -223,7 +223,7 @@ export class Syncer {
 
 /** Moves everybody's runs along. The queue and all limits are each person's own, and so is what goes wrong. */
 function tick(store: Store) {
-  for (const my of store.everybody())
+  for (const my of store.everybody().filter((p) => !p.out))
     try {
       rabbitTick(my);
       followTick(my);

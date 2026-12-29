@@ -6,10 +6,11 @@ import { Database } from "bun:sqlite";
 import { chmodSync, existsSync, mkdirSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import { finder, type Org, orgOf } from "../shared/org";
-import type { Key, MergeOrder, PlanSetup, Task, World } from "../shared/types";
+import type { Key, Member, MergeOrder, PlanSetup, Task, World } from "../shared/types";
 import { afterIn, derive, reviewers } from "./derive";
 import { createIndexes, createTables, Docs, newId, now, type Shared } from "./docs";
-import { NotFound } from "./errors";
+import { Sessions } from "./door";
+import { Conflict, NotFound } from "./errors";
 import { type Layout, NO_LAYOUT } from "./layout";
 import { Person } from "./person";
 import { links, type Raw, rawKey, tidy } from "./raw";
@@ -65,12 +66,26 @@ export function openKv(path: string): { kv: Kv; close: () => void } {
   return { kv: kvOf(db), close: () => db.close() };
 }
 
-interface Account {
+/** `left`: they aren't in the organization any more. `removed`: an admin did it. */
+export type Out = "left" | "removed";
+export interface Account {
   id: string;
   login: string;
   /** 0 or 1. */
   admin: number;
+  created: string;
+  /** Their number on GitHub, which stays when the login changes. null: they haven't signed in yet. */
+  github: number | null;
+  /** Why they can't use Lines any more. */
+  out: Out | null;
 }
+/** Somebody on GitHub, as GitHub itself says. */
+export interface Someone {
+  id: number;
+  login: string;
+}
+const ACCOUNTS = "SELECT id, login, admin, created, github, out FROM users ORDER BY created, rowid";
+const sameLogin = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 export class Store {
   readonly db: Database;
@@ -79,7 +94,9 @@ export class Store {
   private stamps = new Map<string, string>();
   private linked = new Map<string, string>();
   private shared: Docs<Shared>;
+  private accounts = new Map<string, Account>();
   private persons = new Map<string, Person>();
+  readonly sessions: Sessions;
   /** Who may set agents in motion, and can be asked for a review: see `Talk`. */
   private people: string[] = [];
   private derived: (ReturnType<typeof derive> & ReturnType<typeof reviewers> & { tied: Set<Key> }) | null = null;
@@ -90,10 +107,7 @@ export class Store {
   sync: World["sync"] = { at: null, error: null, busy: false };
 
   readonly org: Org;
-  /**
-   * Whose Lines this is. Until there are accounts, everybody who gets in is taken for them, and so are the tokens in the
-   * settings.
-   */
+  /** Whose Lines this was first. The tokens in the settings are theirs, until every box and widget has its own. */
   readonly first: Person;
 
   /** The settings only have to be there the first time. After that the database knows. */
@@ -101,6 +115,7 @@ export class Store {
     this.db = openFile(path);
     this.kv = kvOf(this.db);
     this.shared = new Docs<Shared>(this.db, null);
+    this.sessions = new Sessions(this.db);
     // All of it or nothing: a start with a wrong setting must not leave that setting in the file.
     const { org, me } = upgrade(
       this.db,
@@ -117,8 +132,7 @@ export class Store {
     // Only now, because this changes the file too, and one from a newer Lines has to stay as it is.
     this.db.run("PRAGMA journal_mode=WAL");
     this.org = orgOf(org);
-    const users = this.db.query("SELECT id, login, admin FROM users ORDER BY created, rowid").all() as Account[];
-    for (const u of users) this.add(u);
+    for (const u of this.db.query(ACCOUNTS).all() as Account[]) this.add(u);
     this.first = this.as(me);
     for (const r of this.db.query("SELECT json FROM gh").all() as { json: string }[]) {
       const raw = tidy(JSON.parse(r.json) as Raw);
@@ -140,21 +154,34 @@ export class Store {
     if (asked && asked !== saved) this.set("org", asked);
     return asked || (saved as string);
   }
-  /** The id of the first person. Another login in the settings is still the same person: people can change it on GitHub. */
+  /**
+   * The id of the first person. Another login in the settings is still the same person: people can change it on GitHub. Once
+   * they have signed in, GitHub is the one that says so, and the settings can't make somebody else out of them.
+   */
   private whose(asked = ""): string {
+    const all = this.db.query(ACCOUNTS).all() as Account[];
+    const known = all.find((x) => x.id === this.get("first"));
+    if (known?.github) return known.id;
     const login = asked || this.get("me");
     if (!login) throw new Error("LINES_ME is not set. It's your GitHub login: Lines shows what waits for that person.");
+    const u = all.find((x) => sameLogin(x.login, login)) ?? all[0] ?? this.insert(login, true);
+    this.set("first", u.id);
     this.set("me", login);
-    const u = (this.db.query("SELECT id, login FROM users WHERE login=?").get(login) ??
-      this.db.query("SELECT id, login FROM users ORDER BY created, rowid LIMIT 1").get() ??
-      this.insert(login, true)) as Account;
     if (u.login !== login) this.rename(u, login);
     return u.id;
   }
-  /** To-dos and orders name people by their login, as GitHub does. */
+  /** To-dos, orders and the team name people by their login, as GitHub does. */
   private rename(u: Account, login: string) {
-    const now = (x: string) => (x === u.login ? login : x);
+    // Somebody else had this login before and has another one now, which Lines doesn't know yet.
+    const before = (this.db.query(ACCOUNTS).all() as Account[]).find((x) => x.id !== u.id && sameLogin(x.login, login));
+    if (before) this.rename(this.accounts.get(before.id) ?? before, `${before.login}-${before.github ?? before.id}`);
+    const was = u.login;
+    const now = (x: string) => (x === was ? login : x);
     this.db.query("UPDATE users SET login=? WHERE id=?").run(login, u.id);
+    u.login = login;
+    if (this.get("first") === u.id) this.set("me", login);
+    const team = this.get("team");
+    if (team) this.setTeam((JSON.parse(team) as string[]).map(now));
     for (const t of this.shared.where<Task>("tasks", "TRUE"))
       this.shared.put("tasks", {
         ...t,
@@ -168,12 +195,13 @@ export class Store {
 
   /* People */
   private insert(login: string, admin: boolean): Account {
-    const u = { id: newId("u"), login, admin: Number(admin) };
-    this.db.query("INSERT INTO users(id,login,admin,created) VALUES(?,?,?,?)").run(u.id, u.login, u.admin, now());
+    const u: Account = { id: newId("u"), login, admin: Number(admin), created: now(), github: null, out: null };
+    this.db.query("INSERT INTO users(id,login,admin,created) VALUES(?,?,?,?)").run(u.id, u.login, u.admin, u.created);
     return u;
   }
   private add(u: Account): Person {
-    const p = new Person(this, this.db, u.id, u.login, !!u.admin);
+    const p = new Person(this, this.db, u);
+    this.accounts.set(u.id, u);
     this.persons.set(u.id, p);
     return p;
   }
@@ -183,6 +211,78 @@ export class Store {
     this.changed();
     return p;
   }
+  /**
+   * Somebody has signed in. `trusted`: they also have a code from the server, so they run it, and nothing can keep them out.
+   * null: an admin has removed them.
+   */
+  arrive({ id, login }: Someone, trusted: boolean): Person | null {
+    const all = [...this.accounts.values()];
+    // Only the first person can be here without a number: they are older than signing in.
+    const known = all.find((x) => x.github === id) ?? all.find((x) => x.github === null && sameLogin(x.login, login));
+    if (known?.out === "removed" && !trusted) return null;
+    this.db.transaction(() => {
+      let u = known;
+      if (!u) {
+        // Under a name that nobody else can have, because somebody may still have this one here.
+        u = this.insert(`new-${id}`, false);
+        this.add(u);
+      }
+      if (u.login !== login) this.rename(u, login);
+      const now = { github: id, out: null, admin: trusted ? 1 : u.admin };
+      this.db.query("UPDATE users SET github=?, out=NULL, admin=? WHERE id=?").run(now.github, now.admin, u.id);
+      Object.assign(u, now);
+    })();
+    this.changed();
+    return this.persons.get([...this.accounts.values()].find((x) => x.github === id)?.id ?? "") ?? null;
+  }
+  /** GitHub has another login for them now. */
+  renamed(id: string, login: string) {
+    const u = this.accounts.get(id);
+    if (!u || u.login === login) return;
+    this.db.transaction(() => this.rename(u, login))();
+    this.changed();
+  }
+  /**
+   * They can't use Lines any more: nobody is signed in as them, their box gets nothing, and what their agents were on is free.
+   * Whom an admin removes isn't one any more either, also if they get back in.
+   */
+  leave(id: string, out: Out) {
+    const u = this.accounts.get(id);
+    // Whom an admin has removed stays removed, also after they leave.
+    if (!u || u.out === "removed" || u.out === out) return;
+    const admin = out === "removed" ? 0 : u.admin;
+    this.db.transaction(() => {
+      this.db.query("UPDATE users SET out=?, admin=? WHERE id=?").run(out, admin, id);
+      this.sessions.endAll(id);
+      this.persons.get(id)?.stopAll();
+      this.db.query("DELETE FROM boxes WHERE owner=?").run(id);
+    })();
+    Object.assign(u, { out, admin });
+    this.changed();
+  }
+  /** What an admin may change about somebody else. Never about themselves, so there is always one left. */
+  change(by: Person, id: string, p: { admin?: boolean; out?: boolean }) {
+    const u = this.accounts.get(id);
+    if (!u) throw new NotFound("There is no such account");
+    if (!by.admin || by.out) throw new Conflict("Only an admin can do that");
+    if (id === by.id) throw new Conflict("Another admin has to do that for you");
+    if (p.out) this.leave(id, "removed");
+    else if (p.out === false && u.out) {
+      this.db.query("UPDATE users SET out=NULL WHERE id=?").run(id);
+      u.out = null;
+    }
+    if (p.admin !== undefined) {
+      if (p.admin && u.out) throw new Conflict(`${u.login} can't use Lines`);
+      this.db.query("UPDATE users SET admin=? WHERE id=?").run(Number(p.admin), id);
+      u.admin = Number(p.admin);
+    }
+    this.changed();
+  }
+  /** Who has an account, for admins. When somebody was here last is nobody else's business. */
+  members = (): Member[] =>
+    [...this.accounts.values()].map(({ id, login, admin, created, out }) => ({ id, login, admin: !!admin, created, out }));
+  /** Those that GitHub can be asked about. */
+  signedUp = () => [...this.accounts.values()].flatMap((u) => (u.github && !u.out ? [{ id: u.id, login: u.login, github: u.github }] : []));
   /** All that somebody may see and do. There is one for each person, by the id of their account. */
   as(id: string): Person {
     const p = this.persons.get(id);
@@ -194,7 +294,7 @@ export class Store {
    * The first person counts as the team, also when GitHub doesn't list them. Nobody else does: the team can wake everybody's
    * agents, and an account here doesn't say that GitHub trusts somebody.
    */
-  private withFirst = (team: string[]) => [...new Set([...team, this.first.login])];
+  private withFirst = (team: string[]) => [...new Set([...team, ...(this.first && !this.first.out ? [this.first.login] : [])])];
 
   get = (k: string) => this.kv.get(k);
   set = (k: string, v: string) => this.kv.set(k, v);

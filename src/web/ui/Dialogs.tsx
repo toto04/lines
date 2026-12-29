@@ -123,6 +123,8 @@ export function Finder() {
         ? [cmd(`Open ${refText(sel)} on GitHub`, "out", () => window.open(github(sel) as string, "_blank", "noopener"))]
         : []),
       ...VIEWS.map((v) => cmd(`Go to ${v.name}`, v.id, () => go(v.id))),
+      cmd(m.w.admin ? "Go to your page: sign out, accounts" : "Go to your page: sign out", "people", () => go("you")),
+      cmd("Go to Status", "clock", () => go("status")),
       ...(m.machine ? [cmd("New task for an agent", "plus", () => set({ find: false, compose: { key: null, kind: "custom" } }))] : []),
       cmd("Read GitHub again now", "time", () => void send("sync").then((ok) => ok && toast("Reading GitHub"))),
     ];

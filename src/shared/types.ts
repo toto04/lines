@@ -346,9 +346,27 @@ export interface World {
   mine: Record<Key, string>;
 }
 
-/** Where the setup stands. `code`: this browser has to sign in first. */
+/** Somebody with an account. `out`: they left the organization, or an admin removed them. */
+export interface Member {
+  id: string;
+  login: string;
+  admin: boolean;
+  created: string;
+  out: "left" | "removed" | null;
+}
+/** Your own page. */
+export interface AccountInfo {
+  /** false: nobody has to sign in here, on a development machine. */
+  signOut: boolean;
+  /** Everybody with an account, for admins. */
+  members: Member[] | null;
+}
+
+/** Where the setup stands. `code`: whoever runs the server has to go on. `sign-in`: it's done, and this browser is nobody's yet. */
 export interface SetupState {
-  step: "code" | "org" | "install" | "who" | "done";
+  step: "code" | "org" | "install" | "who" | "done" | "sign-in";
+  /** A code has been typed in this browser, so it may see "Status". */
+  opened?: boolean;
   org: string | null;
   /** Where to go on GitHub for this step. */
   app: { name: string; url: string; settings: string } | null;

@@ -1,20 +1,20 @@
 /**
- * How a browser gets in when nothing in front of Lines asks who it is: with a code from the server's log, once. After that a
- * cookie does. Only hashes are stored. Accounts take the place of this one day (docs/multi-user.md, phase 3).
+ * A code from the server's log or from `bun run code`, for whoever runs the server. It opens the setup and "Status", for when
+ * nobody can sign in, and says nothing about who somebody is. Only hashes are stored.
  */
-import { createHash, randomBytes, randomInt } from "node:crypto";
+import { randomInt } from "node:crypto";
+import { cookieOf, hash, secret, setCookie } from "./door";
 import type { Kv } from "./store";
 
 const LETTERS = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
-const COOKIE = "lines-session";
-const DAYS = 30;
-/** Browsers that can be signed in at once. The oldest one goes first. */
-const MOST = 20;
+const COOKIE = "lines-setup";
+const HOURS = 12;
+/** Browsers that can have the setup open at once. The oldest one goes first. */
+const MOST = 5;
 
-const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 /** People leave out dashes and type small letters. */
 const plain = (code: string) => code.toUpperCase().replace(/[^A-Z\d]/g, "");
-interface Session {
+interface Opened {
   hash: string;
   until: number;
 }
@@ -34,11 +34,9 @@ export class Codes {
     const saved = JSON.parse(this.kv.get("code") || "null") as { hash: string; until: number | null } | null;
     if (!saved || saved.hash !== hash(plain(code)) || (saved.until && saved.until < Date.now())) return null;
     this.kv.set("code", "");
-    const token = randomBytes(32).toString("base64url");
-    const all = [...this.sessions(), { hash: hash(token), until: Date.now() + DAYS * 864e5 }];
-    this.kv.set("sessions", JSON.stringify(all.slice(-MOST)));
-    // Lax: the way back from GitHub has to bring it along.
-    return `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${DAYS * 86400}${https ? "; Secure" : ""}`;
+    const token = secret();
+    this.save([...this.all(), { hash: hash(token), until: Date.now() + HOURS * 36e5 }].slice(-MOST));
+    return setCookie(COOKIE, token, HOURS * 3600, https);
   }
 
   /** Whoever finds the log later must not get in with it. */
@@ -46,15 +44,23 @@ export class Codes {
     this.kv.set("code", "");
   }
 
-  signedIn(req: Request): boolean {
-    const token = new RegExp(`(?:^|;\\s*)${COOKIE}=([\\w-]+)`).exec(req.headers.get("cookie") ?? "")?.[1];
-    if (!token) return false;
-    const h = hash(token);
-    return this.sessions().some((s) => s.hash === h);
+  /** A code has been typed in this browser. */
+  opened(req: Request): boolean {
+    const token = cookieOf(req, COOKIE);
+    return !!token && this.all().some((s) => s.hash === hash(token));
+  }
+  /** It has done its job, so the next person at this browser is nobody special. */
+  close(req: Request): string {
+    const token = cookieOf(req, COOKIE);
+    if (token) this.save(this.all().filter((s) => s.hash !== hash(token)));
+    return setCookie(COOKIE, "", 0, false);
   }
 
-  private sessions(): Session[] {
-    const all = JSON.parse(this.kv.get("sessions") || "[]") as Session[];
+  private all(): Opened[] {
+    const all = JSON.parse(this.kv.get("setup-open") || "[]") as Opened[];
     return all.filter((s) => s.until > Date.now());
+  }
+  private save(all: Opened[]) {
+    this.kv.set("setup-open", JSON.stringify(all));
   }
 }

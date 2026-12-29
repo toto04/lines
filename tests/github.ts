@@ -1,5 +1,5 @@
 /** A made-up GitHub with one organization, for everything around the App: creating it, installing it, reading with it. */
-import { createPublicKey, generateKeyPairSync, verify } from "node:crypto";
+import { createHash, createPublicKey, generateKeyPairSync, verify } from "node:crypto";
 import type { Raw } from "../src/server/raw";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -8,7 +8,20 @@ const PEM = privateKey.export({ type: "pkcs1", format: "pem" }).toString();
 
 export class GitHub {
   org = "Acme";
+  /** Whoever sits in front of the browser, and everybody's number. */
   login = "anna";
+  ids: Record<string, number> = { anna: 11, marco: 12, luigi: 13, eve: 66 };
+  members = ["anna", "marco", "luigi"];
+  /** Invited, but they haven't said yes. */
+  invited: string[] = [];
+  /** GitHub leaves these out of the list, though they are members. */
+  hidden: string[] = [];
+  /** What the list of members, or a question about one, is answered with instead. */
+  broken: number | null = null;
+  /** GitHub stops answering at this page of the list. */
+  brokenPage = 0;
+  /** The verifiers that codes from signing in were made for: a code only counts with the right one. */
+  private challenge: string | null = null;
   repos = [
     { name: "web", private: false },
     { name: "api", private: false },
@@ -55,6 +68,13 @@ export class GitHub {
     return `${back}/auth/github?code=who&installation_id=7&setup_action=install&state=${new URL(url).searchParams.get("state")}`;
   }
 
+  /** Somebody presses "Authorize". Returns the way back. */
+  authorize(to: string) {
+    const q = new URL(to).searchParams;
+    this.challenge = q.get("code_challenge");
+    return `${q.get("redirect_uri")}?code=who&state=${q.get("state")}`;
+  }
+
   /** null: it's the App. As the real one: 404 for an App that isn't there, 401 for a signature that it doesn't accept. */
   private refuse(auth: string): Response | null {
     if (!this.app) return Response.json({ message: "Integration not found" }, { status: 404 });
@@ -83,8 +103,15 @@ export class GitHub {
     this.calls.push(at);
     const auth = (new Headers(init.headers).get("authorization") ?? "").replace("Bearer ", "");
     const no = (status: number, message: string) => Response.json({ message }, { status });
-    if (at === "POST /login/oauth/access_token") return Response.json({ access_token: "of-a-person" });
-    if (at === "GET /user") return auth === "of-a-person" ? Response.json({ login: this.login }) : no(401, "Bad credentials");
+    if (at === "POST /login/oauth/access_token") {
+      const { code, code_verifier: v, client_secret: s } = JSON.parse(String(init.body));
+      const fits = !this.challenge || (v && createHash("sha256").update(v).digest("base64url") === this.challenge);
+      this.challenge = null;
+      if (code !== "who" || s !== "client-secret" || !fits) return Response.json({ error: "bad_verification_code" });
+      return Response.json({ access_token: "of-a-person" });
+    }
+    if (at === "GET /user")
+      return auth === "of-a-person" ? Response.json({ id: this.ids[this.login], login: this.login }) : no(401, "Bad credentials");
     if (at === "POST /app-manifests/created/conversions")
       return Response.json(
         {
@@ -122,6 +149,29 @@ export class GitHub {
     const n = /^installed-(\d+)$/.exec(auth)?.[1];
     if (auth !== this.personal && !(n && Number(n) > this.valid))
       return url.pathname.startsWith("/orgs/") ? no(404, "Not Found") : no(401, "Bad credentials");
+    const person = (login: string) => ({ id: this.ids[login], login });
+    if (at === `GET /orgs/${this.org}/members`) {
+      if (this.broken) return no(this.broken, "Not now");
+      const n = Number(url.searchParams.get("page"));
+      if (n === this.brokenPage) return no(502, "Not now");
+      return Response.json(
+        this.members
+          .filter((l) => !this.hidden.includes(l))
+          .map(person)
+          .slice((n - 1) * 100, n * 100),
+      );
+    }
+    const asked = /^GET \/orgs\/[\w-]+\/memberships\/([\w-]+)$/.exec(at)?.[1];
+    if (asked) {
+      if (this.broken) return no(this.broken, "Not now");
+      const state = this.members.includes(asked) ? "active" : this.invited.includes(asked) ? "pending" : null;
+      return state ? Response.json({ state, user: person(asked) }) : no(404, "Not Found");
+    }
+    const number = /^GET \/user\/(\d+)$/.exec(at)?.[1];
+    if (number) {
+      const login = Object.keys(this.ids).find((l) => this.ids[l] === Number(number));
+      return login ? Response.json(person(login)) : no(404, "Not Found");
+    }
     if (at === "GET /installation/repositories") {
       const some = this.repos.filter((r) => this.installed?.includes(r.name));
       return Response.json({ total_count: some.length, repositories: some.map((r) => ({ node_id: `R_${r.name}`, ...r })) });

@@ -2,7 +2,7 @@
 
 A GitHub organization's pull requests, issues and plans as a metro network, and a direct line to your own agents.
 
-This is one person's dashboard for now. [The plan for a whole team](docs/multi-user.md) says what comes next.
+Everybody in the organization can sign in with GitHub and sees what waits for them. Only the first person can have agents for now. [The plan for a whole team](docs/multi-user.md) says what comes next.
 
 A solid coloured sign is something to do. A ring is a plan, a stop is an issue, a capsule is a pull request, an amber diamond is a to-do outside GitHub.
 
@@ -37,17 +37,21 @@ Lines has a GitHub App of its own (`src/server/github-app.ts`). An owner of the 
 - **Its keys** are in the database, and so in every backup of it. They never leave the server. Whoever has them can read what the App can read, which for public repos is nothing new.
 - **Only the chosen repos** are read, and private ones never. When the choice changes on GitHub, Lines reads everything again and forgets what it may no longer read.
 - **Webhooks** come to `/webhooks/github`, signed with a secret of the App. One only tells Lines to look, and which stored issues it is about. If GitHub can't reach the address that the App was created from, there are none, and Lines is up to a minute behind.
-- **"Status"**, behind the dot at the top, says when GitHub was last read, what happened to the last webhook, how many points are left, which repos are left out, and what to do about it.
-- **`GITHUB_TOKEN`** still works. Lines uses it until its App is installed.
+- **"Status"**, behind the dot at the top, is for admins, because it names private repos. It says when GitHub was last read, what happened to the last webhook, how many points are left, which repos are left out, and what to do about it. Everybody else sees when GitHub was last read, and if something is wrong.
+- **`GITHUB_TOKEN`** still works. Lines uses it until its App is installed. Nobody can sign in without an App, though.
 
 ## Who gets in
 
-| In front of Lines | How a browser signs in                                                                                           |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------- |
-| Cloudflare Access | Access signs each request, and Lines checks that (`ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`)                            |
-| nothing           | with a code from the log, once. It works for 30 days. `docker compose exec lines bun run code` makes another one |
+**Members of the organization sign in with GitHub**, through Lines' own App (`src/server/door.ts`, `setup.ts`). Lines asks GitHub who they are and if they are a member, and throws away the token that it did that with.
 
-Everybody who gets in sees the same dashboard, because Lines is for one person for now. Inside, everything personal belongs to an account already (`src/server/person.ts`), and there is one: `LINES_ME`, or whoever set Lines up.
+- **An account** is a number on GitHub, so somebody with a new login is still the same person, and somebody who takes over an old login isn't.
+- **A browser stays signed in for 30 days.** The database only has hashes of the cookies. "Sign out" is on your own page, behind your face at the top right, and also deletes the copy that the page keeps for when you're offline.
+- **Whoever leaves the organization** loses Lines within an hour: their sessions and their box. What their agents were on is free for others (`members.ts`). Lines can't reach their machine any more, so an agent that is working there goes on until they stop it. Only a clear answer by GitHub counts. If it doesn't answer, or a list isn't complete, nobody loses anything.
+- **Admins** see on their own page who has an account. They can remove somebody, let them back in, make others admins, and free to-dos. They don't get to see what belongs to somebody else, and can't change their own account, so there is always one left. Whoever sets Lines up is the first.
+- **A code from the server** opens the setup and "Status", and nothing else, for when nobody can sign in: `docker compose exec lines bun run code`. Whoever then signs in with that browser is an admin, because they run the server.
+- **The tokens in the settings** (`LINES_AGENT_TOKEN`, `LINES_WIDGET_TOKEN`) belong to the first person: `LINES_ME`, or whoever set Lines up. Once that person has signed in, `LINES_ME` doesn't count any more.
+
+Cloudflare Access can be in front of all that. Lines then checks its signature on every request (`ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`), and people sign in twice.
 
 ## Agents that stay with a pull request
 
@@ -227,7 +231,7 @@ You need Docker, an address with TLS in front of it, and an owner of the organiz
 2. Open the address and type the code from `docker compose logs lines`.
 3. Type the organization's name and press "Create the GitHub App". Confirm it on GitHub, choose the repos, install.
 
-Lines then reads GitHub for about a minute, and you're on "Now". A push to `main` publishes the image, `ghcr.io/toto04/lines`.
+Lines then reads GitHub for about a minute, and you're on "Now", as the first admin. Send your team the address. A push to `main` publishes the image, `ghcr.io/toto04/lines`.
 
 `docs/setup.md` has the steps for the one at lines.tommasomorganti.com, which is behind Cloudflare Access: service tokens, the box, the webhook.
 
