@@ -345,7 +345,12 @@ function build(my: Person, { poke, look }: Hooks): McpServer {
       const saved = my.putOrders(pairs, why.trim().replace(/\.$/, ""), rule === "must", r?.id ?? null);
       const off = saved.filter((o) => o.ignored).map((o) => `${o.first} before ${o.next}`);
       if (off.length) return `Saved, but the user has decided not to follow this: ${off.join(", ")}. Leave it at that.`;
-      return `The user sees that the order is ${listed(order)}.`;
+      // It says so to everybody, whoever made it a must.
+      const kept = rule === "must" ? [] : saved.filter((o) => o.must).map((o) => `${o.first} before ${o.next}, because ${o.why}`);
+      const still = kept.length
+        ? ` This still has to be so: ${kept.join("; ")}. If that is wrong, take it back with rule "none" first.`
+        : "";
+      return `The user sees that the order is ${listed(order)}.${still}`;
     }),
   );
 

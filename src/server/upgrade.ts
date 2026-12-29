@@ -3,7 +3,7 @@
  * first one that is missing, a copy of the file is saved next to it, and either all steps work or none.
  */
 import type { Database } from "bun:sqlite";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, renameSync, rmSync } from "node:fs";
 import type { Layout } from "./layout";
 
 /** What the settings say. The upgrade only fills in what they leave out. */
@@ -124,20 +124,30 @@ const owners: Step = (db, h) => {
 /** Only ever add to the end. */
 const STEPS: Step[] = [names, owners];
 
-/** Saves the copy, if there is something to save. */
-function prepare(db: Database, path: string): { from: number; copy: string | null } {
+/** The step this file is at. A new one has everything already. */
+function stepOf(db: Database, path: string): number {
   const at = version(db);
   if (at > STEPS.length)
     throw new Error(
       `${path} was last used by a newer Lines (its version is ${at}, this Lines knows ${STEPS.length}). Start the newer one again, or put back the copy that was saved next to it before the update.`,
     );
-  // A new database has everything already.
-  if (!isUsed(db)) return { from: STEPS.length, copy: null };
-  if (at === STEPS.length || path === ":memory:") return { from: at, copy: null };
-  const name = `${path}.v${at}`;
-  const copy = existsSync(name) ? `${name}-${Date.now()}` : name;
-  db.query("VACUUM INTO ?").run(copy);
-  return { from: at, copy };
+  return isUsed(db) ? at : STEPS.length;
+}
+
+/** Saves the file as it is now, under a name that nobody else has. Only its owner may read it: the keys of the GitHub App are in it. */
+function save(db: Database, path: string, at: number): string {
+  const copy = `${path}.v${at}-${crypto.randomUUID().slice(0, 8)}`;
+  // SQLite makes the file as open as the process allows, and only the server is always strict about that.
+  const usual = process.umask(0o077);
+  try {
+    db.query("VACUUM INTO ?").run(copy);
+  } catch (e) {
+    rmSync(copy, { force: true });
+    throw e;
+  } finally {
+    process.umask(usual);
+  }
+  return copy;
 }
 
 /**
@@ -145,20 +155,36 @@ function prepare(db: Database, path: string): { from: number; copy: string | nul
  * `settle` comes last. If it fails, the file stays as it was.
  */
 export function upgrade<T>(db: Database, path: string, h: Hints, { tables, settle }: { tables: () => void; settle: () => T }): T {
-  const { from, copy } = prepare(db, path);
-  let settled: T;
+  const before = stepOf(db, path);
+  // SQLite can't do this inside the transaction.
+  const copy = before < STEPS.length && path !== ":memory:" ? save(db, path, before) : null;
+  let done: { from: number; settled: T };
   try {
-    settled = db.transaction(() => {
-      tables();
-      for (const step of STEPS.slice(from)) step(db, h);
-      if (version(db) !== STEPS.length) db.run(`PRAGMA user_version=${STEPS.length}`);
-      return settle();
-    })();
+    // Immediate: from here on nobody else writes. `bun run code` can have upgraded the file since the copy, so look again.
+    done = db
+      .transaction(() => {
+        const from = stepOf(db, path);
+        tables();
+        for (const step of STEPS.slice(from)) step(db, h);
+        if (version(db) !== STEPS.length) db.run(`PRAGMA user_version=${STEPS.length}`);
+        return { from, settled: settle() };
+      })
+      .immediate();
   } catch (e) {
     // Nothing has changed, so the copy is worth nothing. A container that restarts again and again would fill the disk with them.
     if (copy) rmSync(copy, { force: true });
     throw e;
   }
-  if (copy) console.log(`The database is up to date now. The one from before is saved as ${copy}`);
-  return settled;
+  if (!copy) return done.settled;
+  if (done.from !== before) {
+    // Whoever did the upgrade has a copy of their own, and this one may be from after it.
+    rmSync(copy, { force: true });
+    return done.settled;
+  }
+  // The short name is for the first one. One that is there already stays.
+  const short = `${path}.v${before}`;
+  const name = existsSync(short) ? copy : short;
+  if (name !== copy) renameSync(copy, name);
+  console.log(`The database is up to date now. The one from before is saved as ${name}`);
+  return done.settled;
 }

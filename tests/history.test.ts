@@ -268,6 +268,32 @@ describe("what is over", () => {
   });
 });
 
+test("a box that asks for work doesn't go through what others have done", () => {
+  const s = store();
+  const mine = s.first;
+  const other = s.addUser("anna");
+  const add = s.db.query("INSERT INTO runs(id,owner,created,json) VALUES(?,?,?,?)");
+  s.db.transaction(() => {
+    for (const r of [run("mine", 0), ...later(run)]) add.run(r.id, r.id === "mine" ? mine.id : other.id, r.created, JSON.stringify(r));
+  })();
+  // Also once SQLite has counted, and knows that nearly everything is Anna's.
+  for (const counted of [false, true]) {
+    if (counted) s.db.run("ANALYZE");
+    const query = spyOn(s.db, "query");
+    mine.withoutThread();
+    mine.uncertainCommands();
+    mine.outbox();
+    const asked = [...new Set(query.mock.calls.map(([sql]) => sql))];
+    query.mockRestore();
+    const plan = asked.map((sql) => (s.db.query(`EXPLAIN QUERY PLAN ${sql}`).all("1", "[]") as { detail: string }[]).map((r) => r.detail));
+    expect(plan).toHaveLength(3);
+    for (const [n, index] of ["outbox_created", "runs_no_thread", "runs_unsure"].entries()) {
+      expect(plan[n]).toContainEqual(expect.stringMatching(new RegExp(`^SEARCH \\w+ USING (COVERING )?INDEX ${index} \\(owner=\\?`)));
+      expect(plan[n]?.filter((d) => /^SCAN (runs|outbox)/.test(d))).toEqual([]);
+    }
+  }
+});
+
 test("SQLite finds what is open by its index, without going through the rest", () => {
   const s = store(pull("web#1", { state: "MERGED" }));
   write(s.db, "runs", run("done", 0, { pr: "web#1", thread: "th" }), ...later(run));

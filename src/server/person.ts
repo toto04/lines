@@ -9,7 +9,7 @@ import { connected, isActive, Model, pushedBy } from "../shared/logic";
 import { atStart, finder, MACHINE } from "../shared/org";
 import type { Follow, Key, MergeOrder, Note, Question, Run, RunKind, Task, World } from "../shared/types";
 import { afterIn } from "./derive";
-import { Docs, field, isOpen, newId, now, type Owned, type Shared, THREAD_TARGET, UNSETTLED } from "./docs";
+import { Docs, field, isOpen, NO_THREAD, newId, now, type Owned, type Shared, THREAD_TARGET, UNSETTLED, UNSURE } from "./docs";
 import { Conflict } from "./errors";
 import type { Store } from "./store";
 
@@ -297,14 +297,16 @@ export class Person {
   orders = () => this.asOrders(this.standing());
   /**
    * An agent says in which order pull requests go in, one pair after the other. All of it is saved or nothing. The agents on
-   * both usually say it. When one of them says that it has to be so, the other can't make it a suggestion by not knowing why.
+   * both usually say it. When one of them says that it has to be so, the other can't make it a suggestion by not knowing why:
+   * whoever knows better takes it back first. This is so for all of them, also for the one that said it. A difference would tell
+   * whether somebody else's agent is behind it.
    */
   putOrders(pairs: (readonly [first: Key, next: Key])[], why: string, must: boolean, run: string | null): MergeOrder[] {
     const all = this.allOrders();
     const saved = pairs.map(([first, next]): MergeOrder => {
       const old = all.find((o) => o.first === first && o.next === next);
       const runs = old?.withdrawn ? [] : (old?.runs ?? []);
-      const known = old?.must && !must && runs.some((r) => r !== run);
+      const known = old?.must && !old.withdrawn && !must;
       return {
         id: newId("m"),
         created: now(),
@@ -494,7 +496,7 @@ export class Person {
   }
   withoutThread(): Run[] {
     const waiting = JSON.stringify(this.outbox().flatMap((x) => (!x.thread ? x.run : [])));
-    const lost = `${field("thread")} IS NULL AND (${isOpen("runs")} OR ${field("tried")} IS NOT NULL OR id IN (SELECT value FROM json_each(?)))`;
+    const lost = `${NO_THREAD} AND (${isOpen("runs")} OR ${field("tried")} IS NOT NULL OR id IN (SELECT value FROM json_each(?)))`;
     return this.own.where<Run>("runs", lost, waiting).filter((r) => this.lostThread(r));
   }
   /** T3 Code has no thread for this run. It's worth another look, but not forever if a message waits. */
@@ -531,7 +533,7 @@ export class Person {
   uncertainCommands = () =>
     this.own.where<Run>(
       "runs",
-      `${field("state")} = 'failed' AND ${field("unsure")} = 1 AND ${field("kind")} IN ('ask-review', 'rabbit-trigger') AND ${field("tried")} > ?`,
+      `${UNSURE} AND ${field("kind")} IN ('ask-review', 'rabbit-trigger') AND ${field("tried")} > ?`,
       new Date(Date.now() - DELIVERY_WAIT).toISOString(),
     );
   /** What the reviewer knows about being asked again. */

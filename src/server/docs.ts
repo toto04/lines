@@ -31,6 +31,9 @@ export const isOpen = (table: Shared | Owned) => `NOT coalesce(${OVER[table] ?? 
 /** Runs whose thread may have to be settled one day: they are about something on GitHub, not about a to-do or nothing. */
 export const THREAD_TARGET = `coalesce(${field("pr")},${field("on")})`;
 export const UNSETTLED = `${field("thread")} <> '' AND coalesce(${field("settled")},'') = '' AND ${THREAD_TARGET} LIKE '%#%'`;
+/** Runs that the box is asked about each time: did the thread start, did the command go out. */
+export const NO_THREAD = `${field("thread")} IS NULL`;
+export const UNSURE = `${field("state")} = 'failed' AND ${field("unsure")} = 1`;
 /**
  * They let SQLite find the few documents that matter without reading the others. An index helps only while its condition is
  * the one in the query, so give it a new name if that changes. `owner` comes first only where all that somebody has is read
@@ -48,6 +51,9 @@ const INDEXES = {
   questions_unanswered_run: `questions(${field("run")}) WHERE ${isOpen("questions")}`,
   runs_on: `runs(${field("on")})`,
   runs_pr: `runs(${field("pr")})`,
+  runs_no_thread: `runs(owner, created) WHERE ${NO_THREAD}`,
+  runs_unsure: `runs(owner, created) WHERE ${UNSURE}`,
+  outbox_created: "outbox(owner, created)",
   runs_thread: `runs(${field("thread")})`,
   runs_unsettled_target: `runs(${THREAD_TARGET}, ${field("thread")}) WHERE ${UNSETTLED}`,
 };

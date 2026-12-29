@@ -39,7 +39,7 @@ Look at UI changes in dark, light and at 390 px wide before you call them done.
 - A new route goes into `ROUTES` in `app.ts`. A new route, MCP tool or table also needs its line in `tests/whose.test.ts`, which fails until it's there.
 - The App's keys, codes and sessions are in `kv`. Nothing in there goes to the page as it is.
 - Only a full read removes records. When you change what `fetchAll()` reads, change `missed` there too: it says which stored records should have come back.
-- A job type the running dispatcher doesn't know has to wait for its version (`DISPATCHER` and `DISPATCHER_TIDY` in `store.ts`). The server updates first, the box later, and what the old one can do must go on.
+- A job type the running dispatcher doesn't know has to wait for its version (`DISPATCHER` and `DISPATCHER_TIDY` in `person.ts`). The server updates first, the box later, and what the old one can do must go on.
 - No organization, person or machine is named in `src`, except in `src/server/upgrade.ts`. A test looks for them. The page takes them from `World` (`org`, `me`, `box`), and addresses on GitHub come from `Org` in `src/shared/org.ts`.
 - When stored data has to change its form, add a step to the end of `STEPS` in `src/server/upgrade.ts`. Never change one that has been deployed.
 - `src/server/derive.ts` is pure: GitHub's data and the saved plan looks in, items out.

@@ -126,7 +126,7 @@ Two pull requests can both be approved and free of conflicts with `main`, and st
 - After the first merge, the agent that watches the second is woken to merge `main` and check that both still fit, even if GitHub sees no conflict: two migrations with the same number are none. Until it's done, the second isn't on your list. Without an agent it is, with a word of caution.
 - "Ignore" in the panel switches an order off, and no agent can switch it on again. "Follow it" does.
 - The check after the first merge counts as done when that agent has reported. A newer commit alone doesn't say that anybody looked.
-- An order that would go in a circle, with to-dos in between or not, is refused, and the agent hears what Lines knows already. It can take an order back with the rule `none`. GitHub can still close a circle, when a pull request is opened again. Then nothing in it waits, and the pull requests say "Decide the order".
+- An order that would go in a circle, with to-dos in between or not, is refused, and the agent hears what Lines knows already. It can take an order back with the rule `none`. A `must` goes no other way: `better` doesn't soften it, whoever says it. GitHub can still close a circle, when a pull request is opened again. Then nothing in it waits, and the pull requests say "Decide the order".
 - When a report only writes about an order, Lines answers with a request to set it.
 - It's about pull requests only. For issues there is "blocked by" on GitHub.
 

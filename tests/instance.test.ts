@@ -1,7 +1,7 @@
 /** One Lines for any organization: what it takes to start, and what it says about where it is. */
 import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp } from "../src/server/app";
@@ -70,6 +70,13 @@ describe("a new database", () => {
   });
 });
 
+/** What was saved next to it. */
+const copies = (path: string) =>
+  readdirSync(dir)
+    .map((f) => join(dir, f))
+    .filter((f) => f.startsWith(`${path}.v`))
+    .sort();
+
 describe("a database from before", () => {
   test("goes on without a new setting, and keeps the names it had", () => {
     const path = old([issue("webeep-sync#1"), issue("web#1"), issue("something-new#1"), issue("polinetwork-cd#1")]);
@@ -84,8 +91,7 @@ describe("a database from before", () => {
     const path = old([issue("web#1")]);
     new Store(path).db.close();
     new Store(path).db.close();
-    const copies = readdirSync(dir).filter((f) => join(dir, f).startsWith(`${path}.v`));
-    expect(copies).toEqual([`${path.slice(dir.length + 1)}.v0`]);
+    expect(copies(path)).toEqual([`${path}.v0`]);
     const copy = new Database(`${path}.v0`);
     expect(copy.query("SELECT key FROM gh").all()).toEqual([{ key: "web#1" }]);
     expect(copy.query("SELECT v FROM kv WHERE k='org'").all()).toEqual([]);
@@ -97,7 +103,18 @@ describe("a database from before", () => {
     Bun.write(`${path}.v0`, "precious");
     new Store(path).db.close();
     expect(readFileSync(`${path}.v0`, "utf8")).toBe("precious");
-    expect(readdirSync(dir).filter((f) => join(dir, f).startsWith(`${path}.v0-`))).toHaveLength(1);
+    expect(copies(path)).toEqual([`${path}.v0`, expect.stringContaining(`${path}.v0-`)]);
+  });
+  test("is copied for its owner alone, also when the process isn't strict about that", () => {
+    const usual = process.umask(0o022);
+    try {
+      const path = old();
+      new Store(path).db.close();
+      expect(statSync(`${path}.v0`).mode & 0o777).toBe(0o600);
+      expect(process.umask()).toBe(0o022);
+    } finally {
+      process.umask(usual);
+    }
   });
   test("of another organization gets none of those names", () => {
     const w = new Store(old([issue("web#1")]), SETTINGS).first.world();
@@ -115,7 +132,7 @@ describe("a database from before", () => {
     };
     const path = from("PoliNetworkOrg");
     expect(() => new Store(path, { org: "Umbrella", me: "me" })).toThrow("This database is about polinetworkorg");
-    expect([version(path), existsSync(`${path}.v0`)]).toEqual([0, false]);
+    expect([version(path), copies(path)]).toEqual([0, []]);
     expect(new Store(path).org.name).toBe("PoliNetworkOrg");
     expect(() => new Store(from("Acme"))).toThrow("This database is about acme");
     expect(new Store(from("Acme"), SETTINGS).org.name).toBe("Acme");
@@ -128,7 +145,7 @@ describe("a database from before", () => {
     db.close();
     expect(() => new Store(path)).toThrow();
     expect(version(path)).toBe(0);
-    expect(existsSync(`${path}.v0`)).toBe(false);
+    expect(copies(path)).toEqual([]);
   });
   test("from a newer Lines is left alone", () => {
     const path = old();

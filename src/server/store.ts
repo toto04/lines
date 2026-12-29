@@ -166,7 +166,6 @@ export class Store {
   /** Gives somebody an account. */
   addUser(login: string, admin = false): Person {
     const p = this.add(this.insert(login, admin));
-    this.setTeam(this.people);
     this.changed();
     return p;
   }
@@ -177,8 +176,11 @@ export class Store {
     return p;
   }
   everybody = () => [...this.persons.values()];
-  /** Accounts count as the team too, also when GitHub doesn't list them. */
-  private withUsers = (team: string[]) => [...new Set([...team, ...this.everybody().map((p) => p.login)])];
+  /**
+   * The first person counts as the team, also when GitHub doesn't list them. Nobody else does: the team can wake everybody's
+   * agents, and an account here doesn't say that GitHub trusts somebody.
+   */
+  private withFirst = (team: string[]) => [...new Set([...team, this.first.login])];
 
   get = (k: string) => this.kv.get(k);
   set = (k: string, v: string) => this.kv.set(k, v);
@@ -218,7 +220,7 @@ export class Store {
       }
     }
     const full = sync?.full;
-    const nextTeam = full?.team.length ? this.withUsers(full.team) : this.people;
+    const nextTeam = full?.team.length ? this.withFirst(full.team) : this.people;
     const teamChanged = JSON.stringify(nextTeam) !== JSON.stringify(this.people);
     this.db.transaction(() => {
       for (const x of list) {
@@ -272,7 +274,7 @@ export class Store {
   below = (k: Key) =>
     [...this.raws.values()].filter((r) => r.__typename === "Issue" && r.parent && rawKey(r.parent) === k).map((r) => r.id);
   setTeam(team: string[]) {
-    const people = this.withUsers(team);
+    const people = this.withFirst(team);
     this.set("team", JSON.stringify(people));
     this.people = people;
     this.derived = null;

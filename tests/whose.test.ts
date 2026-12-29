@@ -4,15 +4,19 @@
  */
 import { Database } from "bun:sqlite";
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApp, type Job, ROUTES } from "../src/server/app";
 import type { Role } from "../src/server/auth";
-import { OWNED } from "../src/server/docs";
+import { createTables, OWNED } from "../src/server/docs";
 import { follow, followTick } from "../src/server/follow";
+import { sourceOf } from "../src/server/github";
+import { GitHubApp } from "../src/server/github-app";
 import type { Person } from "../src/server/person";
+import { statusOf } from "../src/server/status";
 import { Store } from "../src/server/store";
+import { upgrade } from "../src/server/upgrade";
 import type { Note, Question, Run, World } from "../src/shared/types";
 import { dispatcher, issue, pull, SETTINGS, store } from "./helpers";
 
@@ -23,6 +27,11 @@ type Send = { method?: string; body?: unknown; role?: Role };
 /** Lines, as this person's browser, box and agents see it. */
 function as(s: Store, my: Person) {
   let role: Role = "user";
+  const nothing = async () => Promise.reject(new Error("There is no GitHub here"));
+  const source = sourceOf({
+    ...{ org: s.org.name, skipRepos: [], privateRepos: false },
+    access: { token: nothing, renew: () => false, given: nothing },
+  });
   const app = createApp({
     store: s,
     auth: async () => ({ role, user: my.id }),
@@ -31,6 +40,8 @@ function as(s: Store, my: Person) {
     dist: "/no",
     webhookSecret: "",
     pollMs: 1,
+    // Without an App and a token it asks GitHub nothing.
+    status: () => statusOf({ store: s, source, github: new GitHubApp(s), token: false, secret: false }),
   });
   const ask = async (path: string, o: Send = {}) => {
     role = o.role ?? "user";
@@ -234,7 +245,7 @@ describe("what one person has", () => {
           expect([route, got.status, got.text.replaceAll(`${MARK}-`, "none-")]).toEqual([route, same.status, same.text]);
         } else expect([route, leaks(got.text + got.headers)]).toEqual([route, false]);
         // A route that isn't there has nothing to leak, and proves nothing.
-        if (!names && route !== "GET /api/status") expect([route, got.status < 400]).toEqual([route, true]);
+        if (!names) expect([route, got.status < 400]).toEqual([route, true]);
       }
     }
     expect(rows(x.s, x.marco)).toEqual(before);
@@ -288,6 +299,8 @@ describe("what one person has", () => {
     const { s } = two();
     const tables = (s.db.query("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]).map((t) => t.name);
     const owned = tables.filter((t) => s.db.query("SELECT 1 FROM pragma_table_info(?) WHERE name='owner'").get(t));
+    // A table that loses its owner, or gets one, is a decision.
+    expect(owned.sort()).toEqual(["boxes", "mine", "notes", "outbox", "questions", "runs"]);
     // `users` has everybody, and a person only reads their own row. `kv` has the settings and the App's keys.
     expect(tables.filter((t) => !owned.includes(t)).sort()).toEqual(["gh", "kv", "orders", "plans", "tasks", "users"]);
   });
@@ -343,9 +356,48 @@ describe("side by side", () => {
     expect(marco.orders()[0]).toMatchObject({ ignored: true, must: true, runs: [`${MARK}-done`] });
     anna.dropOrders([order]);
     expect([marco.orders(), anna.orders()]).toEqual([[], []]);
-    // It's still ignored if somebody says it again.
+    // It's still ignored if somebody says it again, but no longer a must: that was taken back.
     marco.putOrders([["web#2", "web#4"]], "both change it", false, null);
-    expect(anna.orders()).toMatchObject([{ ignored: true }]);
+    expect(anna.orders()).toMatchObject([{ ignored: true, must: false }]);
+  });
+
+  test("one can't tell from an order that somebody else's agent is behind it", async () => {
+    // The same for Anna each time. Only what she can't see is different.
+    const seen = [];
+    for (const theirs of [null, `${MARK}-done`]) {
+      const { s, marco, anna, hers } = two();
+      s.db.run("DELETE FROM orders");
+      const { id } = anna.addRun({ kind: "custom", on: null, title: "x", brief: "x", state: "working", thread: "th" });
+      marco.putOrders([["web#2", "web#4"]], "it has the table", true, theirs);
+      const said = [];
+      for (const args of [{ run: id }, {}, { rule: "none" }, { run: id, rule: "must" }, { run: id }])
+        said.push((await hers.tool("lines_merge_order", { order: ["web#2", "web#4"], why: "it is smaller", ...args })).text);
+      const [o] = anna.orders();
+      expect(said[0]).toContain("web#2 before web#4, because it has the table");
+      expect(o).toMatchObject({ must: true, why: "it is smaller", runs: [id] });
+      seen.push([said, o?.must, o?.why].flat());
+    }
+    expect(seen[1]).toEqual(seen[0] as never);
+  });
+
+  test("an account alone doesn't make GitHub trust somebody", () => {
+    const says = (from: string) => pull("web#1", { author: "me", comments: [{ from }], updated: new Date().toISOString() });
+    const s = store();
+    s.setTeam(["bruno"]);
+    s.addUser("mallory");
+    const wakes = (from: string) => {
+      s.saveRaw([says(from), pull("web#2", { author: from, fork: true })]);
+      const p = s.first.model().pull("web#1");
+      return [p?.talk.map((t) => t.last), s.first.model().pull("web#2")?.outside];
+    };
+    expect(wakes("bruno")).toEqual([["bruno"], false]);
+    expect(wakes("mallory")).toEqual([[], true]);
+    const sync = { at: new Date().toISOString() };
+    s.saveRaw([], [], { ...sync, full: { shape: "1", listed: 2, repos: {}, team: ["bruno"], given: "" } });
+    expect(s.team).toEqual(["bruno", "me"]);
+    // Only GitHub's list does.
+    s.saveRaw([], [], { ...sync, full: { shape: "1", listed: 2, repos: {}, team: ["bruno", "mallory"], given: "" } });
+    expect(wakes("mallory")).toEqual([["mallory"], false]);
   });
 
   test("each box gets its owner's jobs, and only the limits of its owner count", async () => {
@@ -459,6 +511,36 @@ describe("a database from when there was only one person", () => {
     expect(() => new Store(path)).toThrow("LINES_ME is not set");
     const s = new Store(path, { me: "marco" });
     expect([s.first.login, s.first.getRun("a").id]).toEqual(["marco", "a"]);
+    s.db.close();
+  });
+  test("that another process upgrades at the same moment is upgraded once, and copied once", () => {
+    const { path, db, write } = old("twice.sqlite");
+    write("runs", run("a"));
+    db.close();
+    const slow = new Database(path, { strict: true });
+    const query = slow.query.bind(slow);
+    // `bun run code` comes in after this one has looked at the file and copied it.
+    const between = spyOn(slow, "query").mockImplementation(((sql: string) => {
+      const q = query(sql);
+      if (!sql.startsWith("VACUUM")) return q;
+      return {
+        run: (to: string) => {
+          q.run(to);
+          new Store(path).db.close();
+        },
+      };
+    }) as typeof slow.query);
+    const settle = () => query("SELECT login FROM users").all();
+    expect(upgrade(slow, path, { org: "", me: "" }, { tables: () => createTables(slow), settle })).toEqual([{ login: "me" }]);
+    between.mockRestore();
+    slow.close();
+    const saved = readdirSync(dir).filter((f) => f.startsWith("twice.sqlite.v"));
+    expect(saved).toEqual(["twice.sqlite.v1"]);
+    const copy = new Database(join(dir, "twice.sqlite.v1"));
+    expect(copy.query("PRAGMA user_version").get()).toEqual({ user_version: 1 });
+    copy.close();
+    const s = new Store(path);
+    expect(s.first.runs().map((r) => r.id)).toEqual(["a"]);
     s.db.close();
   });
   test("that is only half set up goes on with that", () => {
