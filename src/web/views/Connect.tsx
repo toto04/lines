@@ -49,7 +49,7 @@ export function Connect({ c }: { c: ReturnType<typeof useConnect> }) {
             <b>Run this on the machine where your agents should work.</b> It needs Node 22 or newer, T3 Code, and{" "}
             <span className="where">gh</span> signed in as {m.w.me}.
           </p>
-          <Command text={boxCommand(location.origin, "link", c.way.code)} />
+          <Command text={boxCommand(location.origin, c.way.version, "link", c.way.code)} />
           <p className="soft">
             The code works once, for another {countdown(c.way.until, now)}.
             {m.machine && ` The machine takes the place of ${m.w.box}, and asks you before it does.`}

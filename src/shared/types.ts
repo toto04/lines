@@ -322,7 +322,7 @@ export interface World {
   /**
    * `old`: it runs a version that can't wake agents or ask for reviews yet. `behind`: it can't assign issues or settle
    * threads yet. `none`: this person has no machine. `since`: when it was linked with a code. `update`: Lines has a newer
-   * `lines-box` for it.
+   * `lines-box` for it, and which.
    */
   dispatcher: {
     at: string | null;
@@ -331,7 +331,7 @@ export interface World {
     reviewEvidence?: boolean;
     none?: boolean;
     since?: string | null;
-    update?: boolean;
+    update?: number | null;
   };
   /** Start of the time you were away, kept until the next long absence. */
   awaySince: string;
@@ -388,10 +388,11 @@ export interface AccountInfo {
   members: Member[] | null;
 }
 
-/** What links a machine. `access`: Cloudflare Access is in front of Lines, and lets no new machine through. */
+/** What links a machine. `version`: of the `lines-box` that Lines has. `access`: Cloudflare Access is in front of Lines, and lets no new machine through. */
 export interface LinkCode {
   code: string;
   until: string;
+  version: number;
   access: boolean;
 }
 

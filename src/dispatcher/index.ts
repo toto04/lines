@@ -19,5 +19,5 @@ await run({
     ? { "cf-access-client-id": process.env.ACCESS_CLIENT_ID, "cf-access-client-secret": need("ACCESS_CLIENT_SECRET") }
     : undefined,
   // Optional.
-  mcp: Number(process.env.LINES_MCP_PORT) || undefined,
+  mcp: process.env.LINES_MCP_PORT ? Number(process.env.LINES_MCP_PORT) : undefined,
 });

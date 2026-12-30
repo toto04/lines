@@ -245,10 +245,10 @@ Lines then reads GitHub for about a minute, and you're on "Now", as the first ad
 On the machine where T3 Code runs and `gh` is signed in with your account, run the command that "Agents" shows under **Connect a machine**. It needs Node 22 or newer, on macOS or Linux:
 
 ```sh
-npx https://lines.example.org/box-6.tgz link K7QF-29XM
+npx --allow-remote=root https://lines.example.org/box-6.tgz link K7QF-29XM
 ```
 
-It downloads `lines-box` from your Lines (nothing is on npm), gets this machine a token of its own, and keeps both in `~/.lines-box`. Then it works until you stop it. `lines-box` starts it again, from `~/.local/bin`. It doesn't start by itself yet: that comes with [step 4.4](docs/multi-user.md#4-boxes). It never updates itself. "Agents" says when there is a newer one, with the command for it.
+It downloads `lines-box` from your Lines (nothing is on npm, and npm 12 only allows that with `--allow-remote=root`), gets this machine a token of its own, and keeps both in `~/.lines-box`. Then it works until you stop it. `lines-box` starts it again, from `~/.local/bin`. It doesn't start by itself yet: that comes with [step 4.4](docs/multi-user.md#4-boxes). It never updates itself. "Agents" says when there is a newer one, with the command for it.
 
 **Connect a machine only to a Lines you trust.** Whoever controls the server can write to every agent on it, and those can push code with your account.
 

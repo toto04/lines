@@ -6,5 +6,9 @@
  */
 export const BOX_VERSION = 6;
 export const BOX_FILE = `/box-${BOX_VERSION}.tgz`;
-/** What to run on the machine. `lines`: the address of Lines. */
-export const boxCommand = (lines: string, ...words: string[]) => ["npx", lines + BOX_FILE, ...words].join(" ");
+/**
+ * What to run on the machine. `lines`: the address of Lines. `version`: the one that the server has, since a page that has
+ * been open for long knows an older one. From npm 12 on, `npx` only takes a package from an address if it's told to.
+ */
+export const boxCommand = (lines: string, version: number, ...words: string[]) =>
+  ["npx --allow-remote=root", `${lines}/box-${version}.tgz`, ...words].join(" ");

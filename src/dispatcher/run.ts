@@ -7,8 +7,8 @@ import { GitHub } from "./github.ts";
 import { relay } from "./relay.ts";
 import { exec, T3 } from "./t3.ts";
 
-/** Lines doesn't know this machine any more. */
-export class Gone extends Error {}
+/** Lines doesn't know this machine any more. Nothing else that it asked for is done then. */
+export class Gone extends Unreachable {}
 
 /** What a machine calls itself. */
 export const host = () => hostname().replace(/\.(local|lan|home)$/i, "");
@@ -42,10 +42,17 @@ export async function run(way: Way): Promise<never> {
     }).catch((e: Error) => {
       throw new Unreachable(`Lines can't be reached. ${e.message}`);
     });
-    if (res.status === 401 && way.linked) throw new Gone("Lines doesn't know this machine any more");
+    // Only when Lines says so itself. One that has just started without its database, or something in front of it, may say 401 too.
+    if (res.status === 401 && way.linked) {
+      const { revoked } = (await res.json().catch(() => ({}))) as { revoked?: boolean };
+      throw revoked ? new Gone("Lines doesn't know this machine any more") : new Unreachable("Lines answered 401");
+    }
+    const elsewhere = way.access
+      ? "Cloudflare Access refused the service token"
+      : "something in front of it wants a sign-in, or it has moved";
     if (!res.ok)
       throw new (res.status >= 500 || res.status < 400 ? Unreachable : Error)(
-        `Lines answered ${res.status}${res.status >= 300 && res.status < 400 ? " (Cloudflare Access refused the service token)" : ""}`,
+        `Lines answered ${res.status}${res.status >= 300 && res.status < 400 ? ` (${elsewhere})` : ""}`,
       );
     return (await res.json()) as T;
   }
@@ -67,9 +74,10 @@ export async function run(way: Way): Promise<never> {
   }
   console.log(`Dispatcher: ${way.url} → T3 Code`);
   const mcp = way.mcp;
-  const local = mcp
-    ? relay(`${way.url}/mcp`, headers).listen(mcp, "127.0.0.1", () => console.log(`MCP: http://127.0.0.1:${mcp}/mcp`))
-    : null;
+  const local =
+    mcp !== undefined
+      ? relay(`${way.url}/mcp`, headers).listen(mcp, "127.0.0.1", () => console.log(`MCP: http://127.0.0.1:${mcp}/mcp`))
+      : null;
   let looked = 0;
   let wait = 0;
   for (;;) {

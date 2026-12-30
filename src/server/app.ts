@@ -1,7 +1,7 @@
 /** Every route. Built around plain Request → Response so tests can call it without a port. */
 import { z } from "zod";
 import { refused } from "../dispatcher/outcome.ts";
-import { BOX_FILE } from "../shared/box";
+import { BOX_FILE, BOX_VERSION } from "../shared/box";
 import { COMMIT_SHA, isActive, reviewsChanges } from "../shared/logic";
 import { atStart } from "../shared/org";
 import type { AccountInfo, Key, LinkCode, Run, StatusInfo } from "../shared/types";
@@ -375,7 +375,7 @@ export function createApp(o: AppOptions) {
       if (signal.aborted) return { org, jobs: [], watch: [] };
       if (my.out) throw new Denied("This account can't use Lines any more", 403);
       // Another machine has its place now, and must get what there is.
-      if (!still()) throw new Denied("This token was revoked");
+      if (!still()) throw new Denied("This token was revoked", 401, false, true);
       my.withdrawWakes();
       list = jobs(my, clientVersion);
     }
@@ -671,7 +671,7 @@ export function createApp(o: AppOptions) {
       my.revokeToken(id);
       return json({ ok: true });
     },
-    "POST /api/box/code": ({ my }) => json({ ...my.linkCode(), access: !!o.access } satisfies LinkCode, 201),
+    "POST /api/box/code": ({ my }) => json({ ...my.linkCode(), version: BOX_VERSION, access: !!o.access } satisfies LinkCode, 201),
     "POST /api/box/disconnect": async ({ my, req }) => {
       my.disconnect((await read(req, Body.disconnect)).since);
       return json({ ok: true });
@@ -741,7 +741,9 @@ export function createApp(o: AppOptions) {
     if (at === "POST /api/box/link") return link(req);
     if (at === `GET ${BOX_FILE}`) {
       await o.front?.(req, undefined, true);
-      return boxFile(o.dist, o.address?.() || url.origin);
+      // What is in front may speak https for Lines, and the token shouldn't travel without it.
+      const secure = req.headers.get("x-forwarded-proto") === "https";
+      return boxFile(o.dist, o.address?.() || (secure ? url.origin.replace(/^http:/, "https:") : url.origin));
     }
 
     const setup = await o.setup?.route(req, url);
@@ -762,7 +764,9 @@ export function createApp(o: AppOptions) {
     const my = store.as(user);
     const allowed = () => {
       if (still && !still())
-        throw role === "user" ? new Denied("This browser isn't signed in", 401, true) : new Denied("This token was revoked");
+        throw role === "user"
+          ? new Denied("This browser isn't signed in", 401, true)
+          : new Denied("This token was revoked", 401, false, true);
       if (my.out) throw new Denied("This account can't use Lines any more", 403);
       if (!may.includes(role) && !(role === "user" && my.admin && may.includes("admin")))
         throw new Denied(role === "user" && may.includes("admin") ? "Only an admin can do that" : "This token can't do that", 403);

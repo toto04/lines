@@ -4,6 +4,7 @@ import type { Job } from "../src/server/app";
 import { LinkCodes } from "../src/server/link-codes";
 import type { Person } from "../src/server/person";
 import type { Store } from "../src/server/store";
+import { BOX_VERSION } from "../src/shared/box";
 import { browser, ENV, fresh, gh, open, until } from "./browser";
 
 fresh();
@@ -65,13 +66,13 @@ describe("a code", () => {
     // It's there before it has asked for work, and what he sends waits for it.
     // The page knows by `since` that this one is new, and has nothing to say about a version it hasn't heard.
     const { since } = (await l.marco.account()).machine ?? {};
-    expect(await l.marco.world()).toMatchObject({ box: "naydra", dispatcher: { at: null, none: false, since, update: false } });
+    expect(await l.marco.world()).toMatchObject({ box: "naydra", dispatcher: { at: null, none: false, since, update: null } });
     expect((await l.marco.account()).machine).toMatchObject({ name: "naydra", at: null, since: expect.any(String) });
     expect((await l.marco.account()).tokens).toEqual([]);
     const run = await l.go(l.marco);
     expect(await l.jobs(got.token)).toMatchObject([{ type: "launch", run }]);
     expect((await l.marco.account()).machine?.at).toEqual(expect.any(String));
-    expect((await l.marco.world()).dispatcher).toMatchObject({ since, update: true });
+    expect((await l.marco.world()).dispatcher).toMatchObject({ since, update: BOX_VERSION });
     // Only what a box needs.
     expect((await l.box(got.token, "POST", "/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" })).status).toBe(200);
     for (const to of ["/api/world", "/api/account"]) expect([to, (await l.box(got.token, "GET", to)).status]).toEqual([to, 403]);

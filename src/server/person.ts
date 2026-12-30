@@ -322,7 +322,7 @@ export class Person {
         none: !linked,
         since: linked?.since ?? null,
         // One with the token in the settings isn't updated this way, and one that was just linked hasn't said what it runs.
-        update: !!linked?.since && !!this.machine?.version && v < BOX_VERSION,
+        update: linked?.since && this.machine?.version && v < BOX_VERSION ? BOX_VERSION : null,
       },
       awaySince: this.away.since ?? new Date(Date.now() - 864e5).toISOString(),
       plans,

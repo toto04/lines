@@ -3,11 +3,11 @@ import { afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { createLines } from "../src/server/lines";
+import { createLines } from "../src/server/lines";
 import type { Person } from "../src/server/person";
 import type { Store } from "../src/server/store";
 import { BOX_FILE, BOX_VERSION, boxCommand } from "../src/shared/box";
-import { browser, dir, fresh, open, until } from "./browser";
+import { browser, dir, ENV, fresh, open, running, until } from "./browser";
 
 fresh();
 let program: string;
@@ -81,7 +81,7 @@ function begin(program: string, home: string, args: string[]) {
   return {
     /** Waits until it has said this. */
     says: async (what: string) => {
-      const late = Date.now() + 10_000;
+      const late = Date.now() + 4000;
       while (!text.includes(what) && p.exitCode === null && Date.now() < late) await new Promise((r) => setTimeout(r, 10));
       expect(text).toContain(what);
     },
@@ -100,7 +100,6 @@ function begin(program: string, home: string, args: string[]) {
 describe("the download", () => {
   test("is there for a machine that has no way in yet, and says where it's from", async () => {
     const l = await ready();
-    expect(boxCommand(l.url, "link", "K7QF-29XM")).toBe(`npx ${l.url}/box-${BOX_VERSION}.tgz link K7QF-29XM`);
     const res = await l.lines.handle(new Request(`http://x${BOX_FILE}`));
     expect([res.status, res.headers.get("content-type"), res.headers.get("cache-control")]).toEqual([200, "application/gzip", "no-cache"]);
     const { about } = await machine(l.lines, l.url);
@@ -112,6 +111,41 @@ describe("the download", () => {
     });
     // Only this version, and nothing in its place: npx would keep it under the wrong number.
     expect((await browser(l.lines).call("GET", "/box-1.tgz")).status).toBe(404);
+  });
+
+  test("is run by the command that the page shows", async () => {
+    const l = await ready();
+    const home = mkdtempSync(join(tmpdir(), "lines-npx-"));
+    ends.push(() => rmSync(home, { recursive: true, force: true }));
+    const command = boxCommand(l.url, BOX_VERSION, "--version");
+    // Without the option, npm 12 refuses. The npm that runs here may be older.
+    expect(command).toBe(`npx --allow-remote=root ${l.url}${BOX_FILE} --version`);
+    const p = Bun.spawn(["sh", "-c", command], {
+      env: {
+        PATH: process.env.PATH,
+        HOME: home,
+        npm_config_cache: join(home, "npm"),
+        npm_config_update_notifier: "false",
+        npm_config_yes: "true",
+      },
+      stdin: "ignore",
+      stderr: "pipe",
+    });
+    const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
+    expect([await p.exited, out.trim().split("\n").at(-1), err.includes("npm error")]).toEqual([0, String(BOX_VERSION), false]);
+  }, 30_000);
+
+  test("says https when what is in front of Lines does, and nobody has said an address", async () => {
+    writeFileSync(join(dir, "lines-box.js"), program);
+    const lines = createLines({ ...ENV, db: join(dir, "lines.sqlite"), org: "Acme", me: "anna", githubToken: "a-token" }, dir);
+    running.push(lines);
+    const from = async (headers: Record<string, string>) => {
+      const res = await lines.handle(new Request(`http://lines.test${BOX_FILE}`, { headers }));
+      const files = await new Bun.Archive(await res.blob()).files();
+      return (JSON.parse((await files.get("package/package.json")?.text()) ?? "{}") as { lines: string }).lines;
+    };
+    expect(await from({ "x-forwarded-proto": "https" })).toBe("https://lines.test");
+    expect(await from({})).toBe("http://lines.test");
   });
 
   test("says when it wasn't built", async () => {
@@ -131,7 +165,7 @@ describe("a machine", () => {
     const first = start("link", code.toLowerCase(), "--name", "marco-mbp");
     await first.says("It takes work from Lines as long as this runs.");
     await until(() => l.person.dispatcher === BOX_VERSION);
-    expect(await l.marco.world()).toMatchObject({ box: "marco-mbp", dispatcher: { none: false, update: false, at: expect.any(String) } });
+    expect(await l.marco.world()).toMatchObject({ box: "marco-mbp", dispatcher: { none: false, update: null, at: expect.any(String) } });
     await first.stop();
     // The token is only for this user.
     expect(statSync(file).mode & 0o777).toBe(0o600);
@@ -162,6 +196,29 @@ describe("a machine", () => {
     expect(gone.code).toBe(1);
     expect(gone.text).toContain("Lines doesn't know this machine any more");
     expect((await command().end()).text).toContain("Connect it again");
+  });
+
+  test("asks again when it's refused and Lines doesn't say that it's over", async () => {
+    const l = await ready();
+    // What Lines says when its database isn't there yet.
+    const lost = createLines({ ...ENV, db: join(dir, "empty.sqlite") }, dir);
+    running.push(lost);
+    const poll = new Request("http://x/api/dispatch/poll?v=6", { headers: { authorization: "Bearer nobodys" } });
+    const [early, late] = [await lost.handle(poll.clone()), await l.lines.handle(poll)];
+    expect([early.status, await early.json()]).toEqual([401, { error: "Unknown token" }]);
+    expect([late.status, await late.json()]).toEqual([401, { error: "Unknown token", revoked: true }]);
+    // What a proxy says, and then Lines.
+    let asked = 0;
+    const fetch = (req: Request) => (asked++ ? l.lines.handle(req) : new Response("Who are you?", { status: 401 }));
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch });
+    ends.push(() => server.stop(true));
+    const url = `http://127.0.0.1:${server.port}`;
+    const { start, file, home } = await machine(l.lines, url);
+    mkdirSync(join(home, ".lines-box"));
+    writeFileSync(file, JSON.stringify({ url, token: "nobodys", login: "marco", org: "Acme", code: "X" }));
+    const { code, text } = await start().end();
+    expect([code, asked, text.match(/Lines answered 401 \(next try in \ds\)/g)?.length]).toEqual([1, 2, 1]);
+    expect(text).toContain("Lines doesn't know this machine any more");
   });
 
   test("doesn't take the place of another one without being told to", async () => {
@@ -204,6 +261,13 @@ describe("a machine", () => {
     await p.says("is something else, so it stays");
     expect(readFileSync(installed, "utf8")).toBe("theirs");
     await p.stop();
+    // Nor does it need a command.
+    const strict = await machine(l.lines, l.url);
+    writeFileSync(join(strict.home, ".local"), "not a folder");
+    const works = strict.start("link", await l.code(), "--replace");
+    await works.says("There is no command lines-box");
+    await works.says("It takes work");
+    await works.stop();
     await l.server.stop(true);
     expect(await said((await machine(l.lines, l.url)).start("link", "AAAA-AAAA"))).toContain("can't be reached");
   });
@@ -211,7 +275,8 @@ describe("a machine", () => {
   test("is told about a newer version, and takes it with one command", async () => {
     const l = await ready();
     const { start, command, home, file } = await machine(l.lines, l.url);
-    const p = start("link", await l.code());
+    const code = await l.code();
+    const p = start("link", code);
     await until(() => l.person.dispatcher === BOX_VERSION);
     await p.stop();
     const { token } = JSON.parse(readFileSync(file, "utf8")) as { token: string };
@@ -223,13 +288,22 @@ describe("a machine", () => {
         }),
       );
     await poll(BOX_VERSION - 1);
-    expect((await l.marco.world()).dispatcher).toMatchObject({ update: true, old: false, behind: false });
+    expect((await l.marco.world()).dispatcher).toMatchObject({ update: BOX_VERSION, old: false, behind: false });
 
     const there = join(home, ".lines-box/app/lines-box.js");
     writeFileSync(there, `${program}\n// The one before.`);
     expect((await command("update").end()).text).toContain(`This is version ${BOX_VERSION}`);
     expect((await start("update").end()).code).toBe(0);
     expect(readFileSync(there, "utf8")).toBe(program);
+    // A command from before the update doesn't undo it.
+    writeFileSync(join(home, ".lines-box/app/package.json"), JSON.stringify({ version: `${BOX_VERSION + 1}.0.0` }));
+    writeFileSync(there, "the next one");
+    const old = start("link", code);
+    await old.says(`lines-box ${BOX_VERSION + 1} is here already`);
+    await old.says("It takes work");
+    await old.stop();
+    expect((await start("update").end()).code).toBe(1);
+    expect(readFileSync(there, "utf8")).toBe("the next one");
     // One from another Lines isn't for this machine.
     const { start: theirs } = await machine(l.lines, "https://other.example.org", home);
     expect((await theirs("update").end()).text).toContain("https://other.example.org");

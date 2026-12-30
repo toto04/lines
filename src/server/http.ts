@@ -91,7 +91,9 @@ export async function answered(req: Request, work: (url: URL) => Promise<Respons
     return await work(new URL(req.url));
   } catch (e) {
     // `door` tells the page that this browser can sign in right here, with a code.
-    if (e instanceof Denied) return json({ error: e.message, ...(e.door && { door: true }) }, e.status);
+    // `revoked` tells a machine that it doesn't have to ask again.
+    if (e instanceof Denied)
+      return json({ error: e.message, ...(e.door && { door: true }), ...(e.revoked && { revoked: true }) }, e.status);
     if (e instanceof NotFound) return json({ error: e.message }, 404);
     if (e instanceof Conflict) return json({ error: e.message }, 409);
     if (e instanceof z.ZodError) return json({ error: z.prettifyError(e) }, 400);

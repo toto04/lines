@@ -91,19 +91,37 @@ function put(file: string, write: (to: string) => void) {
   renameSync(next, file);
 }
 
+/** The version in its own folder, or 0. */
+function installed(): number {
+  try {
+    return Number.parseInt((JSON.parse(readFileSync(join(APP, "package.json"), "utf8")) as { version: string }).version, 10) || 0;
+  } catch {
+    return 0;
+  }
+}
+
 /** Puts this copy into its own folder, and `lines-box` where commands are. */
 function install() {
   mkdirSync(APP, { recursive: true, mode: 0o700 });
-  if (!settled()) {
+  // An old command that somebody runs again doesn't undo an update.
+  const newer = installed() > BOX_VERSION;
+  if (newer) say(`! lines-box ${installed()} is here already, so it stays. This is ${BOX_VERSION}.`);
+  else if (!settled()) {
     for (const f of FILES) put(join(APP, f), (to) => copyFileSync(join(here, f), to));
     chmodSync(join(APP, "lines-box.js"), 0o755);
   }
   const target = join(APP, "lines-box.js");
-  mkdirSync(BIN, { recursive: true });
-  const there = lstatSync(COMMAND, { throwIfNoEntry: false });
-  if (!there) symlinkSync(target, COMMAND);
-  else if (!there.isSymbolicLink() || readlinkSync(COMMAND) !== target)
-    return say(`! ${COMMAND} is something else, so it stays. Start this one with ${target}`);
+  try {
+    mkdirSync(BIN, { recursive: true });
+    const there = lstatSync(COMMAND, { throwIfNoEntry: false });
+    if (!there) symlinkSync(target, COMMAND);
+    else if (!there.isSymbolicLink() || readlinkSync(COMMAND) !== target)
+      return say(`! ${COMMAND} is something else, so it stays. Start this one with ${target}`);
+  } catch (e) {
+    // It works without the command, too.
+    return say(`! There is no command lines-box: ${(e as Error).message}. Start it with ${target}`);
+  }
+  if (newer) return;
   if ((process.env.PATH ?? "").split(delimiter).includes(BIN)) done(`lines-box ${BOX_VERSION} is here, as the command lines-box`);
   else done(`lines-box ${BOX_VERSION} is here. Its folder isn't in your PATH, so start it with ${COMMAND}`);
 }
@@ -161,7 +179,8 @@ async function link(code: string, o: { name?: string; replace?: boolean }) {
 }
 
 async function work(way: Link) {
-  await run({ url: way.url, token: way.token, linked: true, mcp: Number(process.env.LINES_MCP_PORT) || undefined }).catch((e) => {
+  const port = process.env.LINES_MCP_PORT;
+  await run({ url: way.url, token: way.token, linked: true, mcp: port ? Number(port) : undefined }).catch((e) => {
     if (e instanceof Gone)
       throw new Stop(`${e.message}: it was disconnected, or another one has its place. Connect it again under "Agents".`);
     throw e;
@@ -194,6 +213,7 @@ async function main() {
     if (!way) throw new Stop('This machine isn\'t connected. Lines shows the command for that under "Agents".');
     if (settled()) throw new Stop(`This is version ${BOX_VERSION}. If there is a newer one, "Agents" in Lines shows the command for it.`);
     if (origin() !== way.url) throw new Stop(`This copy is from ${origin()}, and the machine works for ${way.url}.`);
+    if (installed() > BOX_VERSION) throw new Stop(`lines-box ${installed()} is here already, and this is ${BOX_VERSION}.`);
     install();
     return say("If the one before still runs, stop it and start it again.");
   }

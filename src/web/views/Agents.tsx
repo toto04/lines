@@ -254,7 +254,7 @@ export function Agents() {
               <p>
                 <b>There is a newer lines-box for {m.w.box}.</b> Run this there, then stop the one that runs and start it again.
               </p>
-              <Command text={boxCommand(location.origin, "update")} />
+              <Command text={boxCommand(location.origin, m.w.dispatcher.update, "update")} />
             </div>
           </Item>
         )}

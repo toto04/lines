@@ -351,7 +351,7 @@ describe("a token", () => {
     expect((await marco.call("POST", `/api/tokens/${id}/revoke`)).status).toBe(200);
     go();
     const res = await late;
-    expect([res.status, await res.json()]).toEqual([401, { error: "This token was revoked" }] as never);
+    expect([res.status, await res.json()]).toEqual([401, { error: "This token was revoked", revoked: true }] as never);
     expect((await marco.world()).notes).toEqual([]);
     expect((await ask(l, one, "POST", "/mcp", {})).status).toBe(401);
     expect((await marco.call("POST", `/api/tokens/${id}/revoke`)).status).toBe(404);
