@@ -141,6 +141,7 @@ export function createSetup(o: SetupOptions) {
       return who && step === "done" ? admit(req, who) : go("/");
     });
 
+  let complained = 0;
   /** Back from signing in. */
   async function arrived(req: Request, q: URLSearchParams, verifier: string): Promise<Response> {
     if (q.get("error") === "access_denied") return go("/", [o.door.arrived()]);
@@ -148,7 +149,11 @@ export function createSetup(o: SetupOptions) {
       return await admit(req, await github.who(q.get("code"), verifier));
     } catch (e) {
       if (!(e instanceof Conflict || e instanceof GitHubError)) throw e;
-      console.error("sign-in:", e.message);
+      // Once a minute is enough to see that something is wrong. Strangers can cause as many as they like.
+      if (Date.now() - complained > 60_000) {
+        complained = Date.now();
+        console.error("sign-in:", e.message);
+      }
       return go(`/?sign-in=${"github" satisfies No}`, [o.door.arrived()]);
     }
   }
@@ -256,8 +261,7 @@ export function createSetup(o: SetupOptions) {
 /** All there is until Lines knows what it's about. */
 export function setupOnly(setup: Setup, github: GitHubApp, front: Front, dist: string) {
   return (req: Request) =>
-    answered(async () => {
-      const url = new URL(req.url);
+    answered(req, async (url) => {
       if (`${req.method} ${url.pathname}` === "GET /healthz") return json({ ok: true });
       // GitHub tells every App that it has been installed. An error would be the first thing that "Status" shows.
       if (`${req.method} ${url.pathname}` === `POST ${HOOK}`) {
