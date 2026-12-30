@@ -25,6 +25,7 @@ import {
   Ring,
   rabbitText,
   Strip,
+  Stuck,
   Swap,
   Take,
   TheirAgents,
@@ -671,6 +672,11 @@ function PullBody({ p }: { p: Pull }) {
         <Banner act={p.merged ? "done" : "stop"} title={p.merged ? "Merged" : "Closed without merging"}>
           {age(p.merged ?? p.closed, m.now)}
         </Banner>
+      )}
+      {p.talk.some((t) => t.stuck) && (
+        <Block title="Where the agents stopped">
+          <Stuck p={p} />
+        </Block>
       )}
       <Around p={p} />
       {p.excerpt && <p>{p.excerpt}</p>}

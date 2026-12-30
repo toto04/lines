@@ -92,6 +92,20 @@ export interface Talk {
   last: string;
   at: string;
   url: string;
+  /**
+   * The author and whoever opened the thread have both answered `ANSWERS` times, and it's still open. Their agents leave it
+   * alone from then on, and the two people decide. Everybody sees the same: it only depends on what is on GitHub.
+   */
+  stuck?: Side[];
+}
+/** One of the two in a thread that goes nowhere. */
+export interface Side {
+  by: string;
+  /** What they said last. Only for the page: it must never get into a message for an agent. */
+  text: string;
+  at: string;
+  /** When they answered, oldest first. */
+  answers: string[];
 }
 
 interface Base {
@@ -228,6 +242,8 @@ export interface Follow {
   asked?: boolean;
   /** Pull requests that had to be merged before this one, and the agent knows that they are. */
   landed?: Key[];
+  /** The threads by address that the user let this agent go on with, and when. `told`: the agent knows. */
+  goOn?: Record<string, { at: string; told?: boolean }>;
   rounds: number;
 }
 

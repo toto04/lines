@@ -1,9 +1,23 @@
 /** Turns GitHub's data into items with a plan, a CodeRabbit state and a short text. Pure functions. */
-import { NOTHING_LEFT } from "../shared/logic";
+import { ANSWERS, NOTHING_LEFT } from "../shared/logic";
 import { finder, type Org, perOrg } from "../shared/org";
-import type { Finding, Item, Key, OpenRoadmapRoot, Plan, PlanSetup, Pull, Rabbit, RabbitState, Review, Talk, Task } from "../shared/types";
+import type {
+  Finding,
+  Item,
+  Key,
+  OpenRoadmapRoot,
+  Plan,
+  PlanSetup,
+  Pull,
+  Rabbit,
+  RabbitState,
+  Review,
+  Side,
+  Talk,
+  Task,
+} from "../shared/types";
 import { DEPS, type Layout, MIN_SUB_ISSUES, NO_LAYOUT, OTHER, type PlanConfig, SPARE_COLORS } from "./layout";
-import { LATEST, type Raw, type RawIssue, type RawPull, type RawThread, rawKey } from "./raw";
+import { LATEST, type Raw, type RawAnswer, type RawIssue, type RawPull, type RawThread, rawKey } from "./raw";
 
 const RABBIT = "coderabbitai";
 /** The key as Lines has it, if it knows the record. */
@@ -206,17 +220,55 @@ function heard(t: RawThread, team: Set<string>) {
   });
 }
 
+/** What somebody wrote in a comment, as one short text without its formatting. */
+function words(body = ""): string {
+  const text = body
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/```[\s\S]*?(```|$)/g, " … ")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/[`*]|^\s*[#>]+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return text.length > 280 ? `${text.slice(0, 275).replace(/\s\S*$/, "")}…` : text;
+}
+
+/**
+ * The two sides of a thread in which both have answered `ANSWERS` times. Whoever speaks after the other one answers, however
+ * many comments that takes. Only the author and whoever opened the thread count: with an agent of the author as its reviewer,
+ * both write with the same account, and nobody can tell them apart. Lines reads the last `LATEST` comments, and that is enough.
+ * GitHub doesn't say when a thread was opened again, so one that was resolved in between isn't counted from zero.
+ */
+function sides(t: RawThread, author: string, team: Set<string>): Side[] | undefined {
+  const first = t.comments.nodes[0];
+  const from = first ? login(first) : author;
+  if (from === author || !team.has(from) || !team.has(author)) return;
+  const said = some(t.latest ?? { nodes: [] }).filter((c) => login(c) === from || login(c) === author);
+  const answers = said.filter((c, i) => i > 0 && login(c) !== login(said[i - 1] as RawAnswer));
+  const when = (c: RawAnswer) => c.publishedAt ?? c.createdAt;
+  const both = [from, author].map((by): Side => {
+    const last = said.findLast((c) => login(c) === by);
+    return {
+      by,
+      text: words(last?.body),
+      at: last ? when(last) : "",
+      answers: answers.filter((c) => login(c) === by).map(when),
+    };
+  });
+  return both.every((s) => s.answers.length >= ANSWERS) ? both : undefined;
+}
+
 /** What the team and CodeRabbit said. Everybody else is left out on purpose: see `Talk`. */
 function talk(p: RawPull, team: Set<string>): Talk[] {
   const out: Talk[] = [];
-  const add = (kind: Talk["kind"], from: string, last: string, at: string | null, url?: string) => {
+  const add = (kind: Talk["kind"], from: string, last: string, at: string | null, url?: string, stuck?: Side[]) => {
     const counts = team.has(last) || (last === RABBIT && kind !== "comment");
-    if (at && url && counts) out.push({ kind, from, last, at, url });
+    if (at && url && counts) out.push({ kind, from, last, at, url, ...(stuck && { stuck }) });
   };
   for (const t of some(p.reviewThreads)) {
     const first = t.comments.nodes[0];
     const last = heard(t, team);
-    if (!t.isResolved && first && last) add("thread", login(first), login(last), last.publishedAt ?? last.createdAt, first.url);
+    if (!t.isResolved && first && last)
+      add("thread", login(first), login(last), last.publishedAt ?? last.createdAt, first.url, sides(t, login(p), team));
   }
   for (const v of some(p.latestReviews)) {
     const by = login(v);

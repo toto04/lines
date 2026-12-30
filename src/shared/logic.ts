@@ -137,6 +137,8 @@ function goesFirst(l: MergeOrder[]): string {
 
 /** How an agent's last review reads. The author's agent isn't woken for it, because there is nothing to do about it. */
 export const NOTHING_LEFT = "Nothing left to fix.";
+/** After this many answers by each side, two agents stop in a thread and their people decide. */
+export const ANSWERS = 3;
 
 /** Indexes a world once and answers every question about it. */
 export class Model {
@@ -380,16 +382,27 @@ export class Model {
     if (p.draft) return A("draft", "Draft", lastAge);
     if ((this.now - +new Date(last)) / HOUR > 720) return A("stop", "Parked", `${p.conflicts ? "has conflicts, " : ""}${lastAge}`);
     const cr = this.wanting(p);
+    const stuck = p.talk.filter((t) => t.stuck);
+    // All that is left of what they want is what the two don't agree on.
+    const argues = (r: Review) =>
+      stuck.some((t) => t.from === r.by) && !p.talk.some((t) => t.kind === "thread" && !t.stuck && t.from === r.by);
     // GitHub takes a reviewer off the list when they answer, so one who is on it was asked again.
-    const standing = cr.find((r) => last <= r.decided && !p.requested.includes(r.by) && !this.content(p, r));
+    const theirs = cr.filter((r) => last <= r.decided && !p.requested.includes(r.by) && !this.content(p, r));
+    const standing = theirs.find((r) => !argues(r));
     if (standing) return A("fix", "Make changes", `${standing.by} asked for changes`);
-    const open = p.threads + (p.rabbit?.open ?? 0);
+    // The agents leave the stuck ones alone, and everything else goes on.
+    const open = p.threads - stuck.length + (p.rabbit?.open ?? 0);
     if (p.conflicts) return A("fix", "Fix conflicts", open ? `and ${plural(open, "open comment")}` : "it can’t be merged until then");
     if (p.checks === "FAILURE") return A("fix", "Fix checks", "checks are failing");
     // They commented after the fix, and nobody asks for another look before that has an answer.
-    const said = p.talk.filter((t) => t.at >= last && cr.some((r) => !p.requested.includes(r.by) && unanswered(p, r, t)));
+    const said = p.talk.filter((t) => !t.stuck && t.at >= last && cr.some((r) => !p.requested.includes(r.by) && unanswered(p, r, t)));
     if (said.length)
       return A("fix", "Answer", `${plural(said.length, "open comment")} from ${uniq(said.map((t) => t.last)).join(" and ")}`);
+    const decide = () => {
+      const by = uniq(stuck.flatMap((t) => t.stuck?.map((s) => s.by) ?? []));
+      return A("decide", "Decide", `${listed(by)} don’t agree ${stuck.length > 1 ? `in ${stuck.length} threads` : "in a thread"}`, by);
+    };
+    if (theirs.length) return decide();
     const content = p.reviews.filter((r) => this.content(p, r)).map((r) => r.by);
     if (cr.some((r) => !content.includes(r.by)))
       return A(
@@ -398,6 +411,7 @@ export class Model {
         cr.some((r) => last > r.decided) ? "new commits since the changes were requested" : "asked for another look",
         uniq([...cr.map((r) => r.by), ...p.requested, ...content]),
       );
+    if (stuck.length && !open) return decide();
     if (!cr.length && this.approved(p)) {
       const by = p.reviews.filter((r) => r.state === "APPROVED" && this.w.team.includes(r.by));
       const how = by.length && by.every((r) => r.commit && r.commit !== p.head) ? "approved before the newest commits" : "approved";
@@ -422,17 +436,17 @@ export class Model {
       return A("merge", "Merge", [`${how}, ${checks}`, this.aside(p)].filter(Boolean).join(". "));
     }
     const answered = p.talk.filter(
-      (t) => t.kind === "thread" && t.last === p.author && t.from !== p.author && this.w.team.includes(t.from),
+      (t) => t.kind === "thread" && !t.stuck && t.last === p.author && t.from !== p.author && this.w.team.includes(t.from),
     );
     // Whoever opened a thread closes it, so once all are answered it's their turn.
-    if (p.threads && !p.outside && answered.length === p.threads && !p.rabbit?.open)
+    if (answered.length && !p.outside && answered.length === open)
       return A(
         "review",
         "Look again",
         answered.length > 1 ? "answers to read" : "an answer to read",
         uniq([...answered.map((t) => t.from), ...p.requested]),
       );
-    if (p.threads) return A("fix", "Answer", plural(open, "open comment"));
+    if (p.threads > stuck.length) return A("fix", "Answer", plural(open, "open comment"));
     if (p.rabbit?.open) return A("fix", "Answer rabbit", `${plural(p.rabbit.open, "CodeRabbit comment")} open`);
     if (p.requested.length) return A("review", "Review", lastAge, uniq([...p.requested, ...content]));
     if (content.length) {
@@ -637,6 +651,13 @@ export class Model {
   }
   /** What the agent on a PR does about its need. Nothing: it's still yours. */
   private handled(p: Pull, n: Need): { on: string; why: string } | null {
+    if (n.verb === "Decide") {
+      // Their agent goes on in all of them, or there would be something to decide.
+      if (this.stuck(p).length) return null;
+      const t = p.talk.find((x) => x.stuck && x.last !== this.w.me);
+      if (t) return { on: AGENT, why: "goes on in the thread" };
+      return { on: listed(n.by.filter((u) => u !== this.w.me)), why: "has an answer to read" };
+    }
     if (!["fix", "review", "ask", "merge", "wait"].includes(n.act)) return null;
     const r = this.agentsOn(p.key).find((x) => x.pr === p.key && (x.kind === "review") === (n.act === "review"));
     if (!r) return null;
@@ -662,17 +683,31 @@ export class Model {
     // It had its turn on this commit and the problem is still there.
     if ((p.conflicts && f.clash === p.head) || (p.checks === "FAILURE" && f.failed === p.head)) return null;
     const theirs = p.talk.filter((t) => t.last !== p.author);
-    if (p.conflicts || p.checks === "FAILURE" || theirs.some((t) => t.at > f.since)) return { on: AGENT, why: "will take care of it" };
+    if (p.conflicts || p.checks === "FAILURE" || theirs.some((t) => this.wakes(t, f))) return { on: AGENT, why: "will take care of it" };
     // It left a thread without an answer, so it needs you.
-    if (theirs.some((t) => t.kind === "thread")) return null;
+    if (theirs.some((t) => t.kind === "thread" && !t.stuck)) return null;
     // Once it's approved, an answer that nobody reacts to is no reason to wait.
     if (this.approved(p)) return null;
     const waits = (t: Talk) => t.from !== "coderabbitai" || this.now - +new Date(t.at) < RABBIT_READS;
-    const read = uniq(p.talk.filter((t) => t.kind === "thread" && t.last === p.author && waits(t)).map((t) => t.from)).filter(
+    const read = uniq(p.talk.filter((t) => t.kind === "thread" && !t.stuck && t.last === p.author && waits(t)).map((t) => t.from)).filter(
       (u) => u !== p.author,
     );
     return read.length ? { on: read.join(", "), why: "has an answer to read" } : null;
   }
+  /** The user's agent that Lines wakes for a pull request. Whoever wrote it has one that looks after it, everybody else a reviewer. */
+  follower = (p: Pull): Run | undefined =>
+    this.agentsOn(p.key).find((r) => r.pr === p.key && r.follow?.as === (p.author === this.w.me ? "author" : "reviewer"));
+  /** Whether the user's agent still may answer in a thread that is stuck. */
+  private goesOn(t: Talk, f?: Follow | null): boolean {
+    const at = f?.goOn?.[t.url]?.at;
+    const mine = t.stuck?.find((s) => s.by === this.w.me);
+    return !!at && !!mine && mine.answers.filter((x) => x > at).length < ANSWERS;
+  }
+  /** Something was said that this agent hasn't heard yet, and it's still its business. */
+  wakes = (t: Talk, f: Follow): boolean => (t.stuck ? this.goesOn(t, f) && (t.at > f.since || !f.goOn?.[t.url]?.told) : t.at > f.since);
+  /** The threads in which the user and somebody else don't agree, without those that the user's agent goes on with. */
+  stuck = (p: Pull, f: Follow | null | undefined = this.follower(p)?.follow): Talk[] =>
+    p.talk.filter((t) => t.stuck?.some((s) => s.by === this.w.me) && (this.w.dispatcher.old || !this.goesOn(t, f)));
   /**
    * What to say about a pull request: its need, but not "Merge" while the agent on it isn't done. Nobody should merge it under
    * its hands. The board, the panel and the agents have to say the same.
@@ -702,7 +737,7 @@ export class Model {
     const last = +new Date(p.lastCommit ?? "");
     if (p.state !== "open" || p.draft || p.outside || p.author !== this.w.me || !this.w.dispatcher.reviewEvidence) return;
     if (!this.wanting(p).includes(v) || !p.head || v.commit === p.head || p.requested.includes(v.by)) return;
-    if (this.askedFor(p, v, request) || p.talk.some((t) => unanswered(p, v, t))) return;
+    if (this.askedFor(p, v, request) || p.talk.some((t) => !t.stuck && unanswered(p, v, t))) return;
     return this.w.runs.find(
       (r) =>
         r.pr === p.key &&
@@ -733,7 +768,7 @@ export class Model {
     const busy = this.agentsOn(p.key).find((r) => r.pr === p.key && writes(r) && isBusy(r));
     if (busy) return { on: AGENT, why: asks(busy) ? "needs your answer first" : "is still working on it" };
     const f = this.agentsOn(p.key).find((r) => r.pr === p.key && writes(r))?.follow;
-    if (f && !this.w.dispatcher.old && p.talk.some((t) => t.last !== p.author && t.at > f.since))
+    if (f && !this.w.dispatcher.old && p.talk.some((t) => t.last !== p.author && this.wakes(t, f)))
       return { on: AGENT, why: "will take care of it" };
     const theirs = this.wanting(p).filter((v) => !p.requested.includes(v.by) && !this.content(p, v));
     if (!theirs.length) return {};
@@ -772,6 +807,7 @@ export class Model {
       const n = this.need(p);
       if (!n || p.author === DEPENDABOT) continue;
       const x: Duty = { key: p.key, ...n, weight: this.behind(p.key) };
+      const before = [todo, wait, parked].map((l) => l.length);
       const asked = p.requested.includes(u) || p.reviews.some((r) => r.by === u && r.state === "CHANGES_REQUESTED");
       if (n.act === "draft" || n.act === "stop") {
         // A draft that an agent works on isn't lying around.
@@ -808,6 +844,22 @@ export class Model {
           on: p.author,
           why: n.verb === "Make changes" ? "has to make your changes" : n.act === "merge" ? "can merge it" : `has to act first: ${n.why}`,
         });
+      const stuck = u === this.w.me ? this.stuck(p) : p.talk.filter((t) => t.stuck?.some((s) => s.by === u));
+      if (stuck.length && n.act !== "stop") {
+        // A person has to do this, whatever else goes on here. Each pull request is there only once, so the rest is a part of it.
+        const [rest] = [todo, wait, parked].map((l, i) => (l.length > (before[i] ?? 0) ? l.pop() : undefined));
+        const who = uniq(stuck.flatMap((t) => t.stuck?.map((s) => s.by) ?? [])).filter((x) => x !== u);
+        const where = stuck.length > 1 ? `in ${stuck.length} threads` : "in a thread";
+        const also = rest && rest.verb !== "Decide" ? `. Also: ${rest.verb.toLowerCase()}, ${rest.why}` : "";
+        todo.push({
+          ...x,
+          act: "decide",
+          verb: "Decide",
+          why: `you and ${listed(who)} don’t agree ${where}, so the agents stopped there${also}`,
+          by: [u],
+          on: undefined,
+        });
+      }
     }
     if (u === this.w.me) {
       for (const r of this.w.runs) {
@@ -1068,7 +1120,7 @@ export class Model {
           ask: "hasn’t asked anybody for a review since you looked at it",
           fix: `has to ${n.verb.toLowerCase()}: ${n.why}`,
           merge: `can merge it: ${n.why}`,
-          decide: `has to decide the order: ${n.why}`,
+          decide: n.verb === "Decide" ? `have to decide: ${n.why}` : `has to decide the order: ${n.why}`,
           review: this.turnOf(n),
           wait: `can’t merge it yet: ${n.why}`,
           draft: `has it as a draft, ${n.why}`,

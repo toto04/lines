@@ -11,7 +11,7 @@ closingIssuesReferences(first:20){nodes{number repository{name}}}
 reviewRequests(first:10){nodes{requestedReviewer{... on User{login}}}}
 latestReviews(first:15){nodes{author{login} state submittedAt url body commit{oid}}}
 opinions:latestOpinionatedReviews(first:15){nodes{author{login} state submittedAt}}
-reviewThreads(first:100){nodes{isResolved path line comments(first:1){nodes{author{login} body url}} latest:comments(last:${LATEST}){nodes{author{login} createdAt publishedAt}}}}
+reviewThreads(first:100){nodes{isResolved path line comments(first:1){nodes{author{login} body url}} latest:comments(last:${LATEST}){nodes{author{login} createdAt publishedAt body}}}}
 comments(first:12){nodes{author{login} body updatedAt}}
 recent:comments(last:15){nodes{author{login} createdAt url}}
 commits(last:1){nodes{commit{committedDate statusCheckRollup{state contexts(first:60){nodes{__typename ... on CheckRun{name title status conclusion} ... on StatusContext{context description state}}}}}}}}`;

@@ -41,6 +41,10 @@ export const DISPATCHER_REVIEW_EVIDENCE = 4;
 export const DISPATCHER_ATTEMPTS = 5;
 /** A dispatcher that can't check a recorded message may hold it for this long. */
 export const DELIVERY_WAIT = 6 * 36e5;
+/** What the user allowed an agent while a message was on its way. If the message is taken back, the agent doesn't know yet. */
+const allowed = (is: Follow | null, was: Follow) =>
+  is?.goOn &&
+  Object.fromEntries(Object.entries(is.goOn).map(([url, g]) => [url, was.goOn?.[url]?.at === g.at ? was.goOn[url] : { at: g.at }]));
 const BUSY_WAIT = 5 * 60_000;
 const LONGEST_WAIT = 6 * 36e5;
 /** An attempt whose outcome isn't known yet is worth another look after this. */
@@ -737,6 +741,16 @@ export class Person {
     );
   /** What the reviewer knows about being asked again. */
   markAsked = (r: Run, asked: boolean) => r.follow && this.mark(r.id, { follow: { ...r.follow, asked } });
+  /** The user's agent may answer a few more times in a thread where it and somebody else don't agree. */
+  goOn(i: string, url: string) {
+    const r = this.getRun(i);
+    const m = this.model();
+    const p = r.pr ? m.pull(r.pr) : undefined;
+    if (!r.follow || !p || m.follower(p)?.id !== i) throw new Conflict("This agent doesn't look after it any more");
+    if (!m.stuck(p, r.follow).some((t) => t.url === url)) throw new Conflict("That thread goes on already, or it's resolved");
+    this.mark(i, { follow: { ...r.follow, goOn: { ...r.follow.goOn, [url]: { at: now() } } } });
+    return this.getRun(i);
+  }
   /** The user goes on with an issue that this run gave back. Lines asks again later if nothing comes of it. */
   keep(i: string) {
     if (isActive(this.getRun(i))) throw new Conflict("Its agent is still on it");
@@ -898,7 +912,7 @@ export class Person {
       if (!landed || this.told(r, was.follow).every((k) => landed.includes(k))) continue;
       this.db.transaction(() => {
         if (x) this.sent(x.id);
-        const follow = was.follow && { ...was.follow, nudge: r.follow?.nudge ?? was.follow.nudge };
+        const follow = was.follow && { ...was.follow, nudge: r.follow?.nudge ?? was.follow.nudge, goOn: allowed(r.follow, was.follow) };
         this.updateRun(r.id, { ...was, state: "watching", follow, was: undefined });
       })();
     }
@@ -937,7 +951,7 @@ export class Person {
     if (r.follow && x.was && isActive(r))
       this.updateRun(r.id, {
         state: "watching",
-        follow: { ...x.was, nudge: r.follow.nudge ?? x.was.nudge },
+        follow: { ...x.was, nudge: r.follow.nudge ?? x.was.nudge, goOn: allowed(r.follow, x.was) },
         notBefore: new Date(at + BUSY_WAIT).toISOString(),
       });
   }
