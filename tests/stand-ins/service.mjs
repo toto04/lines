@@ -30,6 +30,9 @@ function plist() {
   };
 }
 
+// macOS has an SSH agent for everything it starts.
+if (args.join(" ") === "getenv SSH_AUTH_SOCK") console.log("/launchd/agent");
+
 const pid = `${home}/service.pid`;
 const what = which === "systemctl" ? args[1] : args[0];
 if (["disable", "restart", "bootout"].includes(what) && existsSync(pid)) {

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, s
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { claim, type Now, working } from "../src/dispatcher/now";
-import { asInBackground, environment, lasting, launchd, node, plist, unit } from "../src/dispatcher/service";
+import { asInBackground, environment, lasting, launchd, node, plist, unit, withT3 } from "../src/dispatcher/service";
 
 let dir = "";
 const folder = () => (dir ||= realpathSync(mkdtempSync(join(tmpdir(), "lines-service-"))));
@@ -41,6 +41,26 @@ describe("what goes along into the background", () => {
     symlinkSync(join(folder(), "v26"), shell);
     const path = ["/x/_npx/1/node_modules/.bin", "bin", "/usr/bin", "", `${shell}/bin`, "/opt/two words", "/usr/bin"].join(":");
     expect(lasting(path)).toBe(["/usr/bin", join(folder(), "v26/bin"), "/opt/two words"].join(":"));
+  });
+
+  test("has the command of T3 Code's app if there is no other", () => {
+    const put = (at: string) => {
+      mkdirSync(join(folder(), at), { recursive: true });
+      writeFileSync(join(folder(), at, "t3"), "", { mode: 0o755 });
+      return join(folder(), at);
+    };
+    const env = { PATH: "/none", HOME: folder() };
+    expect(withT3(env)).toBe("/none");
+    const app = put(".t3/bin");
+    expect(withT3(env)).toBe(`/none:${app}`);
+    expect(withT3({ HOME: folder() })).toBe(app);
+    expect(withT3({ ...env, T3CODE_HOME: join(folder(), "else") })).toBe("/none");
+    const other = put("else/bin");
+    expect(withT3({ ...env, T3CODE_HOME: join(folder(), "else") })).toBe(`/none:${other}`);
+    // Somebody's own stays the one, unless it's only there for now.
+    expect(withT3({ ...env, PATH: other })).toBe(other);
+    const now = put("_npx/1/node_modules/.bin");
+    expect(withT3({ ...env, PATH: now })).toBe(`${now}:${app}`);
   });
 
   test("starts Node where an upgrade leaves it", () => {

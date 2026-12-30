@@ -1,5 +1,5 @@
 /** A machine for `lines-box`: a home of its own, and stand-ins for every command that would reach something real. */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -46,7 +46,7 @@ export function house(home = mkdtempSync(join(tmpdir(), "lines-home-"))) {
     // Only what would reach GitHub is made up.
     put(
       "git",
-      `#!/bin/sh\ncase "$*" in *ls-remote*) [ ! -f "$HOME/git.no" ] || { cat "$HOME/git.no" >&2; exit 1; } ;; *) exec "${real("git")}" "$@" ;; esac\n`,
+      `#!/bin/sh\ncase "$*" in *ls-remote*) echo "git fetches with $SSH_AUTH_SOCK" >> "$HOME/calls"; [ ! -f "$HOME/git.no" ] || { cat "$HOME/git.no" >&2; exit 1; } ;; *) exec "${real("git")}" "$@" ;; esac\n`,
     );
     for (const [name, answer] of Object.entries(COMMANDS)) put(name, script(name, answer));
     for (const name of ["systemctl", "launchctl"])
@@ -60,6 +60,11 @@ export function house(home = mkdtempSync(join(tmpdir(), "lines-home-"))) {
     breaks: (name: string, how: string | null) => (how === null ? rmSync(at(`${name}.no`)) : writeFileSync(at(`${name}.no`), how)),
     /** It was never installed. */
     without: (...names: string[]) => names.forEach((n) => void rmSync(join(bin, n))),
+    /** T3 Code is only here as an app, which has its command in a folder of its own. */
+    app: () => {
+      mkdirSync(at(".t3/bin"), { recursive: true });
+      renameSync(join(bin, "t3"), at(".t3/bin/t3"));
+    },
     knows: (name: string, what: string) => writeFileSync(at(`${name}.knows`), what),
     clone: (path: string, from: string, known = true) => {
       mkdirSync(at(path), { recursive: true });

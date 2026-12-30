@@ -1,5 +1,5 @@
 /** Keeps `lines-box` at work in the background, with what each system has for that: systemd on Linux, launchd on macOS. */
-import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -32,6 +32,26 @@ type Env = Record<string, string | undefined>;
 export function lasting(path: string): string {
   const dirs = path.split(delimiter).filter((d) => isAbsolute(d) && !/\/node_modules\//.test(`${d}/`));
   return [...new Set(dirs.map((d) => (d.includes("fnm_multishells") && existsSync(d) ? realpathSync(d) : d)))].join(delimiter);
+}
+/**
+ * The app of T3 Code keeps its command `t3` in a folder that isn't in the `PATH`. So that goes to the end, if there is no other
+ * `t3` or only one that is gone tomorrow.
+ */
+export function withT3(env: Env): string {
+  const path = env.PATH ?? "";
+  const has = (dir: string) => {
+    try {
+      accessSync(join(dir, "t3"), constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const app = join(env.T3CODE_HOME || join(env.HOME || homedir(), ".t3"), "bin");
+  const there = lasting(path)
+    .split(delimiter)
+    .some((d) => d && has(d));
+  return there || !has(app) ? path : [path, app].filter(Boolean).join(delimiter);
 }
 export function environment(env: Env): Record<string, string> {
   const out: Record<string, string> = {};
@@ -77,6 +97,8 @@ export interface Service {
   stop(): Promise<void>;
   /** The command that shows what it said. */
   log: string;
+  /** The SSH agent that the system gives it. It may not be the terminal's, and has another address after a reboot. */
+  agent?(): Promise<string>;
   /** What to know about when it runs. */
   note(): Promise<string | null>;
 }
@@ -198,6 +220,7 @@ export function launchd({ command, exec = run, home = homedir(), log, pause = 50
       rmSync(file);
     },
     log: `tail -n 50 ${log}`,
+    agent: async () => (await exec(["launchctl", "getenv", "SSH_AUTH_SOCK"]).catch(() => "")).trim(),
     note: async () => null,
   };
 }

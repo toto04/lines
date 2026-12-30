@@ -75,10 +75,12 @@ async function machine(lines: ReturnType<typeof createLines>, from: string, befo
   });
   return { ...it, start, command: (...args: string[]) => begin(installed, home, args, env), installed, file, about, port };
 }
+/** Makes a program think that it's on this system, whichever one the tests run on. */
+const on = (system: "linux" | "mac") => ({ NODE_OPTIONS: `--import=${join(import.meta.dir, `stand-ins/${system}.mjs`)}` });
 function begin(program: string, home: string, args: string[], env: Record<string, string> = {}) {
   const bin = join(home, "bin");
   const p = Bun.spawn([join(bin, "node"), program, ...args], {
-    env: { PATH: `${bin}:${join(home, ".local/bin")}`, HOME: home, ...env },
+    env: { PATH: `${bin}:${join(home, ".local/bin")}`, HOME: home, ...on("linux"), ...env },
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
@@ -220,14 +222,19 @@ Done. Lines calls this machine "marco-mbp".
   test("does the same with what macOS has for it", async () => {
     const l = await ready();
     const m = await machine(l.lines, l.url);
-    const mac = { NODE_OPTIONS: `--import=${join(import.meta.dir, "stand-ins/mac.mjs")}` };
-    const linked = await m.start
-      .with(mac)("link", await l.code(), "--name", "mac")
-      .end();
+    m.app();
+    m.clone("code/api", "git@github.com:acme/api.git");
+    const mac = m.start.with({ ...on("mac"), SSH_AUTH_SOCK: "/terminal/agent" });
+    const linked = await mac("link", await l.code(), "--name", "mac").end();
     expect(linked).toMatchObject({ code: 0, text: expect.stringContaining('Done. Lines calls this machine "mac".') });
     expect(m.calls().filter((c) => c.startsWith("systemctl"))).toEqual([]);
-    expect(existsSync(join(m.home, "Library/LaunchAgents/lines-box.plist"))).toBe(true);
-    expect((await m.start.with(mac)("stop").end()).code).toBe(0);
+    // Git is tried with the agent that the background will have.
+    expect(m.calls().filter((c) => c.startsWith("git fetches"))).toEqual(["git fetches with /launchd/agent"]);
+    const plist = readFileSync(join(m.home, "Library/LaunchAgents/lines-box.plist"), "utf8");
+    expect(plist).toContain(`${join(m.home, ".t3/bin")}</string>`);
+    // It has another address after a reboot.
+    expect(plist).not.toContain("SSH_AUTH_SOCK");
+    expect((await mac("stop").end()).code).toBe(0);
     expect(existsSync(join(m.home, "Library/LaunchAgents/lines-box.plist"))).toBe(false);
   }, 30_000);
 

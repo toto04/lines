@@ -23,7 +23,7 @@ export async function t3Runs(t3: T3): Promise<Check> {
     await t3.reach();
     return yes("T3 Code is running");
   } catch (e) {
-    if (missing(e)) return no("There is no command t3 here. Install it with: npm install -g t3");
+    if (missing(e)) return no("T3 Code isn't here, or its command t3 isn't. Install its app, or run: npm install -g t3");
     if (/No running T3 Code server/i.test(String(e))) return no("T3 Code isn't running. Start it, or run: t3 up");
     if (/unknown subcommand/i.test(String(e))) return no("This T3 Code is too old. Update it with: t3 update");
     return no(`T3 Code doesn't answer: ${said(e)}`);

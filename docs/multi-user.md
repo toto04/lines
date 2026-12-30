@@ -323,7 +323,7 @@ Each step is a pull request of its own again, and Naydra goes on as it is until 
 **4.4 It looks after itself.**
 
 - [x] The checks, and `status`.
-- [x] The background service on macOS and Linux. Nobody has tried the one for macOS on a real Mac yet.
+- [x] The background service on macOS and Linux.
 
 **4.5 Which repos are there.**
 

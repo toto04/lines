@@ -30,7 +30,7 @@ import { BOX_VERSION } from "../shared/box.ts";
 import { agents, type Check, repos, signedIn, t3Runs } from "./checks.ts";
 import { claim, type Now, working } from "./now.ts";
 import { Gone, host, run } from "./run.ts";
-import { asInBackground, environment, launchd, node, type Service, systemd } from "./service.ts";
+import { asInBackground, environment, launchd, node, type Service, systemd, withT3 } from "./service.ts";
 import { exec, T3, unattended } from "./t3.ts";
 
 const HOME = join(homedir(), ".lines-box");
@@ -292,6 +292,8 @@ async function prepare(): Promise<Service | null> {
     signIn = "env -u GH_TOKEN -u GITHUB_TOKEN gh auth login";
   }
   asInBackground(process.env);
+  const agent = await s.agent?.();
+  if (agent) process.env.SSH_AUTH_SOCK = agent;
   return s;
 }
 /** Checks everything, and lets it work. `again`: what to run once something that was missing is there. */
@@ -375,6 +377,7 @@ async function main() {
   if (process.platform === "win32") throw new Stop("lines-box runs on macOS and Linux. On Windows, use it inside WSL.");
   // The folder that this was typed in has settings of its own for some commands, and may be gone tomorrow.
   process.chdir(homedir());
+  process.env.PATH = withT3(process.env);
   if (what === "link" && code && !more.length) {
     port();
     const s = await prepare();
