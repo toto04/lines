@@ -7,7 +7,21 @@ import type { Database } from "bun:sqlite";
 import type { Observation } from "../dispatcher/dispatch";
 import { agentsOf, connected, hasAgent, isActive, Model, pushedBy, uniq } from "../shared/logic";
 import { atStart, finder, MACHINE } from "../shared/org";
-import type { Busy, Follow, Item, Key, MergeOrder, Note, Question, Run, RunKind, Task, TokenKind, World } from "../shared/types";
+import type {
+  AccountInfo,
+  Busy,
+  Follow,
+  Item,
+  Key,
+  MergeOrder,
+  Note,
+  Question,
+  Run,
+  RunKind,
+  Task,
+  TokenKind,
+  World,
+} from "../shared/types";
 import { afterIn } from "./derive";
 import { Docs, field, isOpen, NO_THREAD, newId, now, type Owned, type Shared, THREAD_TARGET, UNSETTLED, UNSURE } from "./docs";
 import { Conflict, NotFound } from "./errors";
@@ -127,6 +141,58 @@ export class Person {
   revokeToken(id: string) {
     if (!this.store.tokens.revoke(this.id, id)) throw new NotFound(`There is no token ${id}`);
     this.tell();
+  }
+
+  /* Their box */
+  /** A code for one more machine, or the first. */
+  linkCode = () => this.store.linkCodes.make(this.id);
+  /**
+   * What their page and a new machine may know about the one they have. `since`: when it was linked, or null if it uses the
+   * token in the settings.
+   */
+  get linked(): AccountInfo["machine"] {
+    const since = this.store.tokens.linked(this.id);
+    return since || this.machine?.at ? { name: this.machine?.name ?? null, at: this.polledAt(), since } : null;
+  }
+  /**
+   * Another machine from now on, or the same one again. The token of the one before opens nothing any more, but what its
+   * agents are on stays: if it's the same machine they go on, and if not, it says that it doesn't know their threads.
+   */
+  linkMachine(name: string): string {
+    const token = this.db.transaction(() => {
+      this.store.linkCodes.end(this.id);
+      // The one before began to start these and never said how it went. Another one can't see its threads, and would start a
+      // second agent. If it's the same machine, it looks for them (`lostThread`), and they go on.
+      for (const r of this.activeRuns())
+        if (r.state === "queued" && r.tried && !isCommand(r))
+          this.updateRun(r.id, {
+            state: "failed",
+            unsure: true,
+            error: `${atStart(this.box)} was starting this agent when a machine was linked. Look in T3 Code there before you start another.`,
+            seen: false,
+            tries: 0,
+            notBefore: null,
+          });
+      this.db.query("INSERT OR REPLACE INTO boxes(owner,name,version,at) VALUES(?,?,NULL,NULL)").run(this.id, BOX.test(name) ? name : null);
+      return this.store.tokens.link(this.id);
+    })();
+    // Also for the one before, which may be waiting for work right now.
+    this.changed();
+    return token;
+  }
+  /** Nothing of theirs runs any more, so what their agents were on is free. */
+  disconnect(since: string) {
+    const linked = this.store.tokens.linked(this.id);
+    if (!linked) throw new NotFound("No machine is linked to your account");
+    // `since` says which one they were looking at.
+    if (linked !== since) throw new Conflict("Another machine was linked in the meantime");
+    this.db.transaction(() => {
+      this.store.linkCodes.end(this.id);
+      this.stopAll();
+      this.store.tokens.unlink(this.id);
+      this.db.query("DELETE FROM boxes WHERE owner=?").run(this.id);
+    })();
+    this.changed();
   }
 
   /* Who waits for news */
@@ -251,7 +317,7 @@ export class Person {
         old: v < DISPATCHER,
         behind: v < DISPATCHER_TIDY,
         reviewEvidence: v >= DISPATCHER_REVIEW_EVIDENCE,
-        none: !this.machine?.at,
+        none: !this.linked,
       },
       awaySince: this.away.since ?? new Date(Date.now() - 864e5).toISOString(),
       plans,
@@ -306,9 +372,10 @@ export class Person {
   get box() {
     return this.machine?.name ?? MACHINE;
   }
-  /** The version of its dispatcher. */
+  /** The version of its dispatcher. One that was just linked hasn't said it yet, and what is sent can wait for it. */
   get dispatcher() {
-    return Number(this.machine?.version ?? 1);
+    const m = this.machine;
+    return m && !m.at && !m.version ? DISPATCHER_ATTEMPTS : Number(m?.version ?? 1);
   }
   /**
    * The dispatcher asks for work. Pages read the world again when it's back or runs another version. Its own poll waits for
@@ -478,6 +545,8 @@ export class Person {
     const same = (x: Run) => !!r.follow && !!r.pr && x.pr === r.pr && x.follow?.as === r.follow.as;
     if (this.activeRuns().some((x) => twin(x) || same(x))) throw new Conflict("An agent is already on this");
     if (this.sentByOthers(r)) throw new Conflict(`${r.kind === "ask-review" ? r.brief : "CodeRabbit"} is being asked already`);
+    // This one takes its place. If it did start after all, it has to stop, not join in.
+    this.giveUp((x) => twin(x) || same(x));
     const run: Run = {
       id: newId("r"),
       state: "queued",
@@ -708,9 +777,18 @@ export class Person {
       return this.updateRun(i, { state: "cancelled" });
     })();
   }
-  /** They can't use Lines any more. */
+  /** They can't use Lines any more, or have no box. */
   stopAll() {
     for (const r of this.activeRuns()) this.cancelRun(r.id);
+    this.giveUp(() => true);
+  }
+  /**
+   * Agents that may have started, though nobody could tell, aren't wanted any more. Lines keeps looking for their threads, and
+   * one that turns up is told to stop.
+   */
+  private giveUp(which: (r: Run) => boolean) {
+    for (const r of this.own.where<Run>("runs", UNSURE))
+      if (hasAgent(r) && which(r)) this.updateRun(r.id, { state: "cancelled", unsure: false, error: null, seen: true });
   }
   /** Nothing in the queue for this run is wanted any more, except what ends it. */
   private drop(i: string) {
@@ -757,6 +835,7 @@ export class Person {
     this.check((o) => o.next === r.pr && landed.includes(o.first) && !o.checked, ended);
     const done = this.updateRun(i, {
       state: p.failed ? "failed" : !on ? "reported" : ahead ? "working" : "watching",
+      unsure: false,
       summary: p.summary,
       error: p.failed ? p.summary : null,
       links: p.links ?? r.links,
@@ -861,7 +940,8 @@ export class Person {
   ask(run: Run, text: string, options: string[]): Question {
     const q: Question = { id: newId("q"), run: run.id, on: run.on, text, options, answer: null, created: now() };
     this.own.put("questions", q);
-    this.updateRun(run.id, { state: "question", seen: false });
+    // It's at work, whatever was said about it before.
+    this.updateRun(run.id, { state: "question", seen: false, unsure: false, error: null });
     return q;
   }
   getQuestion = (i: string) => this.own.one<Question>("questions", i);

@@ -77,6 +77,14 @@ describe("who may do what", () => {
     expect(await role(service, AGENT)).toBe("agent");
     expect(await role(service, WIDGET)).toBe("widget");
     expect(await role(service)).toMatch(/needs a Lines token/);
+    // One that is here to get a Lines token can't have one yet, but it has to get past Access like all others.
+    const linking = (jwt?: string) =>
+      front(new Request("http://x/", { headers: { ...(jwt && { "cf-access-jwt-assertion": jwt }) } }), undefined, true).catch(
+        (e: Error) => e.message,
+      );
+    expect(await linking(service)).toBe("browser");
+    expect(await linking()).toMatch(/Not signed in/);
+    expect(await linking(await jwt({ email: "you@example.org" }))).toMatch(/isn't on the list/);
     expect(await role(undefined, AGENT)).toMatch(/Not signed in/);
     expect(await role(await jwt({ email: "you@example.org" }))).toMatch(/isn't on the list/);
     for (const bad of [

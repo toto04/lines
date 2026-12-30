@@ -1,4 +1,4 @@
-/** Your own page: this browser, your tokens, and for admins who has an account. */
+/** Your own page: this browser, your machine, your tokens, and for admins who has an account. */
 import { motion } from "motion/react";
 import { useCallback, useEffect, useState } from "react";
 import { age, plural } from "../../shared/logic";
@@ -6,6 +6,7 @@ import type { AccountInfo, Member } from "../../shared/types";
 import { select, send, signOut, toast, useModel } from "../state";
 import { cx, Face, Flow, flow, Section } from "../ui/bits";
 import { Icon } from "../ui/icons";
+import { Machine } from "./Machine";
 import { Tokens } from "./Tokens";
 
 export function You() {
@@ -67,6 +68,7 @@ export function You() {
           </div>
         </Section>
       )}
+      {info?.machine && <Machine x={info.machine} look={look} />}
       {info && <Tokens tokens={info.tokens} look={look} />}
       {members && (
         <Section title="Who has an account">

@@ -2,7 +2,7 @@
 
 The plan for taking Lines from one person's dashboard to something any GitHub organization can use. PoliNetwork is the first one, on Nayru until it has proven itself.
 
-Status: [phase 1](#1-no-names-in-the-code) and [phase 2](#2-the-github-app) run. [Phase 3](#3-people) is built, and the second person is still to come. Of [phase 4](#4-boxes), the security review is done. [How it should feel](#how-it-should-feel) is agreed, and everything else follows from it.
+Status: [phase 1](#1-no-names-in-the-code) and [phase 2](#2-the-github-app) run. [Phase 3](#3-people) is built, and the second person is still to come. Of [phase 4](#4-boxes), the security review and the server's side of linking a machine are done. [How it should feel](#how-it-should-feel) is agreed, and everything else follows from it.
 
 ## What Lines is, and isn't
 
@@ -162,7 +162,8 @@ One SQLite file, as today.
 | What                         | Change                                                                                                                                          |
 | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
 | `users`                      | new: an id of its own, login, admin, away times. GitHub number, and why they can't use Lines any more. OIDC subject, last confirmed: in phase 6 |
-| `sessions`, `tokens`         | new: hashes only. A token (3.5) belongs to a person and is for a box, a widget or an agent elsewhere                                            |
+| `sessions`, `tokens`         | new: hashes only. A token (3.5) belongs to a person and is for a widget or an agent elsewhere                                                   |
+| `box_tokens`                 | new (4.2): the one token of each person's box, only as a hash, and when it was linked                                                           |
 | `boxes`                      | new: owner, name, version, last seen, repos. Takes over `dispatcherAt` and `dispatcherV`                                                        |
 | `runs`, `questions`, `notes` | get `owner`, and so does the queue for the box (`outbox`)                                                                                       |
 | `mine`                       | key becomes person and item                                                                                                                     |
@@ -310,9 +311,9 @@ Each step is a pull request of its own again, and Naydra goes on as it is until 
 
 **4.2 Linking, on the server.**
 
-- [ ] A code that works once, for ten minutes, and only for a few tries. A machine gets its own token for it.
-- [ ] One box per person. A second one asks first, and then the first one's token is over.
-- [ ] Your page says which machine is connected, and can disconnect it. Leaving the organization does too.
+- [x] A code that works once, for ten minutes, and only for a few tries. A machine gets its own token for it.
+- [x] One box per person. A second one asks first, and then the first one's token is over.
+- [x] Your page says which machine is connected, and can disconnect it. Leaving the organization does too.
 
 **4.3 `lines-box`.**
 

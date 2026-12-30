@@ -2,7 +2,7 @@
 
 A GitHub organization's pull requests, issues and plans as a metro network, and a direct line to your own agents.
 
-Everybody in the organization can sign in with GitHub and sees what waits for them. Only the first person can have agents for now. [The plan for a whole team](docs/multi-user.md) says what comes next.
+Everybody in the organization can sign in with GitHub and sees what waits for them. For now, only the first person has agents: the command that connects a machine is still to come. [The plan for a whole team](docs/multi-user.md) says what comes next.
 
 A solid coloured sign is something to do. A ring is a plan, a stop is an issue, a capsule is a pull request, an amber diamond is a to-do outside GitHub.
 
@@ -50,7 +50,8 @@ Lines has a GitHub App of its own (`src/server/github-app.ts`). An owner of the 
 - **Admins** see on their own page who has an account. They can remove somebody, let them back in, make others admins, and free to-dos. They don't get to see what belongs to somebody else, and can't change their own account, so there is always one left. Whoever sets Lines up is the first.
 - **A code from the server** opens the setup and "Status", and nothing else, for when nobody can sign in: `docker compose exec lines bun run code`. Whoever then signs in with that browser is an admin, because they run the server.
 - **A token** is for what can't sign in, and you make it on your own page. One for a widget only reads `/api/widget`, one for an agent elsewhere only reaches the MCP server, and both only get to what is yours. Lines shows it once and keeps a hash (`tokens.ts`). The page says when each was last used and has a button to revoke it, though a tool call that has already begun still finishes. Signing out everywhere doesn't touch them.
-- **The tokens in the settings** (`LINES_AGENT_TOKEN`, `LINES_WIDGET_TOKEN`) belong to the first person: `LINES_ME`, or whoever set Lines up. Once Lines has asked GitHub for that person's number, `LINES_ME` doesn't count any more. The tokens stop working while that person is out, and work again when an admin lets them back in: to end them for good, change them in the settings.
+- **The machine with somebody's agents**, their box, gets a token of its own for a code from Lines (`link-codes.ts`). A code works once, for ten minutes, and five wrong tries end it. Everybody has one box: a second one has to say that it replaces the first, whose token is over then. Your page says which machine it is and can disconnect it, which cancels what your agents are on. The button that shows a code comes with the command that needs it, in [step 4.3](docs/multi-user.md#4-boxes).
+- **The tokens in the settings** (`LINES_AGENT_TOKEN`, `LINES_WIDGET_TOKEN`) belong to the first person: `LINES_ME`, or whoever set Lines up. Once Lines has asked GitHub for that person's number, `LINES_ME` doesn't count any more. The tokens stop working while that person is out, and work again when an admin lets them back in: to end them for good, change them in the settings. Once that person has linked a machine, `LINES_AGENT_TOKEN` gets no work any more and only reaches the MCP server, until they disconnect it.
 
 Cloudflare Access can be in front of all that. Lines then checks its signature on every request (`ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`), and people sign in twice. Lines doesn't need it: whoever isn't signed in only gets the page and the way in, and `tests/open.test.ts` checks that. [The guide](docs/setup.md#7-taking-cloudflare-access-away) says how to take it away.
 
@@ -172,6 +173,7 @@ GitHub comments and review requests reach people, and a message starts an agent'
 - After a GitHub command times out with an unknown outcome, version 5 can still confirm it for up to six hours. Those checks never send another command.
 - For messages, it looks in the T3 Code thread for the job's id, which Lines puts at the end of the text. T3 Code doesn't show a message that still waits behind another turn, so in a busy thread the dispatcher waits until the agent is done. An agent isn't taken for finished in the meantime.
 - **A thread that Lines was never told about** is registered later. Version 5 records the start before calling T3 Code and looks for the thread before repeating a start whose reply went missing. If the agent has asked, reported or been cancelled, Lines sends a `find` job instead. The dispatcher checks the first message for the run id and starts with those that have the run's title. The user can have renamed it, so other recent threads get a look too. A message waiting for a missing thread is given up after repeated searches, and Lines says so. Times when T3 Code didn't answer don't count.
+- **When another machine is linked** while the one before was starting an agent, that run ends as "May have worked", and nothing is started again. The new one only looks for the thread. If it's the same machine and the agent is there, the run goes on. If you have started another agent on the same thing by then, or disconnected the machine, the one that turns up is told to stop.
 - Dispatchers before version 5 leave recorded starts and messages that need a thread for version 5. A launch from an older dispatcher that was cancelled before registration may have no record to recover. The Lines tools turn cancelled agents away.
 - T3 Code doesn't list answers to its own questions. If a message may have answered one, for example during a busy turn or one that began while it was being sent, a missing history entry can't settle it. The same goes for a thread with 500 newer messages, or one that can't be read for six hours. Lines leaves a warning and holds back a repeat.
 - If you delete a waiting message from T3 Code's queue in that same moment, it looks as if it never arrived, and is sent again.
@@ -240,7 +242,7 @@ Lines then reads GitHub for about a minute, and you're on "Now", as the first ad
 
 ### The box
 
-The dispatcher needs `LINES_URL`, `LINES_AGENT_TOKEN`, `ACCESS_CLIENT_ID` and `ACCESS_CLIENT_SECRET`, plus a logged-in `gh` and `t3` on the same machine. Start it with `node src/dispatcher/index.ts` (Node 24 or newer) or `bun run dispatcher`. It has no dependencies. Lines tells it which organization this is about. It works in the clones that T3 Code knows as projects, in `~/code`, `~/projects`, `~/src`, `~/dev` or `~/repos`, one folder below those, or in `~`. Only a clone whose `origin` is the organization's repo on GitHub counts.
+The dispatcher needs `LINES_URL`, `LINES_AGENT_TOKEN` (the one in the settings, or the box's own), `ACCESS_CLIENT_ID` and `ACCESS_CLIENT_SECRET`, plus a logged-in `gh` and `t3` on the same machine. Start it with `node src/dispatcher/index.ts` (Node 24 or newer) or `bun run dispatcher`. It has no dependencies. Lines tells it which organization this is about. It works in the clones that T3 Code knows as projects, in `~/code`, `~/projects`, `~/src`, `~/dev` or `~/repos`, one folder below those, or in `~`. Only a clone whose `origin` is the organization's repo on GitHub counts.
 
 The page calls the box by its hostname, until you give it a name with `LINES_BOX`.
 

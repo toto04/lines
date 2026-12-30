@@ -12,8 +12,10 @@ const HOURS = 12;
 /** Browsers that can have the setup open at once. The oldest one goes first. */
 const MOST = 5;
 
+/** Without those that look like another one. */
+export const letters = (n: number) => Array.from({ length: n }, () => LETTERS[randomInt(LETTERS.length)]).join("");
 /** People leave out dashes and type small letters. */
-const plain = (code: string) => code.toUpperCase().replace(/[^A-Z\d]/g, "");
+export const plain = (code: string) => code.toUpperCase().replace(/[^A-Z\d]/g, "");
 interface Opened {
   hash: string;
   until: number;
@@ -24,7 +26,7 @@ export class Codes {
 
   /** A new code. The one before it stops working. */
   make(minutes?: number): string {
-    const code = Array.from({ length: 12 }, () => LETTERS[randomInt(LETTERS.length)]).join("");
+    const code = letters(12);
     this.kv.set("code", JSON.stringify({ hash: hash(code), until: minutes ? Date.now() + minutes * 60_000 : null }));
     return code.replace(/(.{4})(?=.)/g, "$1-");
   }
