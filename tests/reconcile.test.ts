@@ -374,19 +374,20 @@ describe("what is only out of sight stays", () => {
 });
 
 describe("a field that the token may not see", () => {
-  type Pages = { repository: { pullRequests: { nodes: ({ reviewRequests: { nodes: unknown[] } } | null)[] } } };
-  const team = (a: Answer, type = "FORBIDDEN"): Answer => {
+  type Lists = Record<"reviewRequests" | "asks", { nodes: unknown[] }>;
+  type Pages = { repository: { pullRequests: { nodes: (Lists | null)[] } } };
+  const team = (a: Answer, type = "FORBIDDEN", list: keyof Lists = "reviewRequests"): Answer => {
     const { nodes } = (a.data as Pages).repository.pullRequests;
     const errors = nodes.map((n, i) => {
-      (n as NonNullable<typeof n>).reviewRequests.nodes = [{ requestedReviewer: null }];
-      const path = ["repository", "pullRequests", "nodes", i, "reviewRequests", "nodes", 0, "requestedReviewer"];
+      (n as Lists)[list].nodes = [{ requestedReviewer: null }];
+      const path = ["repository", "pullRequests", "nodes", i, list, "nodes", 0, "requestedReviewer"];
       return { type, path, message: "Resource not accessible by personal access token" };
     });
     return { ...a, errors };
   };
-  test("a team that was asked for a review doesn't stop the full read", async () => {
+  test.each(["reviewRequests", "asks"] as const)("a team that was asked for a review doesn't stop the full read: %s", async (list) => {
     base();
-    gh.spoil = (kind, a) => (kind === "open" ? team(a) : a);
+    gh.spoil = (kind, a) => (kind === "open" ? team(a, "FORBIDDEN", list) : a);
     const x = await lines();
     expect(x.s.sync.error).toBeNull();
     expect(x.s.get("fullAt")).toBeTruthy();

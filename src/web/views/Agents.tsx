@@ -2,7 +2,7 @@ import { motion } from "motion/react";
 import type { MouseEvent, Ref } from "react";
 import { flushSync } from "react-dom";
 import { boxCommand } from "../../shared/box";
-import { age, connected, isActive, type Model, refText } from "../../shared/logic";
+import { age, connected, isActive, type Model, neverStarted, refText, startsIn } from "../../shared/logic";
 import { atStart } from "../../shared/org";
 import type { Action, Run } from "../../shared/types";
 import { select, send, set, useModel, useUI } from "../state";
@@ -34,6 +34,27 @@ const faces = (box: string): Record<Run["state"], [Action, string]> => ({
 /** What a run looks like now, as an action and two or three words. */
 export const face = (r: Run, box: string): [Action, string] =>
   r.waiting ? ["agent", "Needs you in T3 Code"] : r.unsure ? ["agent", "May have worked"] : faces(box)[r.state];
+
+/** An automatic review couldn't start. When does Lines try again in that repo? */
+function NextStart({ on, now }: { on: string; now: number }) {
+  const m = useModel();
+  const repo = on.split("#")[0] as string;
+  const { how, again } = startsIn(m.w.runs, m.w.dispatcher, repo);
+  if (m.notHere("review", on))
+    return (
+      <p className="soft">
+        Automatic reviews in {repo} start once it’s on {m.w.box}.
+      </p>
+    );
+  if (how !== "failed") return null;
+  return (
+    <p className="soft">
+      {again === null
+        ? `Lines starts no other review in ${repo} by itself until an agent has started there or you link another machine.`
+        : `With automatic reviews on, Lines tries again in ${repo} ${again > now ? `in ${countdown(new Date(again).toISOString(), now)}` : "soon"}.`}
+    </p>
+  );
+}
 
 /** The pull request a run opened or takes care of, with what it needs now. */
 export function PullLine({ m, k }: { m: Model; k: string }) {
@@ -108,6 +129,13 @@ export function RunCard({ r, plain, ref }: { r: Run; plain?: boolean; ref?: Ref<
         )}
         {r.on && r.on !== r.pr && <Chain k={r.on} />}
         {r.pr && <PullLine m={m} k={r.pr} />}
+        {r.auto && (
+          <p className="soft">
+            {r.auto === "asked"
+              ? "Lines started this, because your review was requested."
+              : `Lines started this, because ${m.pull(r.pr ?? "")?.author ?? "somebody"}’s pull request was ready.`}
+          </p>
+        )}
         {r.state === "watching" && (
           <p className="soft watch">
             <Icon n="review" />
@@ -130,6 +158,7 @@ export function RunCard({ r, plain, ref }: { r: Run; plain?: boolean; ref?: Ref<
         {q && <Md className="note ask" text={q.text} />}
         {!q && r.summary && r.state !== "failed" && <Md className={cx("note", !plain && "clamp")} text={r.summary} />}
         {r.error && <p className="note warn">{r.error}</p>}
+        {neverStarted(r) && r.on && <NextStart on={r.on} now={now} />}
         {!q && !r.summary && !r.error && lately && <Md className="note" text={lately.text} />}
         {(r.link || links.length > 0) && (
           <div className="btns">

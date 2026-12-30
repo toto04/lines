@@ -6,10 +6,11 @@
 import type { Database } from "bun:sqlite";
 import type { Observation } from "../dispatcher/dispatch";
 import { BOX_VERSION } from "../shared/box";
-import { agentsOf, connected, hasAgent, isActive, Model, pushedBy, uniq } from "../shared/logic";
+import { agentsOf, connected, hasAgent, isActive, Model, neverStarted, pushedBy, uniq } from "../shared/logic";
 import { atStart, finder, MACHINE } from "../shared/org";
 import type {
   AccountInfo,
+  AutoReviews,
   Busy,
   Follow,
   Item,
@@ -26,6 +27,7 @@ import type {
 import { afterIn } from "./derive";
 import { Docs, field, isOpen, NO_THREAD, newId, now, type Owned, type Shared, THREAD_TARGET, UNSETTLED, UNSURE } from "./docs";
 import { Conflict, NotFound } from "./errors";
+import { choose, type ReviewSetting } from "./reviews";
 import type { Account, Store } from "./store";
 
 /** The first dispatcher that can wake agents and ask for reviews says 2. */
@@ -154,6 +156,39 @@ export class Person {
   revokeToken(id: string) {
     if (!this.store.tokens.revoke(this.id, id)) throw new NotFound(`There is no token ${id}`);
     this.tell();
+  }
+
+  /* What they have chosen */
+  private setting<T>(name: string): T | null {
+    const r = this.db.query("SELECT json FROM settings WHERE owner=? AND name=?").get(this.id, name) as { json: string } | null;
+    return r && (JSON.parse(r.json) as T);
+  }
+  private set(name: string, value: object | null) {
+    if (value)
+      this.db
+        .query("INSERT INTO settings(owner,name,json) VALUES(?,?,?) ON CONFLICT(owner,name) DO UPDATE SET json=excluded.json")
+        .run(this.id, name, JSON.stringify(value));
+    else this.db.query("DELETE FROM settings WHERE owner=? AND name=?").run(this.id, name);
+  }
+  /** Automatic reviews, and what they have started already. null: off. */
+  get reviews() {
+    return this.setting<ReviewSetting>("reviews");
+  }
+  chooseReviews(mode: AutoReviews) {
+    this.set("reviews", choose(this.model(), this.reviews, mode, now()));
+    this.tell();
+  }
+  /** All of it is saved or nothing: a review that starts without its mark would start again after a restart. */
+  startReviews(setting: ReviewSetting | null, drops: Run[], runs: Parameters<Person["addRun"]>[0][]) {
+    this.db.transaction(() => {
+      if (JSON.stringify(setting) !== JSON.stringify(this.reviews)) this.set("reviews", setting);
+      for (const r of drops) this.updateRun(r.id, { state: "cancelled", seen: true });
+      for (const r of runs) {
+        // This is the next try, so the one that couldn't start is no news any more.
+        for (const x of this.runs()) if (x.on === r.on && neverStarted(x) && !x.seen) this.mark(x.id, { seen: true });
+        this.addRun(r);
+      }
+    })();
   }
 
   /* Their box */

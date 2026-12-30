@@ -2,6 +2,7 @@
 import { type Org, orgOf } from "./org";
 import type {
   Action,
+  AutoReviews,
   Follow,
   Issue,
   Item,
@@ -88,6 +89,35 @@ export const asks = (r: Run) => r.state === "question" || (r.state === "working"
 const isBusy = (r: Run) => ["queued", "working", "question"].includes(r.state);
 /** Runs with an agent behind them. The others are a single step on GitHub. */
 export const hasAgent = (r: Pick<Run, "kind">) => r.kind !== "ask-review" && r.kind !== "rabbit-trigger";
+/** An automatic review that found no way to start, for example because the machine doesn't have the repo. */
+export const neverStarted = (r: Run) => !!r.auto && r.state === "failed" && !r.thread && !r.unsure;
+const TRY_AGAIN = 5 * 60_000;
+const TRY_WITHIN = 6 * 36e5;
+/**
+ * How the last start in this repo went. "known": an agent began there, or the machine says that it has the repo and none has
+ * tried. "new": nobody knows yet, so one goes first. "failed": the last automatic review never got a thread.
+ *
+ * `again`: when to try after that. If an agent has started there before, or the machine has the repo, it's something that
+ * passes, like GitHub not answering. Each wait is as long as it hasn't worked until then. null: the repo probably isn't
+ * there, and the next one would end the same way, so they wait until an agent has started there or another machine is linked.
+ * `runs`: newest first.
+ */
+export function startsIn(
+  runs: Run[],
+  { since, repos }: Pick<World["dispatcher"], "since" | "repos">,
+  repo?: string,
+): { how: "known" | "new" | "failed"; again: number | null } {
+  const all = runs.filter(
+    (r) => r.on?.split("#")[0] === repo && hasAgent(r) && (!since || r.created > since) && (r.thread || neverStarted(r)),
+  );
+  const has = !!repos?.some((r) => r.toLowerCase() === repo?.toLowerCase());
+  const worked = all.findIndex((r) => r.thread);
+  const failed = all.slice(0, worked < 0 ? undefined : worked).map((r) => +new Date(r.updated));
+  if (!failed.length) return { how: all.length || has ? "known" : "new", again: null };
+  const last = Math.max(...failed);
+  const wait = Math.min(TRY_WITHIN, Math.max(TRY_AGAIN, last - Math.min(...failed)));
+  return { how: "failed", again: worked >= 0 || has ? last + wait : null };
+}
 /** Agents that push to a pull request. */
 const writes = (r: Run) => ["work", "look-after", "rabbit-fix", "custom"].includes(r.kind);
 
@@ -277,6 +307,14 @@ export class Model {
     if (wrote && wrote.created >= (this.w.dispatcher.since ?? "")) return null;
     const repo = (k.startsWith("task:") ? this.task(k)?.from : k)?.split("#")[0];
     return repo && !repos.some((r) => r.toLowerCase() === repo.toLowerCase()) ? repo : null;
+  }
+  /** The repos where an automatic review would start, if they were on the user's machine. */
+  reviewsNotHere(mode: AutoReviews): string[] {
+    const theirs = this.pulls.filter(
+      (p) => p.state === "open" && p.author !== this.w.me && this.w.team.includes(p.author) && !p.fork && !p.outside,
+    );
+    const wanted = theirs.filter((p) => mode === "team" || (mode === "asked" && p.requested.includes(this.w.me)));
+    return [...new Set(wanted.flatMap((p) => this.notHere("review", p.key) ?? []))].sort();
   }
   /** What to do about that. */
   toHave = (repo: string) =>

@@ -285,7 +285,8 @@ export class Store {
       this.tokens.revokeAll(id);
       this.linkCodes.end(id);
       this.persons.get(id)?.stopAll();
-      for (const t of BOX_TABLES) this.db.query(`DELETE FROM ${t} WHERE owner=?`).run(id);
+      // Nothing may start by itself if they come back one day, so the settings go too.
+      for (const t of [...BOX_TABLES, "settings"]) this.db.query(`DELETE FROM ${t} WHERE owner=?`).run(id);
     });
     this.changed();
   }

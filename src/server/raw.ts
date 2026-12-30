@@ -73,9 +73,14 @@ export interface RawPull extends RawBase {
   reviewDecision: string | null;
   closingIssuesReferences: Nodes<Ref>;
   reviewRequests: Nodes<{ requestedReviewer: { login?: string } | null }>;
+  /** The latest review of each person. GitHub leaves out whoever is asked again. `tidy` puts them back. */
   latestReviews: Nodes<RawReview>;
   /** Approvals and requested changes. They still count after the same person only comments. */
   opinions: Nodes<RawReview>;
+  /** When somebody was asked for a review, the latest ones. */
+  asks?: Nodes<{ createdAt?: string; requestedReviewer?: { login?: string } | null }>;
+  /** The latest reviews by anybody, oldest first. Only `tidy` needs them. */
+  looks?: Nodes<RawReview>;
   reviewThreads: Nodes<RawThread>;
   comments: Nodes<{ author: { login: string } | null; body: string; updatedAt: string }>;
   recent: Nodes<{ author: { login: string } | null; createdAt: string; url: string }>;
@@ -98,12 +103,22 @@ const lastWords = (nodes: (RawAnswer | null)[]) =>
     return last && body ? { ...rest, body: body.slice(0, 1000) } : rest;
   });
 
+/** The latest reviews of the people who are asked again. */
+function askedAgain(r: RawPull): RawReview[] {
+  const there = new Set(r.latestReviews.nodes.map((v) => v?.author?.login));
+  const found = new Map<string, RawReview>();
+  for (const v of r.looks?.nodes ?? []) if (v?.author && v.state !== "PENDING" && !there.has(v.author.login)) found.set(v.author.login, v);
+  const asked = new Set(r.reviewRequests?.nodes.map((q) => q?.requestedReviewer?.login));
+  return [...found].filter(([login]) => asked.has(login)).map(([, v]) => v);
+}
+
 const none = { nodes: [] };
 /** Fills in what the short fragment leaves out, and keeps only what matters of the long review texts. */
-export function tidy(r: Raw): Raw {
-  if (r.__typename === "Issue") return r;
+export function tidy(raw: Raw): Raw {
+  if (raw.__typename === "Issue") return raw;
+  const { looks, ...r } = raw;
   const latestReviews = {
-    nodes: r.latestReviews.nodes.map(
+    nodes: [...r.latestReviews.nodes, ...askedAgain(raw)].map(
       (v) =>
         v && {
           ...v,
@@ -117,6 +132,7 @@ export function tidy(r: Raw): Raw {
     latestReviews,
     reviewRequests: r.reviewRequests ?? none,
     opinions: r.opinions ?? none,
+    asks: r.asks ?? none,
     reviewThreads: r.reviewThreads
       ? { nodes: r.reviewThreads.nodes.map((t) => t && { ...t, ...(t.latest && { latest: { nodes: lastWords(t.latest.nodes) } }) }) }
       : none,

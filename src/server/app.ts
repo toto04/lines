@@ -8,7 +8,7 @@ import type { AccountInfo, Key, LinkCode, Run, StatusInfo } from "../shared/type
 import { type Caller, Denied, type Front, type Role } from "./auth";
 import { boxFile } from "./box-file";
 import { Conflict, NotFound } from "./errors";
-import { canSettle, follow, followTick, fullBrief, roleOf, stillAsks } from "./follow";
+import { canSettle, follow, followTick, fullBrief, reviewOf, roleOf, stillAsks } from "./follow";
 import { answered, file, json, ownPage, signedBody } from "./http";
 import { handleMcp } from "./mcp";
 import {
@@ -96,6 +96,7 @@ const Body = {
       .default(null),
     plan: z.string().max(60).optional(),
   }),
+  settings: z.object({ reviews: z.enum(["off", "asked", "team"]) }),
   signOut: z.object({ everywhere: z.boolean().default(false) }),
   member: z.object({ admin: z.boolean().optional(), out: z.boolean().optional() }),
   goOn: z.object({ url: z.string().max(500) }),
@@ -186,6 +187,7 @@ export const ROUTES = {
   "GET /api/status": ["admin", "setup"],
   "GET /api/account": ["user"],
   "POST /api/account/sign-out": ["user"],
+  "POST /api/settings": ["user"],
   "POST /api/tokens": ["user"],
   "POST /api/tokens/:id/revoke": ["user"],
   "POST /api/box/code": ["user"],
@@ -522,12 +524,7 @@ export function createApp(o: AppOptions) {
     const p = b.on ? m.pull(b.on) : undefined;
     const stay = b.follow ?? true;
     const since = new Date().toISOString();
-    if (b.kind === "review" && p)
-      return my.addRun({
-        ...run,
-        pr: p.key,
-        follow: stay && !p.outside ? follow("reviewer", { since, sha: p.head, asked: m.askedAgain(p) }) : null,
-      });
+    if (b.kind === "review" && p) return my.addRun({ ...reviewOf(m, p), brief, ...(stay ? {} : { follow: null }) });
     if (b.kind === "work" && b.on && m.issue(b.on)) return my.addRun({ ...run, follow: stay ? follow("author", { since }) : null });
     if (b.kind === "look-after") {
       if (p?.state !== "open" || p.author !== m.w.me) throw new Conflict("Agents only look after your own open pull requests");
@@ -681,6 +678,7 @@ export function createApp(o: AppOptions) {
         signOut: !!o.signOut,
         tokens: my.tokens(),
         machine: my.linked,
+        reviews: my.reviews?.mode ?? "off",
         members: my.admin ? store.members() : null,
       } satisfies AccountInfo),
     "POST /api/account/sign-out": async ({ my, req }) => {
@@ -689,6 +687,10 @@ export function createApp(o: AppOptions) {
       // Somebody else could have made it with one of the sessions that end now.
       if (everywhere) store.linkCodes.end(my.id);
       return json({ ok: true }, 200, { "set-cookie": o.signOut(req, my.id, everywhere) });
+    },
+    "POST /api/settings": async ({ my, req }) => {
+      my.chooseReviews((await read(req, Body.settings)).reviews);
+      return json({ ok: true });
     },
     "POST /api/tokens": async ({ my, req }) => {
       const { kind, name } = await read(req, Body.token);

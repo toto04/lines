@@ -145,10 +145,14 @@ export interface Pull extends Base {
   branch: string;
   /** The newest commit. */
   head: string | null;
+  /** From a fork, whoever's it is. */
+  fork: boolean;
   /** From a fork of somebody outside the team. */
   outside: boolean;
   talk: Talk[];
   requested: string[];
+  /** When each of them was asked last. */
+  askedAt?: Record<string, string>;
   /** A whole team was asked for a review. Lines doesn't know who that is. */
   askedTeam?: boolean;
   reviews: Review[];
@@ -290,6 +294,8 @@ export interface Run {
   pushed?: { sha: string; from: string; until: string };
   /** The head and review that prompted an automatic request, or how a job without evidence got here. */
   reviewRequest?: { head: string; at: string } | "manual" | "discarded";
+  /** Lines started it by itself: they were asked for the review, or the pull request was ready. */
+  auto?: "asked" | "ready";
   /** When the user said that they go on with the issue it gave back. */
   kept?: string;
   created: string;
@@ -397,6 +403,8 @@ export interface Token {
   created: string;
   used: string | null;
 }
+/** Which first reviews start without a click: none, those that somebody asks for, or all of the team's. */
+export type AutoReviews = "off" | "asked" | "team";
 /** Your own page. */
 export interface AccountInfo {
   /** false: nobody has to sign in here, on a development machine. */
@@ -408,6 +416,7 @@ export interface AccountInfo {
    * the settings of Lines.
    */
   machine: { name: string | null; at: string | null; since: string | null } | null;
+  reviews: AutoReviews;
   /** Everybody with an account, for admins. */
   members: Member[] | null;
 }
