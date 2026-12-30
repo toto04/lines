@@ -43,8 +43,9 @@ export function Reviews({ mode, look }: { mode: AutoReviews; look: () => Promise
         <p>{SAYS[shown]}</p>
         {shown !== "off" && (
           <p className="soft">
-            Ready means no draft, no conflicts, no failed checks, and quiet for two minutes. What was ready before you chose this doesn’t
-            count, and neither do forks, bots and people outside the team. At most three of your agents review at once.
+            Ready means no draft, no conflicts, no failed checks, and quiet for two minutes, or twenty while checks or CodeRabbit run. What
+            was ready before you chose this doesn’t count, and neither do forks, bots and people outside the team. At most three of your
+            agents review at once.
           </p>
         )}
         {shown !== "off" && !link.on && <p className="note">Your machine isn’t connected, so these reviews wait until it is.</p>}

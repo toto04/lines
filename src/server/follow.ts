@@ -5,7 +5,7 @@
  * Only the team and CodeRabbit can wake an agent (see `Talk`), and a message never quotes what they wrote: anybody can
  * comment on a public repo, and an agent with the user's account can push.
  */
-import { hasAgent, isActive, type Model, NOTHING_LEFT } from "../shared/logic";
+import { hasAgent, isActive, isFirst, type Model, NOTHING_LEFT } from "../shared/logic";
 import { atStart } from "../shared/org";
 import type { Follow, Pull, Review, Run } from "../shared/types";
 import type { Person } from "./person";
@@ -171,7 +171,8 @@ export function followTick(my: Person, at = Date.now()) {
       : r.kind === "work" && r.on
         ? closed(r.on)
         : "open";
-    if (how !== "open")
+    if (how !== "open" && isFirst(r)) my.discardFirst(r);
+    else if (how !== "open")
       my.updateRun(r.id, {
         state: "reported",
         follow: null,

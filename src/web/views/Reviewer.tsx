@@ -38,8 +38,9 @@ export function Reviewer({ who, look }: { who: string | null; look: () => Promis
         </p>
         {shown && (
           <p className="soft">
-            Ready means no draft, no conflicts, no failed checks, quiet for two minutes, and none of your agents still at work on it. It
-            asks once, and only if nobody was asked and nobody has reviewed it. What was open before you chose somebody doesn’t count.
+            Ready means no draft, no conflicts, no failed checks, quiet for two minutes, or twenty while checks or CodeRabbit run, and none
+            of your agents still at work on it. It asks once, and only if nobody was asked and nobody has reviewed it. What was open before
+            you chose somebody doesn’t count.
           </p>
         )}
         {gone && <p className="note">{shown} isn’t on the team any more, so nobody is asked. Choose somebody else.</p>}

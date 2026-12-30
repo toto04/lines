@@ -576,10 +576,10 @@ export function createApp(o: AppOptions) {
   async function update(my: Person, req: Request): Promise<Response> {
     const { run, reviewBase, changed, ...p } = await read(req, Body.update);
     const r = my.getRun(run);
-    // Nobody chose this one, so nobody has to hear of it. Once the copy of GitHub is new, Lines looks again.
+    // Once the copy of GitHub is new, Lines looks again.
     if (changed && p.state === "failed" && isActive(r) && isFirst(r)) {
       o.poke();
-      return json(my.updateRun(run, { state: "cancelled", seen: true, reviewRequest: "discarded" }));
+      return json(my.discardFirst(r));
     }
     // Only now is an agent really on it: one that couldn't start leaves the issue as it was.
     if (p.thread && !r.thread && r.kind === "work" && r.on && r.state !== "cancelled") {
@@ -673,6 +673,12 @@ export function createApp(o: AppOptions) {
     },
     "POST /api/dispatch/attempt": async ({ my, req }) => {
       const { id, asks, previous, priorComments, threadRun } = await read(req, Body.attempt);
+      // The machine has it already, but they may have chosen or asked somebody else since.
+      const r = my.maybeRun(id);
+      if (r && isActive(r) && isFirst(r) && !stillAsks(my.model(), r)) {
+        my.discardFirst(r);
+        return json({ go: false });
+      }
       return json({ go: my.attempt(id, asks ?? false, previous, { priorComments, threadRun }) });
     },
     "POST /api/dispatch/sent": ({ my, req }) => sent(my, req),

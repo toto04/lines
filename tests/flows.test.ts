@@ -4484,6 +4484,29 @@ describe("the default reviewer", () => {
     expect([x.asked, requests(x)]).toEqual([[], ["cancelled"]]);
   });
 
+  test("the user does something after the machine took the job: that counts", async () => {
+    const acts: [string, (x: Sim, k: string) => Promise<unknown>, string[]][] = [
+      ["nobody", (x) => x.press("settings", { reviewer: null }), []],
+      ["somebody else", (x) => x.press("settings", { reviewer: "bruno" }), ["bruno"]],
+      ["asked by hand", (x, k) => x.hand("ask-review", k, { brief: "bruno" }), ["bruno"]],
+      ["an agent on it", (x, k) => x.hand("custom", k, { brief: "Hello" }), []],
+    ];
+    for (const [what, act, who] of acts) {
+      const { x } = await begin();
+      const k = x.addPull({ author: "me" });
+      x.online = false;
+      await x.tick();
+      const { jobs } = await x.lines.poll();
+      expect(jobs).toMatchObject([{ type: "ask-review", text: "anna" }]);
+      await act(x, k);
+      await x.d.batch(jobs);
+      expect([what, x.asked]).toEqual([what, []]);
+      x.online = true;
+      for (let i = 0; i < 4; i++) await x.tick(3);
+      expect([what, x.asked]).toEqual([what, who.map((u) => `${k} ${u} ${x.pr(k).head}`)]);
+    }
+  });
+
   test("something small changed on GitHub: it asks from the next copy", async () => {
     const { x } = await begin();
     const k = x.addPull({ author: "me" });

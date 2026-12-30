@@ -878,7 +878,9 @@ export class Model {
     // Right after it went out, the copy of GitHub doesn't have it yet.
     const sent = this.requests(p).find((r) => isFirst(r) && r.state === "reported" && r.updated > (this.w.sync.at ?? ""));
     const on = sent?.brief ?? this.firstReviewer(p);
-    return on ? { on, why: "will be asked for a review" } : null;
+    if (!on) return null;
+    const { dispatcher, box } = this.w;
+    return { on, why: `will be asked for a review${sent || connected(dispatcher.at, this.now) ? "" : ` once ${box} is back`}` };
   }
   /** Why nobody was asked although there is a default reviewer. */
   private notAsked(p: Pull): string | null {

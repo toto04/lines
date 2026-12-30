@@ -6,7 +6,7 @@
 import type { Database } from "bun:sqlite";
 import type { Observation } from "../dispatcher/dispatch";
 import { BOX_VERSION } from "../shared/box";
-import { agentsOf, connected, hasAgent, isActive, Model, neverStarted, pushedBy, uniq } from "../shared/logic";
+import { agentsOf, connected, hasAgent, isActive, isFirst, Model, neverStarted, pushedBy, uniq } from "../shared/logic";
 import { atStart, finder, MACHINE } from "../shared/org";
 import type {
   AccountInfo,
@@ -652,7 +652,7 @@ export class Person {
 
   /* Runs */
   getRun = (i: string) => this.own.one<Run>("runs", i);
-  private maybeRun = (i: string) => this.own.maybe<Run>("runs", i);
+  maybeRun = (i: string) => this.own.maybe<Run>("runs", i);
   addRun(r: { kind: RunKind; on: Key | null; title: string; brief: string } & Partial<Run>): Run {
     // "Something else" on a pull request can be asked for twice. Two agents on one issue would open two pull requests.
     const free = r.kind === "custom" || (r.kind === "work" && !!r.pr);
@@ -903,9 +903,14 @@ export class Person {
       return this.updateRun(i, { state: "cancelled" });
     })();
   }
+  /** A request to the default reviewer that didn't go out. Nobody chose it, so nobody has to hear of it, and it can come again. */
+  discardFirst = (r: Run) => this.updateRun(r.id, { state: "cancelled", seen: true, reviewRequest: "discarded" });
   /** They can't use Lines any more, or have no box. */
   stopAll() {
-    for (const r of this.activeRuns()) this.cancelRun(r.id);
+    for (const r of this.activeRuns()) {
+      if (r.state === "queued" && isFirst(r)) this.discardFirst(r);
+      else this.cancelRun(r.id);
+    }
     this.giveUp(() => true);
   }
   /**

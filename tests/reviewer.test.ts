@@ -217,6 +217,29 @@ describe("a request that waits", () => {
       expect([what, stillAsks(my.model(), job)]).toEqual([what, true]);
     }
   });
+  test("that never went out doesn't count: the machine was disconnected, or the pull request closed and opened again", () => {
+    begin();
+    put("a#1");
+    look(3);
+    my.stopAll();
+    expect(jobs()).toMatchObject([{ state: "cancelled", seen: true }]);
+    look(3);
+    expect(jobs()).toMatchObject([{ state: "cancelled" }, { state: "queued", brief: "anna" }]);
+    put("a#1", { state: "CLOSED" });
+    look(3);
+    expect(jobs().filter((r) => r.state === "queued")).toEqual([]);
+    put("a#1", { state: "OPEN" });
+    look(10);
+    expect(jobs().filter((r) => r.state === "queued")).toHaveLength(1);
+  });
+  test("that the user cancelled stays cancelled", () => {
+    begin();
+    put("a#1");
+    look(3);
+    my.cancelRun((jobs()[0] as Run).id);
+    look(30);
+    expect(asked()).toEqual(["a#1 anna"]);
+  });
   test("that the machine gave back is made again from a newer copy of GitHub, later each time", () => {
     begin();
     put("a#1");
@@ -237,6 +260,14 @@ describe("a request that waits", () => {
 });
 
 describe("why nobody was asked", () => {
+  test("the machine is off", () => {
+    begin();
+    put("a#1");
+    look(1);
+    clock += 60 * 60_000;
+    setSystemTime(clock);
+    expect(says("a#1")).toEqual([`wait anna will be asked for a review once ${my.model().w.box} is back`]);
+  });
   test("they can't review there, it didn't work, or nobody can tell", () => {
     begin();
     const cases: [string, string, Partial<Run>, string][] = [
