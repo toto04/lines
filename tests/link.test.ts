@@ -175,6 +175,70 @@ describe("a second machine", () => {
     expect(mine.getRun(begun)).toMatchObject({ state: "working", thread: "th", unsure: false, error: null });
   });
 
+  /** Marco's agent on web#1 was just starting when the same machine was linked again. */
+  async function doubtful() {
+    const l = await ready();
+    const work = async () => {
+      const r = await l.marco.call("POST", "/api/runs", { kind: "work", on: "web#1", brief: "" });
+      return { status: r.status, id: (r.data as { id: string }).id };
+    };
+    const { token } = await l.link(await l.code(l.marco));
+    const { id: x } = await work();
+    await l.box(token, "POST", "/api/dispatch/attempt", { id: x });
+    const { token: again } = await l.link(await l.code(l.marco), { replace: true });
+    const my = l.as("marco");
+    expect(my.getRun(x)).toMatchObject({ state: "failed", unsure: true });
+    const found = (t = again, run = x) => l.box(t, "POST", "/api/dispatch/update", { run, state: "working", thread: `th-${run}` });
+    const tool = (name: string, args: object) =>
+      l.box(again, "POST", "/mcp", { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: { run: x, ...args } } });
+    return { ...l, work, x, token: again, my, found, tool };
+  }
+
+  test("stops the agent that turns up when another one has its place", async () => {
+    const l = await doubtful();
+    const y = await l.work();
+    expect(y.status).toBe(201);
+    expect(l.my.getRun(l.x)).toMatchObject({ state: "cancelled", unsure: false });
+    expect((await l.jobs(l.token)).map((j) => [j.type, j.run])).toEqual([
+      ["launch", y.id],
+      ["find", l.x],
+    ]);
+    // Its own tools turn it away too.
+    expect(JSON.stringify((await l.tool("lines_ask", { question: "Which one?" })).data)).toContain("Stop working");
+    await l.found();
+    await l.found(l.token, y.id);
+    expect([l.x, y.id].map((r) => l.my.getRun(r).state)).toEqual(["cancelled", "working"]);
+    expect(l.my.outbox().filter((o) => o.type === "stop")).toMatchObject([{ run: l.x, thread: `th-${l.x}` }]);
+  });
+
+  test("stops it too after the machine was disconnected", async () => {
+    const l = await doubtful();
+    await l.disconnect(l.marco);
+    expect(l.my.getRun(l.x)).toMatchObject({ state: "cancelled", unsure: false });
+    const { token } = await l.link(await l.code(l.marco));
+    expect(await l.jobs(token)).toMatchObject([{ type: "find", run: l.x }]);
+    await l.found(token);
+    expect(l.my.getRun(l.x).state).toBe("cancelled");
+    expect(await l.jobs(token)).toMatchObject([{ type: "stop", thread: `th-${l.x}` }]);
+  });
+
+  test("hears from the agent itself that it did start", async () => {
+    const l = await doubtful();
+    await l.tool("lines_ask", { question: "Which one?" });
+    expect(l.my.getRun(l.x)).toMatchObject({ state: "question", unsure: false, error: null });
+    await l.found();
+    expect(l.my.getRun(l.x)).toMatchObject({ state: "question", thread: `th-${l.x}` });
+  });
+
+  test("hears from the agent itself that it's over", async () => {
+    const l = await doubtful();
+    await l.tool("lines_report", { summary: "It can't be done", failed: true });
+    expect(l.my.getRun(l.x)).toMatchObject({ state: "failed", unsure: false, error: "It can't be done" });
+    // It's over, and finding its thread doesn't change that.
+    await l.found();
+    expect(l.my.getRun(l.x)).toMatchObject({ state: "failed", thread: `th-${l.x}` });
+  });
+
   test("gets everything that is sent before it has asked for work", async () => {
     const l = await ready();
     const { token } = await l.link(await l.code(l.marco));

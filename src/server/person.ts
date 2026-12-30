@@ -545,6 +545,8 @@ export class Person {
     const same = (x: Run) => !!r.follow && !!r.pr && x.pr === r.pr && x.follow?.as === r.follow.as;
     if (this.activeRuns().some((x) => twin(x) || same(x))) throw new Conflict("An agent is already on this");
     if (this.sentByOthers(r)) throw new Conflict(`${r.kind === "ask-review" ? r.brief : "CodeRabbit"} is being asked already`);
+    // This one takes its place. If it did start after all, it has to stop, not join in.
+    this.giveUp((x) => twin(x) || same(x));
     const run: Run = {
       id: newId("r"),
       state: "queued",
@@ -778,6 +780,15 @@ export class Person {
   /** They can't use Lines any more, or have no box. */
   stopAll() {
     for (const r of this.activeRuns()) this.cancelRun(r.id);
+    this.giveUp(() => true);
+  }
+  /**
+   * Agents that may have started, though nobody could tell, aren't wanted any more. Lines keeps looking for their threads, and
+   * one that turns up is told to stop.
+   */
+  private giveUp(which: (r: Run) => boolean) {
+    for (const r of this.own.where<Run>("runs", UNSURE))
+      if (hasAgent(r) && which(r)) this.updateRun(r.id, { state: "cancelled", unsure: false, error: null, seen: true });
   }
   /** Nothing in the queue for this run is wanted any more, except what ends it. */
   private drop(i: string) {
@@ -824,6 +835,7 @@ export class Person {
     this.check((o) => o.next === r.pr && landed.includes(o.first) && !o.checked, ended);
     const done = this.updateRun(i, {
       state: p.failed ? "failed" : !on ? "reported" : ahead ? "working" : "watching",
+      unsure: false,
       summary: p.summary,
       error: p.failed ? p.summary : null,
       links: p.links ?? r.links,
@@ -928,7 +940,8 @@ export class Person {
   ask(run: Run, text: string, options: string[]): Question {
     const q: Question = { id: newId("q"), run: run.id, on: run.on, text, options, answer: null, created: now() };
     this.own.put("questions", q);
-    this.updateRun(run.id, { state: "question", seen: false });
+    // It's at work, whatever was said about it before.
+    this.updateRun(run.id, { state: "question", seen: false, unsure: false, error: null });
     return q;
   }
   getQuestion = (i: string) => this.own.one<Question>("questions", i);
