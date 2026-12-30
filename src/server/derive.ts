@@ -553,6 +553,7 @@ export function derive(
       requested: open ? some(r.reviewRequests).flatMap((q) => q.requestedReviewer?.login ?? []) : [],
       // Lines doesn't read who is in it, and GitHub may not even say which one it is.
       askedTeam: open && some(r.reviewRequests).some((q) => !q.requestedReviewer?.login),
+      wasAsked: open && some(r.asks ?? { nodes: [] }).length > 0,
       reviews: open ? reviews(r) : [],
       ...(open ? { askedAt: askedAt(r) } : {}),
       threads: open ? some(r.reviewThreads).filter((t) => !t.isResolved && t.comments.nodes[0]?.author?.login !== RABBIT).length : 0,

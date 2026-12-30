@@ -12,6 +12,7 @@ import type {
   AccountInfo,
   AutoReviews,
   Busy,
+  DefaultReviewer,
   Follow,
   Item,
   Key,
@@ -41,6 +42,8 @@ export const DISPATCHER_REVIEW_EVIDENCE = 4;
  * GitHub as soon as they are given it, so for them Lines has to assume that every one they got was begun.
  */
 export const DISPATCHER_ATTEMPTS = 5;
+/** Asks the default reviewer: it makes sure that nobody was asked and nobody has reviewed. */
+export const DISPATCHER_FIRST_REVIEW = 9;
 /** A dispatcher that can't check a recorded message may hold it for this long. */
 export const DELIVERY_WAIT = 6 * 36e5;
 /** What the user allowed an agent while a message was on its way. If the message is taken back, the agent doesn't know yet. */
@@ -168,6 +171,19 @@ export class Person {
   }
   chooseReviews(mode: AutoReviews) {
     this.set("reviews", choose(this.model(), this.reviews, mode, now()));
+    this.tell();
+  }
+  /** Whom Lines asks to review their new pull requests. null: nobody. */
+  get reviewer() {
+    return this.setting<DefaultReviewer>("reviewer");
+  }
+  chooseReviewer(login: string | null) {
+    const was = this.reviewer;
+    if (login === (was?.login ?? null)) return;
+    if (login === this.login) throw new Conflict("Nobody can review their own pull requests");
+    if (login && !this.model().w.team.includes(login)) throw new Conflict(`${login} isn’t on the team`);
+    // With somebody else, what was opened since the first choice still counts.
+    this.set("reviewer", login ? { login, since: was?.since ?? now() } : null);
     this.tell();
   }
   /** All of it is saved or nothing: a review that starts without its mark would start again after a restart. */
@@ -368,6 +384,7 @@ export class Person {
         old: v < DISPATCHER,
         behind: v < DISPATCHER_TIDY,
         reviewEvidence: v >= DISPATCHER_REVIEW_EVIDENCE,
+        firstReview: v >= DISPATCHER_FIRST_REVIEW,
         none: !linked,
         since: linked?.since ?? null,
         // One with the token in the settings isn't updated this way, and one that was just linked hasn't said what it runs.
@@ -378,6 +395,7 @@ export class Person {
       items,
       openRoots,
       team,
+      reviewer: this.reviewer,
       reviewers,
       tasks,
       orders: saved.orders.filter((o) => open.has(o.first) || open.has(o.next)),

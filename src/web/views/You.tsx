@@ -7,6 +7,7 @@ import { select, send, signOut, toast, useModel } from "../state";
 import { cx, Face, Flow, flow, Section } from "../ui/bits";
 import { Icon } from "../ui/icons";
 import { Machine } from "./Machine";
+import { Reviewer } from "./Reviewer";
 import { Reviews } from "./Reviews";
 import { Tokens } from "./Tokens";
 
@@ -71,6 +72,7 @@ export function You() {
       )}
       {info?.machine && <Machine x={info.machine} look={look} />}
       {info && <Reviews mode={info.reviews} look={look} />}
+      {info && <Reviewer who={info.reviewer} look={look} />}
       {info && <Tokens tokens={info.tokens} look={look} />}
       {members && (
         <Section title="Who has an account">

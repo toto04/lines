@@ -88,6 +88,8 @@ export const asks = (r: Run) => r.state === "question" || (r.state === "working"
 const isBusy = (r: Run) => ["queued", "working", "question"].includes(r.state);
 /** Runs with an agent behind them. The others are a single step on GitHub. */
 export const hasAgent = (r: Pick<Run, "kind">) => r.kind !== "ask-review" && r.kind !== "rabbit-trigger";
+/** A request that Lines makes by itself, to the default reviewer. */
+export const isFirst = (r: Run) => typeof r.reviewRequest === "object" && !!r.reviewRequest.first;
 /** An automatic review that found no way to start, for example because the machine doesn't have the repo. */
 export const neverStarted = (r: Run) => !!r.auto && r.state === "failed" && !r.thread && !r.unsure;
 /**
@@ -476,7 +478,7 @@ export class Model {
         ? "only a team was asked"
         : p.reviews.some((r) => r.state === "DISMISSED")
           ? "the last review was dismissed"
-          : "no reviewer is set",
+          : (this.notAsked(p) ?? "no reviewer is set"),
     );
   }
 
@@ -814,6 +816,38 @@ export class Model {
         r.reviewRequest !== "discarded",
     );
 
+  /**
+   * Whom Lines asks to review a pull request of the user, once it's ready. null: that's up to them, for example because
+   * somebody was asked already, even if the request was taken back or didn't work.
+   */
+  firstReviewer(p: Pull): string | null {
+    const { reviewer: r, dispatcher, team, me } = this.w;
+    if (!r || !dispatcher.firstReview || p.state !== "open" || p.author !== me || p.created <= r.since) return null;
+    if (r.login === me || !team.includes(r.login)) return null;
+    if (p.wasAsked || p.askedTeam || p.requested.length || p.reviews.some((v) => v.by !== me)) return null;
+    const tried = this.requests(p).some((x) => x.reviewRequest !== "discarded" && !(isActive(x) && isFirst(x)));
+    return tried ? null : r.login;
+  }
+  private requests = (p: Pull) => this.w.runs.filter((r) => r.kind === "ask-review" && r.on === p.key);
+  private willAsk(p: Pull, n: Need): { on: string; why: string } | null {
+    if (n.act !== "ask") return null;
+    // Right after it went out, the copy of GitHub doesn't have it yet.
+    const sent = this.requests(p).find((r) => isFirst(r) && r.state === "reported" && r.updated > (this.w.sync.at ?? ""));
+    const on = sent?.brief ?? this.firstReviewer(p);
+    return on ? { on, why: "will be asked for a review" } : null;
+  }
+  /** Why nobody was asked although there is a default reviewer. */
+  private notAsked(p: Pull): string | null {
+    const { reviewer: r, team, me } = this.w;
+    if (!r || p.author !== me || p.created <= r.since) return null;
+    const [last] = this.requests(p);
+    if (last && isFirst(last) && last.state === "failed") {
+      if (last.unsure) return `Lines couldn’t tell if ${last.brief} was asked`;
+      return /collaborator/i.test(last.error ?? "") ? `${last.brief} can’t review in this repo` : `${last.brief} couldn’t be asked`;
+    }
+    return team.includes(r.login) ? null : `${r.login}, your default reviewer, isn’t on the team any more`;
+  }
+
   /** The user's own pull request has new commits for the people who asked for changes. Does anybody tell them? */
   private again(p: Pull): Partial<Duty> {
     const busy = this.agentsOn(p.key).find((r) => r.pr === p.key && writes(r) && isBusy(r));
@@ -880,7 +914,7 @@ export class Model {
         // Somebody else wanted changes, but this one hasn't read it yet.
         else if (n.verb === "Look again" && !own)
           Object.assign(x, { verb: "Review", why: `last commit ${age(p.lastCommit ?? p.updated, this.now)}` });
-        const h = n.act === "merge" ? this.notYet(p, n) : u === this.w.me ? this.handled(p, n) : null;
+        const h = n.act === "merge" ? this.notYet(p, n) : u === this.w.me ? (this.handled(p, n) ?? this.willAsk(p, n)) : null;
         if (h) wait.push({ ...x, act: "wait", ...h });
         else todo.push(x);
       } else if (p.author === u) {

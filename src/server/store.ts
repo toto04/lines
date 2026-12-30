@@ -196,6 +196,9 @@ export class Store {
       } as Task);
     for (const o of this.shared.where<MergeOrder>("orders", "TRUE"))
       if (o.ignored) this.shared.put("orders", { ...o, ignored: now(o.ignored) } as MergeOrder);
+    this.db
+      .query("UPDATE settings SET json=json_set(json,'$.login',?1) WHERE name='reviewer' AND json_extract(json,'$.login')=?2")
+      .run(login, was);
   }
 
   /* People */

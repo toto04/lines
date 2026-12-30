@@ -65,7 +65,7 @@ Look at UI changes in dark, light and at 390 px wide before you call them done.
 
 - Write to GitHub from the server. There is no merge button either: `docs/multi-user.md` says why.
 - Tell an agent to approve or merge a pull request. Only people do that.
-- Let the dispatcher do anything on GitHub except post the two CodeRabbit commands, ask a team member for a review (one the user picked, or one who asked for changes that the user's agent has made), and assign the user (nobody else) to an issue they handed over.
+- Let the dispatcher do anything on GitHub except post the two CodeRabbit commands, ask a team member for a review (one the user picked, their default reviewer for a new pull request of theirs that nobody was asked to review, or one who asked for changes that the user's agent has made), and assign the user (nobody else) to an issue they handed over.
 - Let anybody outside the team or CodeRabbit wake an agent, or put what people wrote on GitHub into a message for one. The repos are public. See `src/server/follow.ts`.
 - Match a pull request to a run by its branch name alone. The author has to be the user, because a fork can use any name.
 - Set `LINES_AUTH=off` anywhere but on a development machine.

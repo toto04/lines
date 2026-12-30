@@ -755,6 +755,23 @@ describe("the GitHub commands", () => {
     expect(client.calls[0]).not.toContain("requestedReviewer");
     expect(client.calls[1]).toContain("requested_reviewers");
   });
+  test("tell whether anybody was asked or has reviewed, a team too, but no bot and not the author", async () => {
+    const taken = async (requested: string, reviews: [login: string, type?: string][] = []) => {
+      const nodes = reviews.map(([login, __typename = "User"]) => ({ author: { login, __typename }, submittedAt: now() }));
+      const pullRequest = { headRefOid: "a".repeat(40), updatedAt: now(), state: "OPEN", isDraft: false, author: { login: "me" } };
+      const data = { repository: { pullRequest: { ...pullRequest, mergeable: "MERGEABLE", latestReviews: { nodes } } } };
+      const client = gh((c) => (c.includes("requested_reviewers") ? requested : JSON.stringify({ data })));
+      const { taken, requested: asked } = await client.gh.readReviewPull("web", 1, "anna");
+      return [taken, asked];
+    };
+    expect(await taken("")).toEqual([false, false]);
+    expect(await taken("Anna\n")).toEqual([true, true]);
+    expect(await taken("bruno\n")).toEqual([true, false]);
+    // A team can have anybody's name.
+    expect(await taken("@anna\n")).toEqual([true, false]);
+    expect(await taken("", [["bruno"]])).toEqual([true, false]);
+    expect(await taken("", [["me"], ["coderabbitai", "Bot"]])).toEqual([false, false]);
+  });
   test("find a comment only if the user's account wrote it", async () => {
     const by = (login: string) =>
       gh((c) => (c.includes("api user") ? "me\n" : `${JSON.stringify(["1", login, "@coderabbitai review"])}\n`)).gh.commented(
