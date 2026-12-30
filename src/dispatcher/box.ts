@@ -35,13 +35,19 @@ const FILES = ["package.json", "lines-box.js"];
 const BIN = join(homedir(), ".local", "bin");
 const COMMAND = join(BIN, "lines-box");
 
+/** For the MCP server, if nobody has another idea. */
+const PORT = 4870;
+
 const HELP = `lines-box ${BOX_VERSION}: gives your agents on this machine what you send them from Lines.
 
   lines-box              work, until you stop it
   lines-box link <code>  connect this machine. Lines shows the code under "Agents"
     --name <name>        what Lines calls it, if not ${host()}
     --replace            take the place of the machine you have, without asking
-  lines-box update       put the version you have just downloaded in place of the one here`;
+  lines-box update       put the version you have just downloaded in place of the one here
+
+  LINES_MCP_PORT=${PORT}    in the environment: agents here can report to Lines and ask you there. Claude Code and Codex
+                         have to know http://127.0.0.1:${PORT}/mcp as an MCP server`;
 
 interface Link {
   url: string;
@@ -77,11 +83,15 @@ function saved(): Link | null {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw e;
   }
+  const broken = new Stop(`${LINK} is broken. Delete it and connect this machine again.`);
+  let link: Partial<Link> | null;
   try {
-    return JSON.parse(text) as Link;
+    link = JSON.parse(text) as Partial<Link> | null;
   } catch {
-    throw new Stop(`${LINK} is broken. Delete it and connect this machine again.`);
+    throw broken;
   }
+  if (link && (typeof link.url !== "string" || typeof link.token !== "string")) throw broken;
+  return link as Link | null;
 }
 
 /** Whole or not at all, also when the machine goes off in the middle. */
@@ -180,6 +190,10 @@ async function link(code: string, o: { name?: string; replace?: boolean }) {
 
 async function work(way: Link) {
   const port = process.env.LINES_MCP_PORT;
+  if (!port)
+    say(
+      `! Agents here can't report to Lines or ask you there yet. For that, give Claude Code and Codex the MCP server http://127.0.0.1:${PORT}/mcp, and start lines-box with LINES_MCP_PORT=${PORT}`,
+    );
   await run({ url: way.url, token: way.token, linked: true, mcp: port ? Number(port) : undefined }).catch((e) => {
     if (e instanceof Gone)
       throw new Stop(`${e.message}: it was disconnected, or another one has its place. Connect it again under "Agents".`);

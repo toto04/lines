@@ -59,12 +59,17 @@ async function machine(lines: ReturnType<typeof createLines>, from: string, home
   const downloaded = join(got, "package/lines-box.js");
   const installed = join(home, ".local/bin/lines-box");
   const file = join(home, ".lines-box/link.json");
-  const start = (...args: string[]) => begin(downloaded, home, args);
+  const start = Object.assign((...args: string[]) => begin(downloaded, home, args), {
+    with:
+      (env: Record<string, string>) =>
+      (...args: string[]) =>
+        begin(downloaded, home, args, env),
+  });
   return { home, start, command: (...args: string[]) => begin(installed, home, args), installed, file, about };
 }
-function begin(program: string, home: string, args: string[]) {
+function begin(program: string, home: string, args: string[], env: Record<string, string> = {}) {
   const p = Bun.spawn(["node", program, ...args], {
-    env: { PATH: process.env.PATH ?? "", HOME: home },
+    env: { PATH: process.env.PATH ?? "", HOME: home, ...env },
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
@@ -185,6 +190,26 @@ describe("a machine", () => {
     expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ token, login: "marco", org: "Acme", url: l.url });
   });
 
+  test("gives its agents what Lines has for them, or says that it doesn't", async () => {
+    const l = await ready();
+    const { start } = await machine(l.lines, l.url);
+    const code = await l.code();
+    const without = start("link", code);
+    await without.says("Agents here can't report to Lines");
+    await without.stop();
+    const free = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
+    const port = String(free.port);
+    await free.stop(true);
+    const p = start.with({ LINES_MCP_PORT: port })("link", code);
+    await p.says(`MCP: http://127.0.0.1:${port}/mcp`);
+    // `fetch` is GitHub's in here.
+    const list = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+    const curl = Bun.spawn(["curl", "-s", "-H", "accept: application/json, text/event-stream", "-d", list, `http://127.0.0.1:${port}/mcp`]);
+    expect(await new Response(curl.stdout).text()).toContain("lines_report");
+    await p.stop();
+    expect((await p.end()).text).not.toContain("can't report");
+  });
+
   test("stops when it was disconnected, and says what to do", async () => {
     const l = await ready();
     const { start, command } = await machine(l.lines, l.url);
@@ -251,8 +276,10 @@ describe("a machine", () => {
     expect(await said(start("update"))).toContain("This machine isn't connected");
     expect(await said(start("lnk", "x"))).toContain("lines-box link <code>");
     expect(await said(start("--nme"))).toContain("--nme");
-    writeFileSync(file, "{");
-    expect(await said(start())).toContain("is broken");
+    for (const text of ["{", "{}", "[]", "5", JSON.stringify({ url: l.url })]) {
+      writeFileSync(file, text);
+      expect([text, await said(start())]).toEqual([text, expect.stringContaining("is broken")]);
+    }
     rmSync(file);
     // Somebody else's command stays.
     mkdirSync(join(home, ".local/bin"), { recursive: true });

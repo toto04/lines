@@ -250,6 +250,14 @@ npx --allow-remote=root https://lines.example.org/box-6.tgz link K7QF-29XM
 
 It downloads `lines-box` from your Lines (nothing is on npm, and npm 12 only allows that with `--allow-remote=root`), gets this machine a token of its own, and keeps both in `~/.lines-box`. Then it works until you stop it. `lines-box` starts it again, from `~/.local/bin`. It doesn't start by itself yet: that comes with [step 4.4](docs/multi-user.md#4-boxes). It never updates itself. "Agents" says when there is a newer one, with the command for it.
 
+**Your agents can't report to Lines or ask you there until they know its MCP server.** They work without it, but a run ends with whatever they said last. Until [step 4.4](docs/multi-user.md#4-boxes) does this for you, tell Claude Code and Codex once, whichever you use, and start `lines-box` with the same port:
+
+```sh
+claude mcp add --scope user --transport http lines http://127.0.0.1:4870/mcp
+codex mcp add lines --url http://127.0.0.1:4870/mcp
+LINES_MCP_PORT=4870 lines-box
+```
+
 **Connect a machine only to a Lines you trust.** Whoever controls the server can write to every agent on it, and those can push code with your account.
 
 This can't get past Cloudflare Access. There, and for the machine with `LINES_AGENT_TOKEN`, the dispatcher starts from a clone of this repo instead. It needs `LINES_URL`, `LINES_AGENT_TOKEN` (the one in the settings, or the box's own), `ACCESS_CLIENT_ID` and `ACCESS_CLIENT_SECRET`, plus a logged-in `gh` and `t3` on the same machine. Start it with `node src/dispatcher/index.ts` (Node 24 or newer) or `bun run dispatcher`. It has no dependencies.
