@@ -248,6 +248,9 @@ export function GitHubLink({ k, children }: { k: Key; children?: ReactNode }) {
   );
 }
 
+/** Approving and merging takes one visit to GitHub. */
+export const MERGE_TOO = "Once you approve it, you can merge it there too";
+
 /** PR → issue → plan. Every part leads somewhere. */
 export function Chain({ k, weight = 0 }: { k: Key; weight?: number }) {
   const m = useModel();
@@ -596,12 +599,18 @@ export function Row({ d, min, side, ref }: { d: Duty; min?: boolean; side?: Reac
             {min && d.on && !byAgent && <b>{d.on} </b>}
             {byAgent && ["works", "waits"].includes(doing(run, m.w.box).tone) ? about : d.why}
             {!min && p?.lines ? `, ${p.lines.toLocaleString("en")} lines` : ""}
+            {!min && d.act === "review" && p && m.approveAndMerge(p) && `. ${MERGE_TOO}`}
           </span>
         </div>
         {/* What waits on a to-do is named below. The number is for what comes on top of that. */}
         {!min && <Chain k={d.key} weight={t && m.order(t).next.length >= d.weight ? 0 : d.weight} />}
         {!min && <Order k={d.key} />}
         {!min && d.act === "ask" && p && <AskReview p={p} max={3} />}
+        {!min && d.act === "merge" && (
+          <div className="btns">
+            <GitHubLink k={d.key}>Merge on GitHub</GitHubLink>
+          </div>
+        )}
         {!min && d.act === "decide" && m.issue(d.key) && <GaveBack k={d.key} />}
         {!min && answering && m.needsAnswer(answering) && (
           <>

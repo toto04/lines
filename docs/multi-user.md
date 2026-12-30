@@ -21,7 +21,7 @@ Three rules decide every question below:
 | Question                         | Answer                                                                                                                           |
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | Who runs it?                     | Each organization, on its own server. One instance is one GitHub organization                                                    |
-| What do I see of others' agents? | "Marco's agent is on this", and since when. No brief, question, report, note or link                                             |
+| What do I see of others' agents? | "Marco's agent is on this", since when, and on Marco's own pull request if a merge has to wait for it. No brief, question, report, note or link                                             |
 | Whose are the to-dos?            | Everybody sees them. One person does each, and anybody can take one that nobody has                                              |
 | Private repos?                   | Left out for now. [Kept possible](#keeping-the-door-open)                                                                        |
 | Does the server write to GitHub? | No, as today. Each person's box does, with their own account                                                                     |
