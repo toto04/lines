@@ -207,6 +207,21 @@ describe("an agent whose pull request nobody can tell yet", () => {
       expect(asked()).toContain(`a#${kind.length} anna`);
     }
   });
+  test("holds nothing back while it asks the user something", () => {
+    for (const how of [{ state: "question" }, { waiting: true }] as const) {
+      begin();
+      const r = agent("work", "a#7");
+      const k = `a#${jobs().length + 1}`;
+      look(1);
+      put(k);
+      look(5);
+      expect(asked()).not.toContain(`${k} anna`);
+      my.updateRun(r.id, how);
+      look(1);
+      expect(asked()).toContain(`${k} anna`);
+      my.updateRun(r.id, { state: "reported", waiting: false });
+    }
+  });
   test("doesn't hold back what it can't have opened", () => {
     begin();
     const done = agent("work", "a#7");
