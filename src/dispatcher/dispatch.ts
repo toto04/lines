@@ -4,7 +4,8 @@ import { Refused, type Seen } from "./outcome.ts";
 import { signature, type Threads } from "./t3.ts";
 
 export interface Lines {
-  poll(): Promise<{ jobs: Job[]; watch: Watched[]; org?: string }>;
+  /** `name`: what Lines calls this machine. */
+  poll(): Promise<{ jobs: Job[]; watch: Watched[]; org?: string; name?: string }>;
   /**
    * Puts an attempt on record right before it's made. False: it isn't wanted any more. `asks`: the message may answer a
    * question that T3 Code won't show in history.

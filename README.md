@@ -93,7 +93,8 @@ An agent ends its turn when its work is posted. From then on Lines watches the p
 - **Handing over an issue** assigns it to you on GitHub once the agent has really started. Whoever was assigned before stays. If you cancel, or the agent fails, it stays yours, and "Things need you" asks if it still is: send another agent, unassign yourself on GitHub, or say "I'm on it". That moves it to "Assigned to you", and Lines asks again after a week without a pull request.
 - **When an agent has made the changes a reviewer asked for**, Lines asks that reviewer to look again, once for each of their reviews. It waits for checks and CodeRabbit, up to 20 minutes, and asks nobody while checks fail. Agents push with your account, so the agent reports the full SHA it pushed. Dispatcher version 4 reads the PR head before delivering the round and checks the head and latest review again before sending a request. Missing evidence, changes to the PR while the request waits, or a request that failed or may have failed leave "Ask again" on your list when the PR is ready for another review.
 - **A comment after the fix** doesn't bring "Make changes" back, only a new request for changes does. If that comment is in a thread that is still open, answering it comes before asking for another look.
-- **An issue takes one agent at a time, whoever sent it.** While somebody else's is on it, the page says "anna's agent is on this" and since when, and doesn't offer another one. That is all anybody gets to know about other people's agents. Before you send one, Lines says if somebody else is assigned or has a pull request open.
+- **A merge is there for its author and for everybody on the team who approved the newest commit.** The button opens GitHub, and the merge happens there. What has to come first counts for all of them. While the author's agent isn't done, the others read "Don't merge yet" and that anna's agent is on it. After an approval of an older commit only the author has it. When you're the last one who is asked for a review and nothing else holds it up, the row says that you can merge it there too, so both take one visit.
+- **An issue takes one agent at a time, whoever sent it.** While somebody else's is on it, the page says "anna's agent is on this" and since when, and doesn't offer another one. That, and whether a merge has to wait for it, is all anybody gets to know about other people's agents. Before you send one, Lines says if somebody else is assigned or has a pull request open.
 - Two people can each have an agent review the same pull request. The same reviewer is only asked once at a time, though, and CodeRabbit gets one command at a time, whoever pressed. One that may have gone out counts for as long as Lines looks for it.
 - Without a machine you can't send agents, so no button offers it. "Agents" says why. One that is only off gets its work when it's back.
 - An agent can ask or report before the box has registered its thread. Lines keeps the question or report when the thread arrives. Until then an answer, or the news for its next round, waits in the queue.
@@ -247,17 +248,33 @@ Lines then reads GitHub for about a minute, and you're on "Now", as the first ad
 On the machine where T3 Code runs and `gh` is signed in with your account, run the command that "Agents" shows under **Connect a machine**. It needs Node 22 or newer, on macOS or Linux:
 
 ```sh
-npx --allow-remote=root https://lines.example.org/box-6.tgz link K7QF-29XM
+npx --allow-remote=root https://lines.example.org/box-7.tgz link K7QF-29XM
 ```
 
-It downloads `lines-box` from your Lines (nothing is on npm, and npm 12 only allows that with `--allow-remote=root`), gets this machine a token of its own, and keeps both in `~/.lines-box`. Then it works until you stop it. `lines-box` starts it again, from `~/.local/bin`. It doesn't start by itself yet: that comes with [step 4.4](docs/multi-user.md#4-boxes). It never updates itself. "Agents" says when there is a newer one, with the command for it.
+It downloads `lines-box` from your Lines (nothing is on npm, and npm 12 only allows that with `--allow-remote=root`) and gets this machine a token of its own. Then it:
 
-**Your agents can't report to Lines or ask you there until they know its MCP server.** They work without it, but a run ends with whatever they said last. Until [step 4.4](docs/multi-user.md#4-boxes) does this for you, tell Claude Code and Codex once, whichever you use, and start `lines-box` with the same port:
+- checks T3 Code, `gh` and your repos, and says what to run if something is missing. The same command goes on from there, without a new code.
+- tells Claude Code and Codex, whichever you use, about the MCP server of Lines at `http://127.0.0.1:4870/mcp`. That's how agents report to Lines and ask you there. An MCP server of yours that is called `lines` already stays, and it says so.
+- works in the background, also after a reboot: a user service of systemd on Linux, a LaunchAgent on macOS. Without systemd, as in many containers, it works as long as the command runs.
+
+| Command            | What it does                                                    |
+| ------------------ | --------------------------------------------------------------- |
+| `lines-box status` | repeats the checks and says whether it works                    |
+| `lines-box stop`   | stops it, also for the next reboot                              |
+| `lines-box start`  | checks, then starts it again                                    |
+| `lines-box run`    | works in this terminal instead, for example to see what it says |
+
+They are in `~/.local/bin`. It never updates itself. "Agents" says when there is a newer one, with the command for it.
+
+**The background gets the `PATH` of the terminal you started it from**, and a few settings such as `CODEX_HOME` and the ones for a proxy, but no tokens. So `gh` has to be signed in with `gh auth login`: a `GH_TOKEN` in your terminal doesn't count. If that `PATH` has no `t3`, as with the app of T3 Code, `lines-box` takes the one that the app keeps in `~/.t3/bin`. An SSH key with a passphrase only works there with an agent that is always running: on macOS the system's own, not one that only your terminal knows. Without one, let `git` use `gh`: `gh auth setup-git`, and clones with an `https` address. After you moved one of those programs, run `lines-box start` again. For another port, start it once with `LINES_MCP_PORT=<port>`, and it keeps that. Agents that knew the old one don't know the new one until you run what it says then.
+
+To remove all of it, disconnect the machine on your page, then:
 
 ```sh
-claude mcp add --scope user --transport http lines http://127.0.0.1:4870/mcp
-codex mcp add lines --url http://127.0.0.1:4870/mcp
-LINES_MCP_PORT=4870 lines-box
+lines-box stop
+rm -r ~/.lines-box ~/.local/bin/lines-box
+claude mcp remove lines
+codex mcp remove lines
 ```
 
 **Connect a machine only to a Lines you trust.** Whoever controls the server can write to every agent on it, and those can push code with your account.
@@ -268,7 +285,7 @@ Either way, Lines tells it which organization this is about. It works in the clo
 
 The page calls the box by its hostname, until you give it a name: `--name` after the code, or `LINES_BOX` for one that runs from a clone.
 
-With `LINES_MCP_PORT` set, the dispatcher also serves the MCP server at `http://127.0.0.1:<port>/mcp` and adds the credentials itself, so agents on the same machine need only that address. It accepts local agents only, never browsers.
+`lines-box` always serves the MCP server for the agents on its machine, and one from a clone does with `LINES_MCP_PORT` set: at `http://127.0.0.1:<port>/mcp`. It adds the credentials itself, so they need only that address. It accepts local agents only, never browsers.
 
 An agent elsewhere can use `<LINES_URL>/mcp` with the header `Authorization: Bearer <token>`. Its owner makes that token on their own page. It opens nothing that is meant for the box. Behind Cloudflare Access it also needs `CF-Access-Client-Id` and `CF-Access-Client-Secret`.
 

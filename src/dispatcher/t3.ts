@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { Refused, type Seen } from "./outcome.ts";
 
 export interface Launch {
@@ -41,9 +41,12 @@ export interface Threads {
 /** Runs a command and returns what it printed. Throws with its error text when it fails. */
 export type Exec = (cmd: string[], stdin?: string) => Promise<string>;
 
-export const exec: Exec = (cmd, stdin) =>
+export const exec: Exec = (cmd, stdin) => execute(cmd, stdin);
+/** Without this terminal, so that nothing can ask for a password there. In the background nobody would answer. */
+export const unattended: Exec = (cmd, stdin) => execute(cmd, stdin, { detached: true, timeout: 20_000 });
+const execute = (cmd: string[], stdin?: string, o: { detached?: boolean; timeout: number } = { timeout: 120_000 }): Promise<string> =>
   new Promise((resolve, reject) => {
-    const p = spawn(cmd[0] as string, cmd.slice(1), { stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"], timeout: 120_000 });
+    const p = spawn(cmd[0] as string, cmd.slice(1), { stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"], ...o });
     let out = "";
     let err = "";
     p.stdout?.setEncoding("utf8").on("data", (d: string) => {
@@ -98,17 +101,17 @@ const SHORT_ADDRESS = /^()(?:[^@/:\s]+@)?(\w[\w.-]*):\/?([^/\s]+\/[^/\s]+?)(?:\.
 const GITHUB = /^(?:www\.|ssh\.)?github\.com$/i;
 /** Where people keep their clones: ~/code/web, or ~/code/acme/web. */
 const PLACES = ["code", "projects", "src", "dev", "repos"];
+function inside(dir: string): string[] {
+  try {
+    return readdirSync(dir, { withFileTypes: true })
+      .filter((e) => !e.isFile() && !e.name.startsWith("."))
+      .map((e) => join(dir, e.name))
+      .sort();
+  } catch {
+    return [];
+  }
+}
 function usualRoots(): string[] {
-  const inside = (dir: string) => {
-    try {
-      return readdirSync(dir, { withFileTypes: true })
-        .filter((e) => !e.isFile() && !e.name.startsWith("."))
-        .map((e) => join(dir, e.name))
-        .sort();
-    } catch {
-      return [];
-    }
-  };
   return [...PLACES.map((p) => join(homedir(), p)).flatMap((p) => [...inside(p), p]), homedir()];
 }
 
@@ -133,17 +136,19 @@ export class T3 implements Threads {
     this.exec = o.exec ?? exec;
   }
 
-  /** A folder with the right name can be somebody else's repo, a fork, or a copy on another server. */
-  private async isClone(path: string, repo: string): Promise<boolean> {
+  /** Which of the organization's repos a folder is a clone of. It can also be somebody else's, a fork, or a copy on another server. */
+  private async repoIn(path: string): Promise<string | null> {
     const from = (await this.exec(["git", "-C", path, "remote", "get-url", "origin"]).catch(() => "")).trim();
     const [, scheme, host, name] = ADDRESS.exec(from) ?? SHORT_ADDRESS.exec(from) ?? [];
-    if (!host || name?.toLowerCase() !== `${this.org}/${repo}`.toLowerCase()) return false;
-    if (GITHUB.test(host)) return true;
+    const [owner, repo] = name?.split("/") ?? [];
+    if (!host || !repo || owner?.toLowerCase() !== this.org.toLowerCase()) return null;
+    if (GITHUB.test(host)) return repo;
     // Somebody with two accounts has names of their own for GitHub in SSH's settings. Only SSH knows where they lead.
-    if (/https/i.test(scheme ?? "")) return false;
+    if (/https/i.test(scheme ?? "")) return null;
     const ssh = await this.exec(["ssh", "-G", host]).catch(() => "");
-    return GITHUB.test(/^hostname (\S+)$/m.exec(ssh)?.[1] ?? "");
+    return GITHUB.test(/^hostname (\S+)$/m.exec(ssh)?.[1] ?? "") ? repo : null;
   }
+  private isClone = async (path: string, repo: string) => (await this.repoIn(path))?.toLowerCase() === repo.toLowerCase();
   /** The folders that have a repo's name, whatever is in them. */
   private folders = (repo: string) => [...new Set(this.roots().map((r) => join(r, repo)))].filter((p) => existsSync(join(p, ".git")));
   /** Null: T3 Code doesn't know this folder. */
@@ -155,6 +160,30 @@ export class T3 implements Threads {
         throw e;
       },
     );
+  /** Throws with what T3 Code says if it isn't running. */
+  async reach(): Promise<void> {
+    await this.listed(this.scratch);
+  }
+  /** The folders of the repos that an agent can be sent to on this machine, and of those that T3 Code doesn't know yet. */
+  async repos(): Promise<{ ready: string[]; unknown: string[] }> {
+    const clones = new Map<string, string[]>();
+    for (const path of new Set(this.roots().flatMap(inside))) {
+      if (!existsSync(join(path, ".git"))) continue;
+      const repo = await this.repoIn(path);
+      // `project` looks for a folder with the repo's name.
+      if (repo && basename(path).toLowerCase() === repo.toLowerCase())
+        clones.set(basename(path), [...(clones.get(basename(path)) ?? []), path]);
+    }
+    const ready: string[] = [];
+    const unknown: string[] = [];
+    for (const [, paths] of [...clones].sort(([a], [b]) => a.localeCompare(b))) {
+      let known: string | undefined;
+      for (const path of paths) known ??= (await this.listed(path)) ? path : undefined;
+      if (known) ready.push(known);
+      else unknown.push(paths[0] as string);
+    }
+    return { ready, unknown };
+  }
   /** The first clone of the repo that T3 Code knows as a project. */
   private async project(repo: string): Promise<string> {
     const clones: string[] = [];

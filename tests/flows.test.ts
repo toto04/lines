@@ -694,7 +694,7 @@ describe("threads in T3 Code", () => {
     expect(x.s.first.outbox().map((o) => o.type)).toEqual(["wake"]);
     const heard = x.thread(run).heard.length;
     x.version = 1;
-    expect(await x.lines.poll()).toEqual({ org: "Acme", jobs: [], watch: [] });
+    expect(await x.lines.poll()).toEqual({ org: "Acme", name: "Naydra", jobs: [], watch: [] });
     x.end(k, "MERGED");
     await x.tick();
     expect(x.s.first.getRun(run)).toMatchObject({ state: "reported", follow: null });
@@ -931,7 +931,7 @@ describe("when Naydra and Lines cross", () => {
       x.restart();
       await answer(x);
       x.version = 4;
-      expect(await x.lines.poll()).toEqual({ org: "Acme", jobs: [], watch: [] });
+      expect(await x.lines.poll()).toEqual({ org: "Acme", name: "Naydra", jobs: [], watch: [] });
       x.version = 5;
       for (let i = 0; i < 2; i++) await x.tick(1);
       expect(answers(t)).toHaveLength(1);
@@ -2926,6 +2926,127 @@ describe("each other's agents", () => {
     expect(await x.mcpData("lines_context", { key: "web#1" }, "anna")).toMatchObject({ agentsOfOthers: [] });
   });
 
+  describe("a merge is there for whoever approved, too:", () => {
+    /** Anna's pull request, which the user has just approved. */
+    const approved = async () => {
+      const x = new Sim();
+      const anna = x.join("anna");
+      const k = x.addPull({ author: "anna", requested: ["me"] });
+      x.read();
+      const approve = (at = x.pr(k).head) => {
+        Object.assign(x.pr(k), { requested: [], decision: "APPROVED", reviews: [review("me", "APPROVED", at as string)], updated: now() });
+        x.read();
+      };
+      /** Who has it to do, on each of the two pages: "Now" and what "People" says about both. */
+      const todo = () => {
+        const has = (my: Person, u: string) =>
+          my
+            .model()
+            .duties(u)
+            .todo.some((d) => d.key === k);
+        const l = ["anna", "me"].filter((u) => has(anna, u));
+        expect(["anna", "me"].filter((u) => has(x.s.first, u))).toEqual(l);
+        return l;
+      };
+      const verbs = () => [x.s.first, anna].map((my) => my.model().status(my.model().pull(k) as never)?.verb);
+      return { x, anna, k, approve, todo, verbs };
+    };
+
+    test("the approver merges, in the same visit to GitHub", async () => {
+      const { x, anna, k, approve, todo } = await approved();
+      const together = () => x.s.first.model().approveAndMerge(x.s.first.model().pull(k) as never);
+      // The review says so before they go there.
+      expect([todo(), x.why(k).verb, together()]).toEqual([["me"], "Review", true]);
+      approve();
+      expect([todo(), x.why(k).verb, together()]).toEqual([["anna", "me"], "Merge", false]);
+      expect(x.s.first.model().widget().next[0]).toMatchObject({ key: k, action: "merge" });
+      for (const who of ["me", "anna"]) {
+        const now = await x.mcpData<{ needsTheUser: object[] }>("lines_context", {}, who);
+        expect(now.needsTheUser).toMatchObject([{ key: k, action: "Merge" }]);
+        expect(await x.mcpData("lines_context", { key: k }, who)).toMatchObject({ needs: { action: "Merge", from: ["anna", "me"] } });
+      }
+      x.end(k, "MERGED");
+      await x.tick();
+      expect([todo(), x.where(k), lists(anna, k)]).toEqual([[], [], []]);
+    });
+
+    test("the author merges, and what comes after it is with whoever has that", async () => {
+      const { x, k, approve, todo } = await approved();
+      const { id } = await x.mcpData<{ id: string }>("lines_todo", { title: "Tell the board", why: "", after: [k] });
+      approve();
+      expect([todo(), x.where(`task:${id}`)]).toEqual([["anna", "me"], ["later"]]);
+      x.end(k, "MERGED");
+      await x.tick();
+      expect([todo(), x.where(k), x.where(`task:${id}`)]).toEqual([[], [], ["todo"]]);
+    });
+
+    test("one that waits for another pull request waits for both", async () => {
+      const { x, anna, k, approve, todo, verbs } = await approved();
+      const first = x.addPull({ author: "anna", decision: "APPROVED" });
+      x.read();
+      await x.mcp("lines_merge_order", { order: [first, k], why: "both change the same table", rule: "must" }, false, "anna");
+      expect(x.s.first.model().approveAndMerge(x.s.first.model().pull(k) as never)).toBe(false);
+      approve();
+      expect([todo(), verbs(), x.where(k), lists(anna, k)]).toEqual([[], ["Don’t merge yet", "Don’t merge yet"], ["wait"], ["wait"]]);
+      x.end(first, "MERGED");
+      x.pr(first).merged = now();
+      await x.tick();
+      expect([todo(), verbs()]).toEqual([
+        ["anna", "me"],
+        ["Merge", "Merge"],
+      ]);
+    });
+
+    test("not while the author's agent is at work, and all they read is that it's on it", async () => {
+      const { x, anna, k, approve, todo, verbs } = await approved();
+      const { id } = await x.press("runs", { kind: "look-after", on: k, brief: "Tidy up" }, true, "anna");
+      await x.tick();
+      x.pr(k).conflicts = true;
+      await x.tick(5);
+      x.pr(k).conflicts = false;
+      const first = x.addPull({ author: "anna", decision: "APPROVED" });
+      approve();
+      const no = ["Don’t merge yet", "Don’t merge yet"];
+      const waits = () => {
+        expect([todo(), verbs(), x.where(k), lists(anna, k)]).toEqual([[], no, ["wait"], ["agents"]]);
+        expect(x.why(k)).toMatchObject({ on: "anna’s agent", why: "is on it" });
+      };
+      expect(anna.getRun(id).state).toBe("working");
+      waits();
+      // One that only watches is done for now, and still counts as being on it.
+      x.report(id, {}, anna);
+      x.read();
+      expect(x.s.first.world().busy?.map((b) => Object.keys(b))).toEqual([["on", "who", "since"]]);
+      expect([todo(), verbs()]).toEqual([
+        ["anna", "me"],
+        ["Merge", "Merge"],
+      ]);
+      // It looks again after a merge that was meant to come first, also when it can't start right away.
+      await x.mcp("lines_merge_order", { order: [first, k], why: "both change the same table", rule: "must" }, false, "anna");
+      x.end(first, "MERGED");
+      Object.assign(x.pr(first), { merged: now() });
+      x.pr(k).updated = now();
+      x.read();
+      expect(anna.getRun(id).state).toBe("watching");
+      waits();
+      await x.tick(5);
+      expect(anna.getRun(id).state).toBe("working");
+      waits();
+      x.report(id, {}, anna);
+      await x.tick();
+      expect(todo()).toEqual(["anna", "me"]);
+    });
+
+    test("only the author has one that was approved before the newest commits", async () => {
+      const { x, k, approve, todo } = await approved();
+      const old = x.pr(k).head;
+      x.push(k);
+      approve(old);
+      expect([todo(), x.where(k)]).toEqual([["anna"], ["elsewhere"]]);
+      expect(x.why(k)).toMatchObject({ on: "anna", why: "can merge it: approved before the newest commits, checks pass" });
+    });
+  });
+
   test("the first of two pull requests is one's, the second the other's: after the merge only the second one's agent wakes", async () => {
     const x = new Sim();
     const anna = x.join("anna");
@@ -3019,11 +3140,11 @@ describe("each other's agents", () => {
         Object.assign(p, { requested: [], updated: now() });
         x.report(hers, {}, anna);
       };
-      return { x, anna, k, mine, hers, turn, says };
+      return { x, anna, k, mine, hers, duty, turn, says };
     }
     test("nothing found in the first round", async () => {
       for (const agents of [true, false]) {
-        const { x, anna, k, hers, turn, says } = await reviewed(agents);
+        const { x, anna, k, hers, duty, turn, says } = await reviewed(agents);
         expect(turn()).toMatchObject({ who: "anna", her: { wait: { why: "is reviewing it" } } });
         says("COMMENTED");
         await x.tick();
@@ -3038,7 +3159,8 @@ describe("each other's agents", () => {
         Object.assign(x.pr(k), { decision: "APPROVED", reviews: [review("anna", "APPROVED", x.pr(k).head as string)], updated: now() });
         await x.tick();
         expect(anna.getRun(hers)).toMatchObject({ state: "reported", follow: null });
-        expect(turn()).toMatchObject({ who: "me", me: { todo: { verb: "Merge" } } });
+        // From here on it's for either of them.
+        expect([duty(x.s.first).todo?.verb, duty(anna).todo?.verb]).toEqual(["Merge", "Merge"]);
       }
     });
     test("changes asked for and made", async () => {
@@ -3226,7 +3348,7 @@ describe("each other's agents", () => {
       expect(x.thread(mine).heard.at(-1)).toContain("Checks fail on");
       for (const text of [...x.thread(mine).heard, ...x.thread(hers, anna).heard]) expect(text).not.toContain(TEXT);
       expect([duty(x.s.first).todo, duty(anna).todo]).toMatchObject([decide("anna"), decide("me")]);
-      for (const who of [undefined, "anna"]) expect(JSON.stringify(await x.mcpData("lines_context", { on: k }, who))).not.toContain(TEXT);
+      for (const who of [undefined, "anna"]) expect(JSON.stringify(await x.mcpData("lines_context", { key: k }, who))).not.toContain(TEXT);
     });
 
     test("it's over when somebody resolves it, and opened again it's where it was", async () => {
@@ -3784,6 +3906,17 @@ function check(x: Sim) {
   }
   // Nobody asks by hand in these lives, so every request is for a commit that an agent said is its own.
   expect(x.asked.filter((a) => !x.claimed.has(a.split(" ")[2] as string))).toEqual([]);
+  // Whoever can merge something has it on their list, and everybody reads the same about it, whoever's agent is there.
+  const anna = x.s
+    .everybody()
+    .find((p) => p.login === "anna")
+    ?.model();
+  for (const p of m.pulls) {
+    const n = m.status(p);
+    const has = ["me", "anna", "bruno"].filter((u) => m.duties(u).todo.some((d) => d.key === p.key && d.act === "merge"));
+    expect([p.key, has]).toEqual([p.key, ["me", "anna", "bruno"].filter((u) => n?.act === "merge" && n.by.includes(u))]);
+    expect([p.key, anna?.status(anna.pull(p.key) as never)?.verb]).toEqual([p.key, n?.verb]);
+  }
   // Every run that stands still because of the user is in front of the user.
   for (const r of active) if (r.state === "question" || r.waiting) expect(b.todo.map((d) => d.key)).toContain(`run:${r.id}`);
 }

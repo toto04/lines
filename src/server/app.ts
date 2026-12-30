@@ -354,15 +354,24 @@ export function createApp(o: AppOptions) {
     return [...out, ...last];
   }
 
-  /** `still`: the token that it came with is still good. */
-  async function poll(my: Person, signal: AbortSignal, version: string, called: { name?: string; host?: string }, still = () => true) {
+  /**
+   * `still`: the token that it came with is still good. `first`: it has just started and only wants to know that it's in
+   * touch, so it doesn't wait for work.
+   */
+  async function poll(
+    my: Person,
+    signal: AbortSignal,
+    version: string,
+    called: { name?: string; host?: string; first?: boolean },
+    still = () => true,
+  ) {
     const org = my.org.name;
     if (signal.aborted) return { org, jobs: [], watch: [] };
     my.heard(version, Date.now(), called);
     const clientVersion = Number(version);
     my.withdrawWakes();
     let list = jobs(my, clientVersion);
-    if (!list.length) {
+    if (!list.length && !called.first) {
       await new Promise<void>((done) => {
         const end = () => {
           off();
@@ -386,6 +395,7 @@ export function createApp(o: AppOptions) {
     const held = new Set(messages.filter((x) => heldMessage(clientVersion, x)).map((x) => x.thread));
     return {
       org,
+      name: my.box,
       jobs: list,
       watch: my
         .activeRuns()
@@ -640,8 +650,10 @@ export function createApp(o: AppOptions) {
   const handlers: Record<Route, (c: Call) => Response | Promise<Response>> = {
     "GET /api/widget": ({ my }) => json(my.model().widget()),
     "POST /mcp": ({ my, req }) => handleMcp(my, req, o),
-    "GET /api/dispatch/poll": async ({ my, req, still, url: { searchParams: q } }) =>
-      json(await poll(my, req.signal, q.get("v") ?? "1", { name: q.get("name") ?? "", host: q.get("host") ?? "" }, still)),
+    "GET /api/dispatch/poll": async ({ my, req, still, url: { searchParams: q } }) => {
+      const called = { name: q.get("name") ?? "", host: q.get("host") ?? "", first: q.has("first") };
+      return json(await poll(my, req.signal, q.get("v") ?? "1", called, still));
+    },
     "POST /api/dispatch/attempt": async ({ my, req }) => {
       const { id, asks, previous, priorComments, threadRun } = await read(req, Body.attempt);
       return json({ go: my.attempt(id, asks ?? false, previous, { priorComments, threadRun }) });

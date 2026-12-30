@@ -433,7 +433,7 @@ export class Model {
           [],
         );
       const checks = p.checks === "PENDING" ? "checks are running" : p.checks ? "checks pass" : "no checks";
-      return A("merge", "Merge", [`${how}, ${checks}`, this.aside(p)].filter(Boolean).join(". "));
+      return A("merge", "Merge", [`${how}, ${checks}`, this.aside(p)].filter(Boolean).join(". "), this.mergers(p));
     }
     const answered = p.talk.filter(
       (t) => t.kind === "thread" && !t.stuck && t.last === p.author && t.from !== p.author && this.w.team.includes(t.from),
@@ -616,6 +616,34 @@ export class Model {
     p.decision
       ? p.decision === "APPROVED"
       : p.reviews.some((r) => r.state === "APPROVED" && this.w.team.includes(r.by) && r.by !== p.author);
+  /** Who has a merge on their list: the author, and everybody on the team who approved the newest commit. */
+  private mergers = (p: Pull) =>
+    uniq([
+      p.author,
+      ...p.reviews
+        .filter((r) => r.state === "APPROVED" && !!r.commit && r.commit === p.head && this.w.team.includes(r.by))
+        .map((r) => r.by),
+    ]);
+  /**
+   * The user is the last one who is asked, and nothing else holds it up. So whoever approves it can merge it in the same
+   * visit to GitHub.
+   */
+  approveAndMerge(p: Pull): boolean {
+    const n = this.need(p);
+    return (
+      n?.act === "review" &&
+      n.by.length === 1 &&
+      n.by[0] === this.w.me &&
+      p.author !== DEPENDABOT &&
+      !p.threads &&
+      !p.rabbit?.open &&
+      p.checks !== "PENDING" &&
+      !this.gatesOn(p.key).length &&
+      !this.held(p).length &&
+      !this.circle(p).length &&
+      !this.holding(p)
+    );
+  }
   /** Reviews by the team that still ask for changes. Anybody can write one on a public repo, and nobody has to follow it. */
   private wanting = (p: Pull) => p.reviews.filter((r) => r.state === "CHANGES_REQUESTED" && this.w.team.includes(r.by));
   /**
@@ -653,6 +681,11 @@ export class Model {
     const on = k.startsWith("run:") ? (r: Run) => `run:${r.id}` === k : (r: Run) => r.on === k || r.pr === k;
     return this.w.runs.filter((r) => isActive(r) && hasAgent(r) && on(r)).sort((a, b) => rank(a) - rank(b));
   }
+  /** The author's agent, if it's somebody else's and not done. That it's on it is all that anybody else gets to know. */
+  private holding = (p: Pull): { on: string; why: string } | null =>
+    this.theirAgents(p.key).some((b) => b.who === p.author && b.holds) ? { on: `${p.author}’s agent`, why: "is on it" } : null;
+  /** Whose agent a merge has to wait for. The user's own comes first: about that one there is more to say. */
+  private notYet = (p: Pull, n: Need) => (n.act === "merge" ? (this.handled(p, n) ?? this.holding(p)) : null);
   /** What the agent on a PR does about its need. Nothing: it's still yours. */
   private handled(p: Pull, n: Need): { on: string; why: string } | null {
     if (n.verb === "Decide") {
@@ -719,7 +752,7 @@ export class Model {
    */
   status(p: Pull): Need | null {
     const n = this.need(p);
-    const h = n?.act === "merge" && p.author === this.w.me ? this.handled(p, n) : null;
+    const h = n && this.notYet(p, n);
     return h ? { act: "wait", verb: "Don’t merge yet", why: `${h.on} ${h.why}`, by: [] } : n;
   }
   /** What went in before this one, as planned, and its agent hasn't been told yet. */
@@ -823,7 +856,7 @@ export class Model {
           wait.push({ ...x, act: "wait", on: p.author, why: "has to finish the draft" });
       } else if (n.act === "wait") {
         // The to-do holds up the merge, not the agent that still works on it.
-        if (p.author === u || asked) wait.push({ ...x, ...(u === this.w.me ? this.handled(p, n) : null) });
+        if (asked || this.mergers(p).includes(u)) wait.push({ ...x, ...(u === this.w.me ? this.handled(p, n) : null) });
       } else if (n.by.includes(u)) {
         const own = p.reviews.find((r) => r.by === u);
         if (n.act === "review" && own && this.content(p, own))
@@ -834,7 +867,7 @@ export class Model {
         // Somebody else wanted changes, but this one hasn't read it yet.
         else if (n.verb === "Look again" && !own)
           Object.assign(x, { verb: "Review", why: `last commit ${age(p.lastCommit ?? p.updated, this.now)}` });
-        const h = u === this.w.me ? this.handled(p, n) : null;
+        const h = n.act === "merge" ? this.notYet(p, n) : u === this.w.me ? this.handled(p, n) : null;
         if (h) wait.push({ ...x, act: "wait", ...h });
         else todo.push(x);
       } else if (p.author === u) {
@@ -846,8 +879,9 @@ export class Model {
         wait.push({
           ...x,
           act: "wait",
-          on: p.author,
+          on: n.act === "merge" ? n.by.join(", ") : p.author,
           why: n.verb === "Make changes" ? "has to make your changes" : n.act === "merge" ? "can merge it" : `has to act first: ${n.why}`,
+          ...this.notYet(p, n),
         });
       const stuck = u === this.w.me ? this.stuck(p) : p.talk.filter((t) => t.stuck?.some((s) => s.by === u));
       if (stuck.length && n.act !== "stop") {
@@ -1131,7 +1165,7 @@ export class Model {
           draft: `has it as a draft, ${n.why}`,
           stop: `has parked it: ${n.why}`,
         };
-        elsewhere.push({ ...x, act: still ? n.act : "wait", on, why: has[n.act] ?? n.why });
+        elsewhere.push({ ...x, act: still ? n.act : "wait", on, why: has[n.act] ?? n.why, ...this.notYet(p, n) });
       }
     }
     const still = (d: Duty) => Number(d.act !== "wait");

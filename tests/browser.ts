@@ -55,8 +55,8 @@ export function fresh() {
   });
 }
 
-export async function until(ok: () => boolean) {
-  for (let i = 0; i < 400 && !ok(); i++) await new Promise((r) => setTimeout(r, 5));
+export async function until(ok: () => boolean, ms = 2000) {
+  for (const late = Date.now() + ms; !ok() && Date.now() < late; ) await new Promise((r) => setTimeout(r, 5));
   expect(ok()).toBe(true);
 }
 

@@ -244,14 +244,28 @@ export class Person {
   }
 
   /**
-   * All that others get to know about this person's agents: which item one is on, and since when. An item counts once,
+   * All that others get to know about this person's agents: which item one is on, since when, and if a merge has to wait for
+   * it. That is only said about this person's own pull requests: others can merge those. An item counts once,
    * however many there are, and the list is in the order of the items: that of the runs would say which one is new.
    */
   busy(): Busy[] {
     const since = new Map<Key, string>();
     // Newest first, so the oldest stays.
     for (const r of this.activeRuns()) if (hasAgent(r)) for (const k of [r.on, r.pr]) if (k) since.set(k, r.created);
-    return [...since].sort(([a], [b]) => (a < b ? -1 : 1)).map(([on, at]) => ({ on, who: this.login, since: at }));
+    const holds = new Set(this.activeRuns().flatMap((r) => (r.pr && this.holds(r) ? r.pr : [])));
+    return [...since]
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([on, at]) => ({ on, who: this.login, since: at, ...(holds.has(on) ? { holds: true as const } : {}) }));
+  }
+  /** The same as `handled()` in `logic.ts` says to its owner about a merge: it has a turn, or gets one for what went in before. */
+  private holds(r: Run): boolean {
+    if (!r.pr || !hasAgent(r) || r.kind === "review" || this.raw(r.pr)?.author?.login !== this.login) return false;
+    if (r.state !== "watching") return true;
+    const f = r.follow;
+    if (f?.as !== "author" || this.dispatcher < DISPATCHER) return false;
+    return this.standing().some(
+      (o) => o.next === r.pr && !o.ignored && !o.checked && !f.landed?.includes(o.first) && this.githubState(o.first) === "MERGED",
+    );
   }
   /** Whose agents are on something, in words, or nothing. Unlike the page, this also knows about what is closed. */
   theirs = (k: Key) =>

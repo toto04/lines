@@ -2,7 +2,7 @@
 
 The plan for taking Lines from one person's dashboard to something any GitHub organization can use. PoliNetwork is the first one, on Nayru until it has proven itself.
 
-Status: [phase 1](#1-no-names-in-the-code) and [phase 2](#2-the-github-app) run. [Phase 3](#3-people) is built, and the second person is still to come. Of [phase 4](#4-boxes), the security review is done, and a machine can be linked. It doesn't start by itself yet. [How it should feel](#how-it-should-feel) is agreed, and everything else follows from it.
+Status: [phase 1](#1-no-names-in-the-code) and [phase 2](#2-the-github-app) run. [Phase 3](#3-people) is built, and the second person is still to come. Of [phase 4](#4-boxes), the security review is done, and a machine can be linked and looks after itself. [How it should feel](#how-it-should-feel) is agreed, and everything else follows from it.
 
 ## What Lines is, and isn't
 
@@ -18,18 +18,18 @@ Three rules decide every question below:
 
 ## Decisions
 
-| Question                         | Answer                                                                                                                           |
-| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Who runs it?                     | Each organization, on its own server. One instance is one GitHub organization                                                    |
-| What do I see of others' agents? | "Marco's agent is on this", and since when. No brief, question, report, note or link                                             |
-| Whose are the to-dos?            | Everybody sees them. One person does each, and anybody can take one that nobody has                                              |
-| Private repos?                   | Left out for now. [Kept possible](#keeping-the-door-open)                                                                        |
-| Does the server write to GitHub? | No, as today. Each person's box does, with their own account                                                                     |
-| Whose account do agents use?     | Their owner's own. [No bot and no machine account](#how-agents-work-together)                                                    |
-| Who approves and merges?         | A person, on GitHub. An agent does neither                                                                                       |
-| Where does it run?               | On Nayru, at `lines.tommasomorganti.com`. Maybe on PoliNetwork's cluster later, at [another address](#moving-to-another-address) |
-| Where does the code live?        | `toto04/lines`, for now                                                                                                          |
-| License?                         | None for now, so all rights are reserved                                                                                         |
+| Question                         | Answer                                                                                                                                          |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Who runs it?                     | Each organization, on its own server. One instance is one GitHub organization                                                                   |
+| What do I see of others' agents? | "Marco's agent is on this", since when, and on Marco's own pull request if a merge has to wait for it. No brief, question, report, note or link |
+| Whose are the to-dos?            | Everybody sees them. One person does each, and anybody can take one that nobody has                                                             |
+| Private repos?                   | Left out for now. [Kept possible](#keeping-the-door-open)                                                                                       |
+| Does the server write to GitHub? | No, as today. Each person's box does, with their own account                                                                                    |
+| Whose account do agents use?     | Their owner's own. [No bot and no machine account](#how-agents-work-together)                                                                   |
+| Who approves and merges?         | A person, on GitHub. An agent does neither                                                                                                      |
+| Where does it run?               | On Nayru, at `lines.tommasomorganti.com`. Maybe on PoliNetwork's cluster later, at [another address](#moving-to-another-address)                |
+| Where does the code live?        | `toto04/lines`, for now                                                                                                                         |
+| License?                         | None for now, so all rights are reserved                                                                                                        |
 
 ## How it should feel
 
@@ -61,7 +61,7 @@ You need T3 Code running on that machine, and `gh` signed in with your account.
 1. On "Agents", press **Connect a machine**. Lines shows one command with a code that works once, for ten minutes:
 
    ```sh
-   npx --allow-remote=root https://lines.example.org/box-6.tgz link K7QF-29XM
+   npx --allow-remote=root https://lines.example.org/box-7.tgz link K7QF-29XM
    ```
 
 2. Run it on the machine. It checks what it needs, starts in the background and starts again after a reboot:
@@ -195,7 +195,7 @@ One SQLite file, as today.
 
 `src/shared/logic.ts` keeps deciding everything, still for one `me` at a time.
 
-- `World` gets the organization's name, `busy` (whose agent is on what, since when) and the box's name.
+- `World` gets the organization's name, `busy` (whose agent is on what, since when, and if a merge has to wait for it) and the box's name.
 - `order()`, `turn()` and `steps()` stay as they are: the line of merges and to-dos is the same for everybody. Only who has each step differs.
 - To-dos move out of the part of `duties()` that only runs for `me`, so "People" shows them too.
 - One agent works on an issue at a time, whoever sent it. One request for the same reviewer, and one CodeRabbit command, per pull request. Reviews by agents are counted per person.
@@ -336,8 +336,8 @@ Each step is a pull request of its own again, and Naydra goes on as it is until 
 
 **4.4 It looks after itself.**
 
-- [ ] The checks, and `status`.
-- [ ] The background service on macOS and Linux.
+- [x] The checks, and `status`.
+- [x] The background service on macOS and Linux.
 
 **4.5 Which repos are there.**
 
