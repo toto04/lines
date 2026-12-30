@@ -361,7 +361,8 @@ Before guests come, the two people who use Lines now let their agents work on th
 
 On Nayru. Both are members of the GitHub organization, so GitHub sign-in is enough.
 
-- [ ] `docs/connect.md`, and nothing else: whoever needs more help than that has found a bug.
+- [x] `docs/connect.md`.
+- [ ] The guests get only that: whoever needs more help has found a bug.
 - [ ] They get your permission to use Lines and `lines-box` during the trial, in writing. One sentence will do.
 - [ ] After two weeks: what did they ask, where did they stop, what did they never use? Did they open it without being reminded?
 

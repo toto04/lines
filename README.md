@@ -2,7 +2,7 @@
 
 A GitHub organization's pull requests, issues and plans as a metro network, and a direct line to your own agents.
 
-Everybody in the organization can sign in with GitHub and sees what waits for them. Whoever connects a machine can also send their own agents to work from there. [The plan for a whole team](docs/multi-user.md) says what comes next.
+Everybody in the organization can sign in with GitHub and sees what waits for them. Whoever connects a machine can also send their own agents to work from there. [This guide](docs/connect.md) says how. [The plan for a whole team](docs/multi-user.md) says what comes next.
 
 A solid coloured sign is something to do. A ring is a plan, a stop is an issue, a capsule is a pull request, an amber diamond is a to-do outside GitHub.
 
@@ -245,41 +245,11 @@ Lines then reads GitHub for about a minute, and you're on "Now", as the first ad
 
 ### The box
 
-On the machine where T3 Code runs and `gh` is signed in with your account, run the command that "Agents" shows under **Connect a machine**. It needs Node 22 or newer, on macOS or Linux:
+[Connecting your machine](docs/connect.md) is the guide for whoever has agents: what they need, the command, what it may do on their machine, and how to get rid of it again. In short, the command that "Agents" shows under **Connect a machine** downloads `lines-box` from your Lines, since nothing is on npm, and gets the machine a token of its own. Then it checks what it needs, tells Claude Code and Codex about the MCP server of Lines, and works in the background: a user service of systemd on Linux, a LaunchAgent on macOS.
 
-```sh
-npx --allow-remote=root https://lines.example.org/box-8.tgz link K7QF-29XM
-```
+**The background gets the `PATH` of the terminal it was started from**, and a few settings such as `CODEX_HOME` and the ones for a proxy, but no tokens. If that `PATH` has no `t3`, as with the app of T3 Code, `lines-box` takes the one that the app keeps in `~/.t3/bin`. The checks run with the same settings, so what they find is what works there.
 
-It downloads `lines-box` from your Lines (nothing is on npm, and npm 12 only allows that with `--allow-remote=root`) and gets this machine a token of its own. Then it:
-
-- checks T3 Code, `gh` and your repos, and says what to run if something is missing. The same command goes on from there, without a new code.
-- tells Claude Code and Codex, whichever you use, about the MCP server of Lines at `http://127.0.0.1:4870/mcp`. That's how agents report to Lines and ask you there. An MCP server of yours that is called `lines` already stays, and it says so.
-- works in the background, also after a reboot: a user service of systemd on Linux, a LaunchAgent on macOS. Without systemd, as in many containers, it works as long as the command runs.
-
-| Command            | What it does                                                    |
-| ------------------ | --------------------------------------------------------------- |
-| `lines-box status` | repeats the checks and says whether it works                    |
-| `lines-box stop`   | stops it, also for the next reboot                              |
-| `lines-box start`  | checks, then starts it again                                    |
-| `lines-box run`    | works in this terminal instead, for example to see what it says |
-
-They are in `~/.local/bin`. It never updates itself. "Agents" says when there is a newer one, with the command for it.
-
-**The background gets the `PATH` of the terminal you started it from**, and a few settings such as `CODEX_HOME` and the ones for a proxy, but no tokens. So `gh` has to be signed in with `gh auth login`: a `GH_TOKEN` in your terminal doesn't count. If that `PATH` has no `t3`, as with the app of T3 Code, `lines-box` takes the one that the app keeps in `~/.t3/bin`. An SSH key with a passphrase only works there with an agent that is always running: on macOS the system's own, not one that only your terminal knows. Without one, let `git` use `gh`: `gh auth setup-git`, and clones with an `https` address. After you moved one of those programs, run `lines-box start` again. For another port, start it once with `LINES_MCP_PORT=<port>`, and it keeps that. Agents that knew the old one don't know the new one until you run what it says then.
-
-To remove all of it, disconnect the machine on your page, then:
-
-```sh
-lines-box stop
-rm -r ~/.lines-box ~/.local/bin/lines-box
-claude mcp remove lines
-codex mcp remove lines
-```
-
-**Connect a machine only to a Lines you trust.** Whoever controls the server can write to every agent on it, and those can push code with your account.
-
-This can't get past Cloudflare Access. There, and for the machine with `LINES_AGENT_TOKEN`, the dispatcher starts from a clone of this repo instead. It needs `LINES_URL`, `LINES_AGENT_TOKEN` (the one in the settings, or the box's own), `ACCESS_CLIENT_ID` and `ACCESS_CLIENT_SECRET`, plus a logged-in `gh` and `t3` on the same machine. Start it with `node src/dispatcher/index.ts` (Node 24 or newer) or `bun run dispatcher`. It has no dependencies.
+`lines-box` can't get past Cloudflare Access. There, and for the machine with `LINES_AGENT_TOKEN`, the dispatcher starts from a clone of this repo instead. It needs `LINES_URL`, `LINES_AGENT_TOKEN` (the one in the settings, or the box's own), `ACCESS_CLIENT_ID` and `ACCESS_CLIENT_SECRET`, plus a logged-in `gh` and `t3` on the same machine. Start it with `node src/dispatcher/index.ts` (Node 24 or newer) or `bun run dispatcher`. It has no dependencies.
 
 Either way, Lines tells it which organization this is about. It works in the clones that T3 Code knows as projects, in `~/code`, `~/projects`, `~/src`, `~/dev` or `~/repos`, one folder below those, or in `~`. A clone counts if its `origin` is the organization's repo on GitHub, whatever its folder is called. A fork doesn't.
 
