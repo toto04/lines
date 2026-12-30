@@ -395,6 +395,14 @@ describe("a machine that is disconnected", () => {
     await l.link(await l.code(l.marco), { name: "laptop", replace: true });
     expect(await called()).toEqual(["laptop", "laptop"]);
 
+    // Also when Lines can't call it what it calls itself.
+    const long = "x".repeat(41);
+    await l.link(await l.code(l.marco), { name: long, replace: true });
+    expect(await called()).toEqual([null, "your machine"]);
+    await rename("Desk");
+    await l.link(await l.code(l.marco), { name: long, replace: true });
+    expect(await called()).toEqual(["Desk", "Desk"]);
+
     await rename("Old");
     expect(await l.disconnect(l.marco)).toBe(200);
     await l.link(await l.code(l.marco), { name: "laptop" });
