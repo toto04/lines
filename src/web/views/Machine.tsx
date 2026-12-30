@@ -4,14 +4,16 @@ import { age } from "../../shared/logic";
 import { atStart, MACHINE } from "../../shared/org";
 import type { AccountInfo } from "../../shared/types";
 import { send, toast, useModel } from "../state";
-import { Section } from "../ui/bits";
+import { Flow, Item, Section } from "../ui/bits";
 import { Icon } from "../ui/icons";
 import { useDispatcher } from "./Agents";
+import { Connect, useConnect } from "./Connect";
 
 /** `look`: reads the page again. */
 export function Machine({ x, look }: { x: NonNullable<AccountInfo["machine"]>; look: () => Promise<void> }) {
   const m = useModel();
   const link = useDispatcher();
+  const connect = useConnect();
   /** It ends what the agents are on, so it takes two taps. */
   const [sure, setSure] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -44,9 +46,14 @@ export function Machine({ x, look }: { x: NonNullable<AccountInfo["machine"]>; l
               </small>
             )}
           </div>
-          {x.since && (
+          {(x.since || !connect.way) && (
             <div className="btns">
-              {sure ? (
+              {!connect.way && !sure && (
+                <button type="button" className="btn" disabled={connect.busy} onClick={connect.start}>
+                  Connect another
+                </button>
+              )}
+              {!x.since ? null : sure ? (
                 <>
                   <button type="button" className="btn" disabled={busy} onClick={() => setSure(false)}>
                     Keep
@@ -65,6 +72,13 @@ export function Machine({ x, look }: { x: NonNullable<AccountInfo["machine"]>; l
           )}
         </div>
       </div>
+      <Flow>
+        {connect.way && (
+          <Item key="connect" className="way glass card connect">
+            <Connect c={connect} />
+          </Item>
+        )}
+      </Flow>
     </Section>
   );
 }

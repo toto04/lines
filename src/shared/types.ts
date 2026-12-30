@@ -321,9 +321,18 @@ export interface World {
   sync: { at: string | null; error: string | null; busy: boolean };
   /**
    * `old`: it runs a version that can't wake agents or ask for reviews yet. `behind`: it can't assign issues or settle
-   * threads yet. `none`: this person has no machine.
+   * threads yet. `none`: this person has no machine. `since`: when it was linked with a code. `update`: Lines has a newer
+   * `lines-box` for it.
    */
-  dispatcher: { at: string | null; old: boolean; behind?: boolean; reviewEvidence?: boolean; none?: boolean };
+  dispatcher: {
+    at: string | null;
+    old: boolean;
+    behind?: boolean;
+    reviewEvidence?: boolean;
+    none?: boolean;
+    since?: string | null;
+    update?: boolean;
+  };
   /** Start of the time you were away, kept until the next long absence. */
   awaySince: string;
   plans: Plan[];
@@ -377,6 +386,13 @@ export interface AccountInfo {
   machine: { name: string | null; at: string | null; since: string | null } | null;
   /** Everybody with an account, for admins. */
   members: Member[] | null;
+}
+
+/** What links a machine. `access`: Cloudflare Access is in front of Lines, and lets no new machine through. */
+export interface LinkCode {
+  code: string;
+  until: string;
+  access: boolean;
 }
 
 /** Where the setup stands. `code`: whoever runs the server has to go on. `sign-in`: it's done, and this browser is nobody's yet. */

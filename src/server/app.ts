@@ -1,10 +1,12 @@
 /** Every route. Built around plain Request → Response so tests can call it without a port. */
 import { z } from "zod";
 import { refused } from "../dispatcher/outcome.ts";
+import { BOX_FILE } from "../shared/box";
 import { COMMIT_SHA, isActive, reviewsChanges } from "../shared/logic";
 import { atStart } from "../shared/org";
-import type { AccountInfo, Key, Run, StatusInfo } from "../shared/types";
+import type { AccountInfo, Key, LinkCode, Run, StatusInfo } from "../shared/types";
 import { type Caller, Denied, type Front, type Role } from "./auth";
+import { boxFile } from "./box-file";
 import { Conflict, NotFound } from "./errors";
 import { canSettle, follow, followTick, fullBrief, roleOf, stillAsks } from "./follow";
 import { answered, file, json, ownPage, signedBody } from "./http";
@@ -137,6 +139,10 @@ export interface AppOptions {
   /** Read an issue and everything below it now. */
   look: (root: Key) => Promise<void>;
   dist: string;
+  /** Where people open Lines, or "" if nobody has said it: then it's where a request came to. */
+  address?: () => string;
+  /** Cloudflare Access is in front of Lines. */
+  access?: boolean;
   /** The secrets a webhook may be signed with. */
   webhookSecret: string | (() => string[]);
   /** GitHub says that something changed, and names these records. */
@@ -665,7 +671,7 @@ export function createApp(o: AppOptions) {
       my.revokeToken(id);
       return json({ ok: true });
     },
-    "POST /api/box/code": ({ my }) => json(my.linkCode(), 201),
+    "POST /api/box/code": ({ my }) => json({ ...my.linkCode(), access: !!o.access } satisfies LinkCode, 201),
     "POST /api/box/disconnect": async ({ my, req }) => {
       my.disconnect((await read(req, Body.disconnect)).since);
       return json({ ok: true });
@@ -733,6 +739,10 @@ export function createApp(o: AppOptions) {
     if (at === "POST /webhooks/github") return webhook(req);
 
     if (at === "POST /api/box/link") return link(req);
+    if (at === `GET ${BOX_FILE}`) {
+      await o.front?.(req, undefined, true);
+      return boxFile(o.dist, o.address?.() || url.origin);
+    }
 
     const setup = await o.setup?.route(req, url);
     if (setup) return setup;

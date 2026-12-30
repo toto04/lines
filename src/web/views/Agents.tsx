@@ -1,12 +1,14 @@
 import { motion } from "motion/react";
 import type { MouseEvent, Ref } from "react";
 import { flushSync } from "react-dom";
+import { boxCommand } from "../../shared/box";
 import { age, connected, isActive, type Model, refText } from "../../shared/logic";
 import { atStart } from "../../shared/org";
 import type { Action, Run } from "../../shared/types";
 import { select, send, set, useModel, useUI } from "../state";
 import { Answers, Chain, countdown, cx, Flow, flow, Item, Md, Mini, Section, Sign, useNow } from "../ui/bits";
 import { Icon } from "../ui/icons";
+import { Command, Connect, useConnect } from "./Connect";
 import { ReadyRow } from "./Now";
 
 export const KIND: Record<Run["kind"], string> = {
@@ -179,6 +181,7 @@ export function RunCard({ r, plain, ref }: { r: Run; plain?: boolean; ref?: Ref<
 export function Agents() {
   const m = useModel();
   const link = useDispatcher();
+  const connect = useConnect();
   const some = (...s: Run["state"][]) => m.w.runs.filter((r) => s.includes(r.state));
   const back = m.waiting();
   const busy = some("working", "queued", "scheduled").filter((r) => !r.waiting && !m.needsAnswer(r));
@@ -225,14 +228,36 @@ export function Agents() {
                   : "")}
           </p>
         </div>
-        {m.machine && (
+        {m.machine ? (
           <button type="button" className="btn p a-agent" onClick={() => set({ compose: { key: null, kind: "custom" } })}>
             <Icon n="plus" />
             New task
           </button>
+        ) : (
+          !connect.way && (
+            <button type="button" className="btn p a-agent" disabled={connect.busy} onClick={connect.start}>
+              <Icon n="plus" />
+              Connect a machine
+            </button>
+          )
         )}
       </header>
       <Flow>
+        {connect.way && (
+          <Item key="connect" className="way glass card connect">
+            <Connect c={connect} />
+          </Item>
+        )}
+        {m.w.dispatcher.update && (
+          <Item key="update" className="way glass card connect">
+            <div className="made">
+              <p>
+                <b>There is a newer lines-box for {m.w.box}.</b> Run this there, then stop the one that runs and start it again.
+              </p>
+              <Command text={boxCommand(location.origin, "update")} />
+            </div>
+          </Item>
+        )}
         {back.length > 0 && (
           <Section key="back" title="Back to you">
             {cards(back)}

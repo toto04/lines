@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Job } from "../src/server/app";
+import { BOX_VERSION } from "../src/shared/box";
 
 const dir = mkdtempSync(join(tmpdir(), "lines-"));
 afterAll(() => rmSync(dir, { recursive: true }));
@@ -50,7 +51,7 @@ test("does each job for the organization that its poll names", async () => {
   p.kill();
   await p.exited;
   await server.stop(true);
-  expect(asked[0]).toBe("?v=5&name=Test+box");
+  expect(asked[0]).toBe(`?v=${BOX_VERSION}&name=Test+box`);
   const posts = [...(existsSync(log) ? readFileSync(log, "utf8") : "").matchAll(/repos\/\S+/g)].map((m) => m[0]);
   expect(posts).toEqual(["Acme", "Acme", "Umbrella", "Umbrella"].map((o) => `repos/${o}/web/issues/3/assignees`));
 });

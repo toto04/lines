@@ -2,7 +2,7 @@
 
 The plan for taking Lines from one person's dashboard to something any GitHub organization can use. PoliNetwork is the first one, on Nayru until it has proven itself.
 
-Status: [phase 1](#1-no-names-in-the-code) and [phase 2](#2-the-github-app) run. [Phase 3](#3-people) is built, and the second person is still to come. Of [phase 4](#4-boxes), the security review and the server's side of linking a machine are done. [How it should feel](#how-it-should-feel) is agreed, and everything else follows from it.
+Status: [phase 1](#1-no-names-in-the-code) and [phase 2](#2-the-github-app) run. [Phase 3](#3-people) is built, and the second person is still to come. Of [phase 4](#4-boxes), the security review is done, and a machine can be linked. It doesn't start by itself yet. [How it should feel](#how-it-should-feel) is agreed, and everything else follows from it.
 
 ## What Lines is, and isn't
 
@@ -317,8 +317,8 @@ Each step is a pull request of its own again, and Naydra goes on as it is until 
 
 **4.3 `lines-box`.**
 
-- [ ] A download from Lines, built to JavaScript: Node doesn't run TypeScript from `node_modules`.
-- [ ] `link`, and "Connect a machine" on "Agents" with the command. The page says when there is a newer version.
+- [x] A download from Lines, built to JavaScript: Node doesn't run TypeScript from `node_modules`.
+- [x] `link`, and "Connect a machine" on "Agents" with the command. The page says when there is a newer version.
 
 **4.4 It looks after itself.**
 
@@ -408,7 +408,7 @@ We don't build these now. We only avoid making them hard.
 - There was a setting that let private repos in. It's gone: the only person there was could see them, but not everybody in the organization can.
 - `t3 project` can add, remove and rename projects, but not list them. So `lines-box` looks through folders.
 
-**The security review (4.1).** Without a sign-in, Lines answers with the page and its files, `/healthz`, whether there is a way to sign in, and what signing in and the setup code need. GitHub's webhooks need a signature. Everything else is refused before anything is read. What was wrong is fixed:
+**The security review (4.1).** Without a sign-in, Lines answers with the page and its files, `lines-box` to download, `/healthz`, whether there is a way to sign in, and what signing in and the setup code need. GitHub's webhooks need a signature. Everything else is refused before anything is read. What was wrong is fixed:
 
 | What was possible                                                      | Now                                                         |
 | ---------------------------------------------------------------------- | ----------------------------------------------------------- |

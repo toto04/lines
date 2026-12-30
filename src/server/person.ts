@@ -5,6 +5,7 @@
  */
 import type { Database } from "bun:sqlite";
 import type { Observation } from "../dispatcher/dispatch";
+import { BOX_VERSION } from "../shared/box";
 import { agentsOf, connected, hasAgent, isActive, Model, pushedBy, uniq } from "../shared/logic";
 import { atStart, finder, MACHINE } from "../shared/org";
 import type {
@@ -303,6 +304,7 @@ export class Person {
       (r) => isActive(r) || (r.on && open.has(r.on)) || (r.pr && open.has(r.pr)) || (r.state !== "cancelled" && unanswered.has(r.id)),
     );
     const v = this.dispatcher;
+    const linked = this.linked;
     return {
       org: this.org.name,
       box: this.box,
@@ -317,7 +319,10 @@ export class Person {
         old: v < DISPATCHER,
         behind: v < DISPATCHER_TIDY,
         reviewEvidence: v >= DISPATCHER_REVIEW_EVIDENCE,
-        none: !this.linked,
+        none: !linked,
+        since: linked?.since ?? null,
+        // One with the token in the settings isn't updated this way, and one that was just linked hasn't said what it runs.
+        update: !!linked?.since && !!this.machine?.version && v < BOX_VERSION,
       },
       awaySince: this.away.since ?? new Date(Date.now() - 864e5).toISOString(),
       plans,

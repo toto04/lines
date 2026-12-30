@@ -5,6 +5,7 @@ import { connect } from "node:net";
 import { join } from "node:path";
 import { answered, LIMITS, listen } from "../src/server/http";
 import { createLines } from "../src/server/lines";
+import { BOX_FILE } from "../src/shared/box";
 import { browser, dir, ENV, fresh, gh, open, running } from "./browser";
 
 fresh();
@@ -24,6 +25,8 @@ describe("a stranger", () => {
     const { call } = await stranger();
     expect((await call("GET", "/healthz")).data).toEqual({ ok: true } as never);
     expect((await call("GET", "/")).text).toBe("the page");
+    // The program for a machine that has no token yet. It's the same for everybody.
+    expect((await call("GET", BOX_FILE)).status).toBe(503);
     expect((await call("GET", "/api/setup")).data).toEqual({ step: "sign-in", org: null, app: null, problem: null } as never);
     for (const to of ["/api/world", "/api/events", "/api/status", "/api/account", "/api/widget", "/api/dispatch/poll", "/api", "/mcp"]) {
       const r = await call("GET", to);

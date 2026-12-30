@@ -447,6 +447,22 @@ export function useNow(every = 1000) {
   }, [every]);
   return n;
 }
+/** `what`: for the message that it's copied. */
+export const Copy = ({ text, what }: { text: string; what: string }) => (
+  <button
+    type="button"
+    className="btn"
+    onClick={() =>
+      void navigator.clipboard.writeText(text).then(
+        () => toast(`${what} copied`),
+        () => toast("Copying is blocked here. Select the text instead."),
+      )
+    }
+  >
+    <Icon n="copy" />
+    Copy
+  </button>
+);
 export const countdown = (to: string, now: number) => {
   const s = Math.max(0, Math.round((+new Date(to) - now) / 1000));
   return s >= 3600
