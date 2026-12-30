@@ -112,7 +112,7 @@ export function RunCard({ r, plain, ref }: { r: Run; plain?: boolean; ref?: Ref<
           <p className="soft watch">
             <Icon n="review" />
             {r.follow?.as === "reviewer"
-              ? "Looks again when there are new commits, until it can approve."
+              ? "Looks again when there are new commits, until you approve it."
               : "Takes care of new comments, failing checks and conflicts until it’s merged."}
           </p>
         )}

@@ -47,7 +47,8 @@ describe("a request for changes and a later comment", () => {
     });
     expect(need({ ...o, threads: [{ from: "anna", last: "me", at: at(4) }] })?.verb).toBe("Look again");
     expect(need({ ...o, threads: [{ from: "anna", last: "bruno", at: at(4) }] })?.verb).toBe("Answer");
-    expect(need({ ...o, threads: [{ from: "anna", at: at(3), resolved: true }] })?.verb).toBe("Look again");
+    // Nothing of hers is open any more, so all that's missing is her approval.
+    expect(need({ ...o, threads: [{ from: "anna", at: at(3), resolved: true }] })).toMatchObject({ verb: "Approve", by: ["anna"] });
     // She has been asked already, so it's her turn.
     expect(need({ ...o, threads: [{ from: "anna", at: at(3) }], requested: ["anna"] })?.verb).toBe("Look again");
   });

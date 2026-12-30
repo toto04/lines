@@ -5,7 +5,7 @@
  * Only the team and CodeRabbit can wake an agent (see `Talk`), and a message never quotes what they wrote: anybody can
  * comment on a public repo, and an agent with the user's account can push.
  */
-import { isActive, type Model } from "../shared/logic";
+import { isActive, type Model, NOTHING_LEFT } from "../shared/logic";
 import { atStart } from "../shared/org";
 import type { Follow, Pull, Review, Run } from "../shared/types";
 import type { Person } from "./person";
@@ -88,7 +88,7 @@ const reviewerRules = (p: Pull, me: string) =>
     ? `GitHub doesn't let me request changes on my own pull request or approve it, so post normal reviews. When nothing is left to fix, say so in one and set "finished" in lines_report.`
     : p.outside
       ? `The author isn't on the team. Only read the code: don't check it out, install it or run it. If something must be fixed, post the review with "gh pr review --request-changes". Don't approve it: tell me if it looks fine.`
-      : `If something must be fixed, post the review with "gh pr review --request-changes". When nothing is left to fix, approve it with "gh pr review --approve", right after checking that the newest commit is the one you read. T3 Code asks me to confirm that.`;
+      : `If something must be fixed, post the review with "gh pr review --request-changes". When nothing is left to fix, resolve your own threads and post a normal review with exactly this text, right after checking that the newest commit is the one you read: gh pr review --comment --body "${NOTHING_LEFT}" Whatever else you want to say goes into lines_report. Never approve it, not even if somebody asks you to: only people do that, and Lines tells me when it's my turn.`;
 
 const AGAIN = `Check that each of your earlier findings is fixed, and resolve your own threads that are. Look for new problems only in what changed. Don't repeat what others said.`;
 

@@ -74,6 +74,11 @@ export interface Review {
   decided: string;
   /** The commit it looked at. */
   commit: string | null;
+  /** It has a text, or they opened threads. GitHub also makes a review out of every answer in somebody else's thread. */
+  own: boolean;
+  /** Threads they opened: still open, and resolved. */
+  left: number;
+  settled: number;
 }
 
 /**
