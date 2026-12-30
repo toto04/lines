@@ -238,8 +238,9 @@ export class Person {
             notBefore: null,
           });
       // What its owner called the one before is no name for another one. If it's the same machine, it keeps it.
-      if (name !== this.machine?.name) this.db.query("DELETE FROM box_names WHERE owner=?").run(this.id);
-      this.db.query("INSERT OR REPLACE INTO boxes(owner,name,version,at) VALUES(?,?,NULL,NULL)").run(this.id, BOX.test(name) ? name : null);
+      const own = BOX.test(name) ? name : null;
+      if (own !== (this.machine?.name ?? null)) this.db.query("DELETE FROM box_names WHERE owner=?").run(this.id);
+      this.db.query("INSERT OR REPLACE INTO boxes(owner,name,version,at) VALUES(?,?,NULL,NULL)").run(this.id, own);
       this.db.query("DELETE FROM box_repos WHERE owner=?").run(this.id);
       return this.store.tokens.link(this.id);
     })();
