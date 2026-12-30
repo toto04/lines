@@ -71,6 +71,8 @@ const Body = {
   token: z.object({ kind: z.enum(["widget", "agent"]), name: z.string().trim().min(1).max(60) }),
   /** `replace`: the owner knows that they have a machine already. */
   link: z.object({ code: z.string().max(40), name: z.string().max(300).default(""), replace: z.boolean().default(false) }),
+  /** When the machine was linked, so that it's never another one than the page shows. */
+  disconnect: z.object({ since: z.string().max(40) }),
   watch: z.object({ on: z.boolean() }),
   answer: z.object({ text: z.string().min(1).max(2000) }),
   task: z.object({ state: z.enum(["todo", "asked", "done"]) }),
@@ -549,14 +551,14 @@ export function createApp(o: AppOptions) {
       const i = my.model().issue(r.on);
       if (i?.open && !i.assignees.includes(my.login)) my.assign(r);
     }
+    // It was given up because nobody knew, and now somebody does.
+    const late = !!r.unsure && r.state === "failed" && !!p.state;
     // The user cancelled it, or Lines took it back because its issue or pull request was closed. Only a report sets `ended`.
-    const unwanted = r.state === "cancelled" || (!isActive(r) && !r.ended);
+    const unwanted = r.state === "cancelled" || (!isActive(r) && !r.ended && !late);
     if (unwanted && !r.thread && p.thread) return json(my.tooLate(run, p.thread, p.link ?? null));
     // An older dispatcher says "it wasn't posted" also when it couldn't tell Lines that it was. Then nobody knows yet.
     const blind = my.dispatcher < DISPATCHER_ATTEMPTS;
     if (isCommand(r) && p.state === "failed" && blind && !refused(p.error ?? "")) return json(r);
-    // It was given up because nobody knew, and now somebody does.
-    const late = !!r.unsure && r.state === "failed" && !!p.state;
     // The agent can ask or report before the dispatcher has registered its thread.
     if ((!isActive(r) && !late) || r.state === "watching" || (r.state === "question" && p.state === "working"))
       return json(
@@ -569,6 +571,7 @@ export function createApp(o: AppOptions) {
     if (p.state !== "reported")
       return json(
         my.updateRun(run, {
+          ...(late ? { error: null } : {}),
           ...p,
           ...(p.state === "failed" && r.state === "queued" && !isCommand(r) ? { tried: null } : {}),
           ...(p.state ? { seen: false, unsure: false } : {}),
@@ -650,6 +653,8 @@ export function createApp(o: AppOptions) {
     "POST /api/account/sign-out": async ({ my, req }) => {
       const { everywhere } = await read(req, Body.signOut);
       if (!o.signOut) throw new Conflict("Nobody has to sign in here");
+      // Somebody else could have made it with one of the sessions that end now.
+      if (everywhere) store.linkCodes.end(my.id);
       return json({ ok: true }, 200, { "set-cookie": o.signOut(req, my.id, everywhere) });
     },
     "POST /api/tokens": async ({ my, req }) => {
@@ -661,8 +666,8 @@ export function createApp(o: AppOptions) {
       return json({ ok: true });
     },
     "POST /api/box/code": ({ my }) => json(my.linkCode(), 201),
-    "POST /api/box/disconnect": ({ my }) => {
-      my.disconnect();
+    "POST /api/box/disconnect": async ({ my, req }) => {
+      my.disconnect((await read(req, Body.disconnect)).since);
       return json({ ok: true });
     },
     "POST /api/members/:id": async ({ my, req, id }) => {

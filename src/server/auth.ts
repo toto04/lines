@@ -57,7 +57,7 @@ export interface FrontConfig {
 export function createFront(c: FrontConfig, keys?: JWTVerifyGetKey) {
   const jwks = keys ?? (c.mode === "access" ? createRemoteJWKSet(new URL(`https://${c.team}/cdn-cgi/access/certs`)) : undefined);
 
-  /** `linking`: a machine may come without a token, because it's here to get one. */
+  /** `linking`: a machine is here to get a token, so it needs none, and one that it still has doesn't matter. */
   return async <T = never>(
     req: Request,
     theirs?: (token: string) => T | null,
@@ -79,7 +79,7 @@ export function createFront(c: FrontConfig, keys?: JWTVerifyGetKey) {
       if (typeof email === "string" && email && !person) throw new Denied("This account isn't on the list", 403);
     }
     const bearer = /^Bearer (.+)$/i.exec(req.headers.get("authorization") ?? "")?.[1];
-    if (bearer) {
+    if (bearer && !linking) {
       if (c.agentToken && same(bearer, c.agentToken)) return "agent";
       if (c.widgetToken && same(bearer, c.widgetToken)) return "widget";
       const known = theirs?.(bearer);

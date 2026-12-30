@@ -41,7 +41,17 @@ async function ready() {
     expect(r.status).toBe(201);
     return (r.data as { id: string }).id;
   };
-  return { ...l, store, marco, as, code, link, box, jobs, go };
+  const disconnect = async (b: Pick<typeof marco, "call" | "account">) =>
+    (await b.call("POST", "/api/box/disconnect", { since: (await b.account()).machine?.since ?? "" })).status;
+  /** A poll that has nothing to do and waits by now. */
+  const waits = async (login: string, token: string) => {
+    const listeners = (as(login) as unknown as { listeners: Set<unknown> }).listeners;
+    const before = listeners.size;
+    const answer = box(token);
+    await until(() => listeners.size > before);
+    return { answer };
+  };
+  return { ...l, store, marco, as, code, link, box, jobs, go, disconnect, waits };
 }
 
 describe("a code", () => {
@@ -133,11 +143,9 @@ describe("a second machine", () => {
     expect(await l.link(code, { name: "laptop" })).toEqual({
       ...{ status: 409, error: "naydra is connected already", machine: "naydra" },
     } as never);
-    const waiting = l.box(first);
-    // The poll only waits once there is nothing to do.
-    await Promise.resolve();
+    const waiting = await l.waits("marco", first);
     const second = (await l.link(code, { name: "laptop", replace: true })).token;
-    expect((await waiting).status).toBe(401);
+    expect((await waiting.answer).status).toBe(401);
     expect((await l.box(first)).status).toBe(401);
     expect((await l.box(first, "POST", "/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" })).status).toBe(401);
     expect(await l.marco.world()).toMatchObject({ box: "laptop", dispatcher: { at: null } });
@@ -149,6 +157,45 @@ describe("a second machine", () => {
     });
   });
 
+  test("doesn't start an agent again that the first one may have started", async () => {
+    const l = await ready();
+    const first = (await l.link(await l.code(l.marco))).token;
+    const [begun, queued] = [await l.go(l.marco), await l.go(l.marco)];
+    expect((await l.box(first, "POST", "/api/dispatch/attempt", { id: begun })).data as object).toEqual({ go: true });
+    const { token } = await l.link(await l.code(l.marco), { replace: true });
+    const mine = l.as("marco");
+    expect(mine.getRun(begun)).toMatchObject({ state: "failed", unsure: true, error: expect.stringContaining("naydra was starting") });
+    // It only looks. The other one was never begun, so it can go out.
+    expect(await l.jobs(token)).toMatchObject([
+      { type: "launch", run: queued },
+      { type: "find", run: begun },
+    ]);
+    // It's the same machine, and the agent is there.
+    await l.box(token, "POST", "/api/dispatch/update", { run: begun, state: "working", thread: "th" });
+    expect(mine.getRun(begun)).toMatchObject({ state: "working", thread: "th", unsure: false, error: null });
+  });
+
+  test("gets everything that is sent before it has asked for work", async () => {
+    const l = await ready();
+    const { token } = await l.link(await l.code(l.marco));
+    expect((await l.marco.world()).dispatcher).toMatchObject({ at: null, old: false, behind: false, none: false });
+    // An old one says so with its first poll, and then it counts.
+    const old = l.box(token, "GET", "/api/dispatch/poll?v=1&host=naydra");
+    await until(() => !!l.as("marco").linked?.at);
+    expect((await l.marco.world()).dispatcher).toMatchObject({ old: true, behind: true });
+    await l.go(l.marco);
+    await old;
+  });
+
+  test("may still have the token from before when it's linked again", async () => {
+    const l = await ready();
+    const { token } = await l.link(await l.code(l.marco));
+    await l.disconnect(l.marco);
+    const code = await l.code(l.marco);
+    const r = await browser(l.lines).call("POST", "/api/box/link", { code }, { authorization: `Bearer ${token}` });
+    expect(r.status).toBe(201);
+  });
+
   test("takes the place of one with the token in the settings, which gets it back", async () => {
     const l = await ready();
     expect((await l.account()).machine).toBeNull();
@@ -157,7 +204,7 @@ describe("a second machine", () => {
     await until(() => !!l.as("anna").linked);
     expect((await l.account()).machine).toEqual({ name: "naydra", at: expect.any(String), since: null });
     // The page can't take away what is in the settings.
-    expect((await l.call("POST", "/api/box/disconnect")).status).toBe(404);
+    expect(await l.disconnect(l)).toBe(404);
 
     const code = await l.code(l);
     expect(await l.link(code, { name: "laptop" })).toMatchObject({ status: 409, machine: "naydra" });
@@ -169,7 +216,7 @@ describe("a second machine", () => {
     expect(await l.jobs(token)).toMatchObject([{ type: "launch", run }]);
     expect((await l.world()).box).toBe("laptop");
 
-    expect((await l.call("POST", "/api/box/disconnect")).status).toBe(200);
+    expect(await l.disconnect(l)).toBe(200);
     const back = l.box(SETTINGS);
     await until(() => !!l.as("anna").linked);
     expect((await l.world()).box).toBe("naydra");
@@ -184,7 +231,7 @@ describe("a second machine", () => {
     const [a, m] = [await l.go(l), await l.go(l.marco)];
     expect((await l.jobs(annas)).map((j) => j.run)).toEqual([a]);
     expect((await l.jobs(marcos)).map((j) => j.run)).toEqual([m]);
-    await l.marco.call("POST", "/api/box/disconnect");
+    await l.disconnect(l.marco);
     expect([(await l.box(marcos)).status, (await l.box(annas)).status]).toEqual([401, 200]);
   });
 });
@@ -195,7 +242,7 @@ describe("a machine that is disconnected", () => {
     const { token } = await l.link(await l.code(l.marco));
     const [works, queued] = [await l.go(l.marco), await l.go(l.marco)];
     await l.box(token, "POST", "/api/dispatch/update", { run: works, state: "working", thread: "th" });
-    expect((await l.marco.call("POST", "/api/box/disconnect")).status).toBe(200);
+    expect(await l.disconnect(l.marco)).toBe(200);
     expect((await l.box(token)).status).toBe(401);
     expect(await l.marco.world()).toMatchObject({ box: "your machine", dispatcher: { at: null, none: true } });
     expect((await l.marco.account()).machine).toBeNull();
@@ -206,13 +253,38 @@ describe("a machine that is disconnected", () => {
     expect(await l.jobs(again.token)).toMatchObject([{ type: "stop", thread: "th" }]);
   });
 
+  test("hears it while it waits for work, and a code from before is over", async () => {
+    const l = await ready();
+    const { token } = await l.link(await l.code(l.marco));
+    const code = await l.code(l.marco);
+    const waiting = await l.waits("marco", token);
+    expect(await l.disconnect(l.marco)).toBe(200);
+    expect((await waiting.answer).status).toBe(401);
+    expect((await l.link(code)).status).toBe(403);
+    // The same goes for signing out everywhere.
+    const next = await l.code(l.marco);
+    expect((await l.marco.call("POST", "/api/account/sign-out", { everywhere: true })).status).toBe(200);
+    expect((await l.link(next)).status).toBe(403);
+  });
+
+  test("is the one that the page shows", async () => {
+    const l = await ready();
+    await l.link(await l.code(l.marco));
+    const { since } = (await l.marco.account()).machine ?? {};
+    setSystemTime(Date.now() + 1000);
+    const { token } = await l.link(await l.code(l.marco), { name: "laptop", replace: true });
+    expect((await l.marco.call("POST", "/api/box/disconnect", { since })).status).toBe(409);
+    expect(l.as("marco").linked).toMatchObject({ name: "laptop" });
+    expect(await l.disconnect(l.marco)).toBe(200);
+    expect((await l.box(token)).status).toBe(401);
+  });
+
   test("is what leaving does, and coming back doesn't bring it back", async () => {
     const l = await ready();
     const { token } = await l.link(await l.code(l.marco));
-    const waiting = l.box(token);
-    await Promise.resolve();
+    const waiting = await l.waits("marco", token);
     l.store.leave(l.as("marco").id, "left");
-    expect((await waiting).status).toBeGreaterThanOrEqual(401);
+    expect((await waiting.answer).status).toBe(403);
     expect((await l.box(token)).status).toBe(401);
     l.store.arrive({ id: gh.ids.marco as number, login: "marco" }, false);
     expect((await l.box(token)).status).toBe(401);

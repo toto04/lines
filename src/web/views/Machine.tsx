@@ -18,7 +18,7 @@ export function Machine({ x, look }: { x: NonNullable<AccountInfo["machine"]>; l
   const name = x.name ?? MACHINE;
   const disconnect = async () => {
     setBusy(true);
-    if (await send("box/disconnect", undefined, "POST", false)) {
+    if (await send("box/disconnect", { since: x.since }, "POST", false)) {
       toast(`${atStart(name)} isn’t connected any more`);
       await look();
     }

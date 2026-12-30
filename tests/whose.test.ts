@@ -255,7 +255,7 @@ describe("what one person has", () => {
       // The last one, because without a machine she can't send agents.
       "POST /api/box/disconnect": () => {
         x.s.tokens.link(x.anna.id);
-        return [["/api/box/disconnect", { method: "POST" }]];
+        return [["/api/box/disconnect", { body: { since: x.s.tokens.linked(x.anna.id) } }]];
       },
     };
     expect(Object.keys(ways).sort()).toEqual(Object.keys(ROUTES).sort());

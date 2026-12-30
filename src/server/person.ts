@@ -161,6 +161,18 @@ export class Person {
   linkMachine(name: string): string {
     const token = this.db.transaction(() => {
       this.store.linkCodes.end(this.id);
+      // The one before began to start these and never said how it went. Another one can't see its threads, and would start a
+      // second agent. If it's the same machine, it looks for them (`lostThread`), and they go on.
+      for (const r of this.activeRuns())
+        if (r.state === "queued" && r.tried && !isCommand(r))
+          this.updateRun(r.id, {
+            state: "failed",
+            unsure: true,
+            error: `${atStart(this.box)} was starting this agent when a machine was linked. Look in T3 Code there before you start another.`,
+            seen: false,
+            tries: 0,
+            notBefore: null,
+          });
       this.db.query("INSERT OR REPLACE INTO boxes(owner,name,version,at) VALUES(?,?,NULL,NULL)").run(this.id, BOX.test(name) ? name : null);
       return this.store.tokens.link(this.id);
     })();
@@ -169,9 +181,13 @@ export class Person {
     return token;
   }
   /** Nothing of theirs runs any more, so what their agents were on is free. */
-  disconnect() {
-    if (!this.store.tokens.linked(this.id)) throw new NotFound("No machine is linked to your account");
+  disconnect(since: string) {
+    const linked = this.store.tokens.linked(this.id);
+    if (!linked) throw new NotFound("No machine is linked to your account");
+    // `since` says which one they were looking at.
+    if (linked !== since) throw new Conflict("Another machine was linked in the meantime");
     this.db.transaction(() => {
+      this.store.linkCodes.end(this.id);
       this.stopAll();
       this.store.tokens.unlink(this.id);
       this.db.query("DELETE FROM boxes WHERE owner=?").run(this.id);
@@ -356,9 +372,10 @@ export class Person {
   get box() {
     return this.machine?.name ?? MACHINE;
   }
-  /** The version of its dispatcher. */
+  /** The version of its dispatcher. One that was just linked hasn't said it yet, and what is sent can wait for it. */
   get dispatcher() {
-    return Number(this.machine?.version ?? 1);
+    const m = this.machine;
+    return m && !m.at && !m.version ? DISPATCHER_ATTEMPTS : Number(m?.version ?? 1);
   }
   /**
    * The dispatcher asks for work. Pages read the world again when it's back or runs another version. Its own poll waits for

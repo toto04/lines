@@ -1,6 +1,6 @@
 # Lines
 
-The user's overview of an organization's work on GitHub, and their line to their own agents. Members of the organization sign in with GitHub, and one server is about one organization. `docs/multi-user.md` is the plan for a whole team, and only the first person can connect a machine yet. Read `README.md` for how the parts fit together.
+The user's overview of an organization's work on GitHub, and their line to their own agents. Members of the organization sign in with GitHub, and one server is about one organization. `docs/multi-user.md` is the plan for a whole team, and the command that connects a machine is still to come (4.3). Read `README.md` for how the parts fit together.
 
 The instance that is in use is about PoliNetworkOrg. Its server runs on Nayru, its box is Naydra.
 
