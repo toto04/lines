@@ -278,9 +278,11 @@ describe("an agent that reviews", () => {
     s.first.updateRun(run.id, { state: "working" });
     return { run: run.id, text: job?.text ?? "" };
   }
-  test("asks for changes, looks at what is new, and is done when it approves", async () => {
+  test("asks for changes, looks at what is new, and is done when its owner approves", async () => {
     const { run, text } = await reviewing();
     expect(text).toContain("--request-changes");
+    expect(text).toContain("Never approve it");
+    expect(text).not.toContain("--approve");
     const cr = review("me", "CHANGES_REQUESTED", { at: at(1) });
     s.saveRaw([theirs({ reviews: [cr], opinions: [cr] })]);
     await round(run);
@@ -291,6 +293,7 @@ describe("an agent that reviews", () => {
     s.saveRaw([theirs({ reviews: [cr], opinions: [cr], head: "bbbbbbbbbb" })]);
     followTick(s.first);
     expect(wakes()[0]?.text).toContain("/web/compare/aaaaaaaaaa...bbbbbbbbbb");
+    expect(wakes()[0]?.text).not.toContain("--approve");
     expect(s.first.model().duties("me").todo).toEqual([]);
 
     const ok = review("me", "APPROVED", { at: at(30), commit: "bbbbbbbbbb" });

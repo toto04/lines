@@ -246,7 +246,7 @@ export function Compose({ c }: { c: Composer }) {
     c.kind === "review" && p && !p.outside
       ? mine
         ? "Look again after every fix, until nothing is left"
-        : "Look again after every fix, then approve it"
+        : "Look again after every fix, until you approve it"
       : c.kind === "look-after"
         ? "Keep going until it’s merged"
         : c.kind === "work" && c.key && m.issue(c.key)
@@ -315,7 +315,7 @@ export function Compose({ c }: { c: Composer }) {
                   {c.kind === "review"
                     ? mine
                       ? "GitHub doesn’t let you approve your own pull request, so it only comments."
-                      : "It wakes up for new commits and answers. T3 Code asks you before it approves."
+                      : "It wakes up for new commits and answers. It never approves: when nothing is left, Lines tells you."
                     : `It wakes up for comments from ${m.rabbits ? "CodeRabbit and the team" : "the team"}, failing checks and conflicts.`}
                 </small>
               </span>

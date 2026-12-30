@@ -1,4 +1,5 @@
 /** Turns GitHub's data into items with a plan, a CodeRabbit state and a short text. Pure functions. */
+import { NOTHING_LEFT } from "../shared/logic";
 import { finder, type Org, perOrg } from "../shared/org";
 import type { Finding, Item, Key, OpenRoadmapRoot, Plan, PlanSetup, Pull, Rabbit, RabbitState, Review, Talk, Task } from "../shared/types";
 import { DEPS, type Layout, MIN_SUB_ISSUES, NO_LAYOUT, OTHER, type PlanConfig, SPARE_COLORS } from "./layout";
@@ -169,16 +170,22 @@ export function rabbit(p: RawPull): Rabbit {
 /** The latest review of each person. Commenting after an approval or a request for changes doesn't take it back. */
 function reviews(p: RawPull): Review[] {
   const opinions = new Map(some(p.opinions).map((v) => [login(v), v]));
+  const threads = (by: string, isResolved: boolean) =>
+    some(p.reviewThreads).filter((t) => t.isResolved === isResolved && t.comments.nodes[0]?.author?.login === by).length;
   return some(p.latestReviews)
     .filter((v) => v.author && !BOTS.has(v.author.login))
     .map((v) => {
       const opinion = (v.state === "COMMENTED" && opinions.get(login(v))) || v;
+      const [left, settled] = [threads(login(v), false), threads(login(v), true)];
       return {
         by: login(v),
         state: opinion.state as Review["state"],
         at: v.submittedAt ?? p.updatedAt,
         decided: opinion.submittedAt ?? p.updatedAt,
         commit: v.commit?.oid ?? null,
+        own: !!v.body?.trim() || left + settled > 0,
+        left,
+        settled,
       };
     });
 }
@@ -215,7 +222,9 @@ function talk(p: RawPull, team: Set<string>): Talk[] {
     const by = login(v);
     // A review without a text of its own only carries threads. "LGTM" needs no answer.
     const says =
-      by === RABBIT ? !!v.findings : v.state === "CHANGES_REQUESTED" || (v.body?.length ?? 0) > (v.state === "APPROVED" ? 20 : 0);
+      by === RABBIT
+        ? !!v.findings
+        : v.state === "CHANGES_REQUESTED" || (v.body?.trim() !== NOTHING_LEFT && (v.body?.length ?? 0) > (v.state === "APPROVED" ? 20 : 0));
     if (says) add("review", by, by, v.submittedAt, v.url);
   }
   for (const c of some(p.recent)) add("comment", login(c), login(c), c.createdAt, c.url);

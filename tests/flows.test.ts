@@ -16,7 +16,7 @@ import { dispatcher, issue, pull, store } from "./helpers";
 
 type P = Omit<NonNullable<Parameters<typeof pull>[1]>, "reviews" | "threads"> & {
   reviews: ReturnType<typeof review>[];
-  threads: { from: string; last?: string; at?: string }[];
+  threads: { from: string; last?: string; at?: string; resolved?: boolean }[];
 };
 type R = ReturnType<typeof review>;
 type I = NonNullable<Parameters<typeof issue>[1]>;
@@ -1449,7 +1449,7 @@ describe("changes that a reviewer asked for", () => {
     x.report(run);
     for (let i = 0; i < 3; i++) await x.tick(10);
     expect(x.asked).toHaveLength(1);
-    expect(x.why(k)).toMatchObject({ verb: "Ask again", why: "new commits since anna asked for changes" });
+    expect(x.why(k)).toMatchObject({ on: "anna", why: "has to approve it" });
     p.threads = [{ from: "anna", at: now() }];
     p.updated = now();
     await x.tick(1);
@@ -3109,6 +3109,132 @@ describe("each other's agents", () => {
     expect([mine(), hers()]).toEqual([before[0], before[1]].map((n) => (n ?? 0) + 1));
   });
 
+  describe("never approve, so their owner has to:", () => {
+    /** Anna's agent reviews what the user wrote, and an agent of the user looks after it. */
+    async function reviewed(agents = true) {
+      const x = new Sim();
+      const anna = x.join("anna");
+      const k = x.addPull({ author: "me", requested: ["anna"] });
+      x.read();
+      const mine = agents ? (await x.hand("look-after", k)).id : "";
+      const hers = (await x.press("runs", { kind: "review", on: k }, true, "anna")).id;
+      await x.tick();
+      if (mine && x.thread(mine)) x.report(mine);
+      const duty = (who: Person) => {
+        const { todo, wait } = who.model().duties(who.login);
+        return { todo: todo.find((d) => d.key === k), wait: wait.find((d) => d.key === k) };
+      };
+      /** Exactly one of the two has something to do, or an agent of theirs does. */
+      const turn = () => {
+        const [me, her] = [duty(x.s.first), duty(anna)];
+        const agent = (d: typeof me) => d.wait?.on === "your agent";
+        const acts = [me.todo || agent(me) ? "me" : "", her.todo || agent(her) ? "anna" : ""].filter(Boolean);
+        expect([acts.length, me, her]).toEqual([1, me, her]);
+        return { who: acts[0], me, her };
+      };
+      /** Her agent ends its round with a review of the newest commit. */
+      const says = (state: "COMMENTED" | "CHANGES_REQUESTED", body = "Nothing left to fix.") => {
+        const p = x.pr(k);
+        p.opinions = state === "COMMENTED" ? (p.opinions ?? p.reviews.filter((r) => r.state !== "COMMENTED")) : undefined;
+        p.reviews = [{ ...review("anna", state, p.head as string), body } as never];
+        Object.assign(p, { requested: [], updated: now() });
+        x.report(hers, {}, anna);
+      };
+      return { x, anna, k, mine, hers, duty, turn, says };
+    }
+    test("nothing found in the first round", async () => {
+      for (const agents of [true, false]) {
+        const { x, anna, k, hers, duty, turn, says } = await reviewed(agents);
+        expect(turn()).toMatchObject({ who: "anna", her: { wait: { why: "is reviewing it" } } });
+        says("COMMENTED");
+        await x.tick();
+        const t = turn();
+        expect(t.her.todo).toMatchObject({ verb: "Approve", why: "your review left nothing to fix" });
+        expect(t.me.wait).toMatchObject({ on: "anna", why: "has to approve it" });
+        // Her agent goes on watching, and her approval ends that.
+        expect(anna.getRun(hers).state).toBe("watching");
+        const heard = x.thread(hers, anna).heard.length;
+        await x.tick(60);
+        expect(x.thread(hers, anna).heard).toHaveLength(heard);
+        Object.assign(x.pr(k), { decision: "APPROVED", reviews: [review("anna", "APPROVED", x.pr(k).head as string)], updated: now() });
+        await x.tick();
+        expect(anna.getRun(hers)).toMatchObject({ state: "reported", follow: null });
+        // From here on it's for either of them.
+        expect([duty(x.s.first).todo?.verb, duty(anna).todo?.verb]).toEqual(["Merge", "Merge"]);
+      }
+    });
+    test("changes asked for and made", async () => {
+      const { x, k, mine, turn, says } = await reviewed();
+      says("CHANGES_REQUESTED", "This loses the filter.");
+      x.pr(k).threads = [{ from: "anna", at: now() }];
+      await x.tick(5);
+      expect(turn().who).toBe("me");
+      x.pr(k).threads = [{ from: "anna", last: "me", at: now() }];
+      x.fixes(mine, k);
+      await x.tick(5);
+      await x.tick(5);
+      expect(turn()).toMatchObject({ who: "anna", her: { wait: { on: "your agent" } } });
+      says("COMMENTED");
+      x.pr(k).threads = [{ from: "anna", last: "me", at: now(), resolved: true }];
+      await x.tick();
+      const t = turn();
+      expect(t.her.todo?.verb).toBe("Approve");
+      expect(t.her.todo?.why).toContain("stays blocked by the changes you asked for until you approve it");
+      expect(t.me.wait).toMatchObject({ on: "anna", why: "has to approve it" });
+    });
+    test("comments without a request for changes, answered with a fix", async () => {
+      const { x, k, mine, turn, says } = await reviewed();
+      says("COMMENTED", "One question.");
+      x.pr(k).threads = [{ from: "anna", at: now() }];
+      await x.tick(5);
+      expect(turn().who).toBe("me");
+      x.pr(k).threads = [{ from: "anna", last: "me", at: now() }];
+      x.fixes(mine, k);
+      await x.tick(5);
+      expect(turn().who).toBe("anna");
+      says("COMMENTED");
+      x.pr(k).threads = [{ from: "anna", last: "me", at: now(), resolved: true }];
+      await x.tick();
+      expect(turn()).toMatchObject({ who: "anna", her: { todo: { verb: "Approve" } } });
+    });
+    test("an answer without new commits, which her agent reads", async () => {
+      const { x, anna, k, mine, hers, turn, says } = await reviewed();
+      says("COMMENTED", "One question.");
+      x.pr(k).threads = [{ from: "anna", at: now() }];
+      await x.tick(5);
+      expect(turn().who).toBe("me");
+      Object.assign(x.pr(k), { threads: [{ from: "anna", last: "me", at: now() }], updated: now() });
+      x.report(mine);
+      await x.tick(1);
+      // It waits for two quiet minutes first, and she has nothing to do meanwhile.
+      expect(anna.getRun(hers).state).toBe("watching");
+      expect(turn()).toMatchObject({ who: "anna", her: { wait: { on: "your agent", why: "will read the answer" } } });
+      await x.tick(5);
+      expect(turn().her.wait?.why).toBe("is reviewing it");
+      // It said nothing about the answer, so she has to.
+      x.report(hers, {}, anna);
+      await x.tick();
+      expect(turn().her.todo).toMatchObject({ verb: "Look again", why: expect.stringContaining("answer") });
+    });
+    test("new commits after it was shown", async () => {
+      const { x, anna, k, hers, turn, says } = await reviewed(false);
+      says("COMMENTED");
+      await x.tick();
+      expect(turn().her.todo?.verb).toBe("Approve");
+      x.push(k);
+      await x.tick(1);
+      const t = turn();
+      expect(t.her.wait).toMatchObject({ on: "your agent", why: "will look at the new commits" });
+      expect(t.me.wait).toMatchObject({ on: "anna", why: "has to review it" });
+      await x.tick(5);
+      expect(anna.getRun(hers).state).toBe("working");
+      expect(turn().her.wait?.why).toBe("is reviewing it");
+      says("COMMENTED");
+      await x.tick();
+      expect(turn().her.todo?.verb).toBe("Approve");
+    });
+  });
+
   test("one's box is off for a day, and the other's work goes on", async () => {
     const x = new Sim();
     const anna = x.join("anna");
@@ -3667,7 +3793,8 @@ async function live(seed: number, steps: number) {
       }
       if (q.pr && q.kind === "review" && x.pr(q.pr).author !== "me") {
         const p = x.pr(q.pr);
-        p.reviews = [review("me", r.of(["APPROVED", "CHANGES_REQUESTED", "COMMENTED"]) as string, p.head as string)];
+        const state = r.of(["CHANGES_REQUESTED", "COMMENTED"]) as string;
+        p.reviews = [{ ...review("me", state, p.head as string), body: "Nothing left to fix." } as never];
         p.requested = (p.requested ?? []).filter((u) => u !== "me");
       }
       x.report(q.id, { failed: r.chance(0.08), finished: r.chance(0.1), pushed });
@@ -3733,6 +3860,15 @@ async function live(seed: number, steps: number) {
     userPushes: () => {
       const k = r.of(open("me"));
       if (k) x.push(k);
+    },
+    userApproves: () => {
+      const k = r.of(
+        x
+          .board()
+          .todo.filter((d) => d.verb === "Approve")
+          .map((d) => d.key),
+      );
+      if (k) Object.assign(x.pr(k), { decision: "APPROVED", reviews: [review("me", "APPROVED", x.pr(k).head as string)], updated: now() });
     },
     theyAskAgain: () => {
       const k = r.of([...open("anna"), ...open("bruno")]);
