@@ -20,7 +20,7 @@ It can be your laptop or a machine that is always on. While it's off, what you s
 1. In Lines, open **Agents** and press **Connect a machine**. It shows a command with a code, which works once, for ten minutes:
 
    ```sh
-   npx --allow-remote=root https://lines.example.org/box-8.tgz link K7QF-29XM
+   npx --allow-remote=root https://lines.example.org/box-9.tgz link K7QF-29XM
    ```
 
 2. Copy it from there and run it on that machine. `npx` may ask if it can install the package: that is `lines-box`, and it comes from your Lines.
@@ -48,7 +48,7 @@ What the signs in front of a line mean:
 - **It starts agents in T3 Code** and passes on what you, or Lines for you, write to them. An agent for a repo gets a new worktree and a branch of its own, so the files in your clone stay as they are.
 - **It only starts agents in repos of your organization** that you have cloned and added to T3 Code, never in a fork or in your other projects. A task without a repo starts in T3 Code's own scratch folder.
 - **It tells Lines** what the machine is called, which of those repos it has, and how your agents are doing: whether one works, asks or has finished, a link to its thread, and at the end its report or last message. In Lines, only you see that, though whoever controls the server could. Others only read that your agent is on an issue, or that a merge has to wait for it. To-dos that an agent writes down are for everybody.
-- **On GitHub it changes three things itself**, with your account: it asks people for reviews, assigns you the issues that you hand over, and posts CodeRabbit's `review` and `resume` commands.
+- **On GitHub it changes three things itself**, with your account: it asks people for reviews (without a click only your default reviewer, if you choose one, and those whose changes your agent has made), assigns you the issues that you hand over, and posts CodeRabbit's `review` and `resume` commands.
 - **It only works for you.** Nobody else who uses Lines can send your agents anywhere, unless you switch on **Automatic reviews** on your own page. Then a review starts without a click from you, and your agent reads what the teammate wrote: when somebody asks for yours, or for each of the team's pull requests, whichever you choose. It's off until you do. While `gh` is signed in as somebody else, it starts no agents and does nothing on GitHub.
 - **It only connects outward**, to your Lines, and opens nothing to the network. Agents on the machine reach Lines through it, at `http://127.0.0.1:4870/mcp`.
 
@@ -65,7 +65,7 @@ What the signs in front of a line mean:
 
 - **If your shell doesn't know `lines-box`,** use `~/.local/bin/lines-box`.
 - **Another repo:** clone it, for example into `~/code`, and run `t3 project add <folder>`. Lines sees it within a few minutes.
-- **Reviews without a click:** choose under **Automatic reviews** on your own page when your agents start one.
+- **Reviews without a click:** choose under **Automatic reviews** on your own page when your agents start one, and under **Default reviewer** whom your machine asks when a pull request of yours is ready.
 - **Updates:** it never updates itself. When there is a newer one, "Agents" shows the command for it.
 - **Another name:** press **Rename** on your own page, behind your face at the top right.
 - **Another machine:** press **Connect another** on your own page and run the command there. It asks before it takes the place of the first.
