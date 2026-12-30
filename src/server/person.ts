@@ -60,6 +60,8 @@ const TRIES = 8;
 const AWAY_AFTER = 45 * 60_000;
 /** A name fit for a sentence. */
 const BOX = /^[\p{L}\d][\p{L}\d ._’'-]{0,39}$/u;
+/** What Lines knows about somebody's machine. It goes when the machine does. */
+export const BOX_TABLES = ["boxes", "box_repos", "box_names"];
 const CANT_READ = "Lines can’t read GitHub right now. An admin can see why.";
 /** What the dispatcher does on GitHub by itself, where other people see it. */
 export const isCommand = (r: Pick<Run, "kind">) => r.kind === "ask-review" || r.kind === "rabbit-trigger";
@@ -198,7 +200,7 @@ export class Person {
    */
   get linked(): AccountInfo["machine"] {
     const since = this.store.tokens.linked(this.id);
-    return since || this.machine?.at ? { name: this.machine?.name ?? null, at: this.polledAt(), since } : null;
+    return since || this.machine?.at ? { name: this.called ?? this.machine?.name ?? null, at: this.polledAt(), since } : null;
   }
   /**
    * Another machine from now on, or the same one again. The token of the one before opens nothing any more, but what its
@@ -219,6 +221,8 @@ export class Person {
             tries: 0,
             notBefore: null,
           });
+      // What its owner called the one before is no name for another one. If it's the same machine, it keeps it.
+      if (name !== this.machine?.name) this.db.query("DELETE FROM box_names WHERE owner=?").run(this.id);
       this.db.query("INSERT OR REPLACE INTO boxes(owner,name,version,at) VALUES(?,?,NULL,NULL)").run(this.id, BOX.test(name) ? name : null);
       this.db.query("DELETE FROM box_repos WHERE owner=?").run(this.id);
       return this.store.tokens.link(this.id);
@@ -226,6 +230,17 @@ export class Person {
     // Also for the one before, which may be waiting for work right now.
     this.changed();
     return token;
+  }
+  /** What they call their machine from now on. An empty name gives it back the one that it calls itself. */
+  rename(name: string) {
+    if (!this.linked) throw new NotFound("No machine is connected to your account");
+    if (name && !BOX.test(name))
+      throw new Conflict(
+        "A name starts with a letter or a digit. It can have spaces, dots, hyphens, underscores and apostrophes too, and up to 40 characters.",
+      );
+    if (name) this.db.query("INSERT OR REPLACE INTO box_names(owner,name) VALUES(?,?)").run(this.id, name);
+    else this.db.query("DELETE FROM box_names WHERE owner=?").run(this.id);
+    this.tell();
   }
   /** Nothing of theirs runs any more, so what their agents were on is free. */
   disconnect(since: string) {
@@ -237,7 +252,7 @@ export class Person {
       this.store.linkCodes.end(this.id);
       this.stopAll();
       this.store.tokens.unlink(this.id);
-      for (const t of ["boxes", "box_repos"]) this.db.query(`DELETE FROM ${t} WHERE owner=?`).run(this.id);
+      for (const t of BOX_TABLES) this.db.query(`DELETE FROM ${t} WHERE owner=?`).run(this.id);
     })();
     this.changed();
   }
@@ -434,9 +449,13 @@ export class Person {
       at: string | null;
     } | null;
   }
+  /** The name that they gave their machine on the page. */
+  private get called() {
+    return (this.db.query("SELECT name FROM box_names WHERE owner=?").get(this.id) as { name: string } | null)?.name;
+  }
   /** What people call the machine with the agents. */
   get box() {
-    return this.machine?.name ?? MACHINE;
+    return this.called ?? this.machine?.name ?? MACHINE;
   }
   /** The version of its dispatcher. One that was just linked hasn't said it yet, and what is sent can wait for it. */
   get dispatcher() {
@@ -447,7 +466,8 @@ export class Person {
    * The dispatcher asks for work. Pages read the world again when it's back or runs another version. Its own poll waits for
    * `onChange`, which stays silent here: the poll would end itself, and the next one would do the same.
    *
-   * `name` is what the user calls the machine. Its hostname only fills in for that.
+   * `name` is what the machine was told to call itself. Its hostname only fills in for that, and what its owner calls it on
+   * the page (`rename`) comes before both.
    */
   heard(version: string, at = Date.now(), { name = "", host = "" } = {}) {
     const was = this.machine;
