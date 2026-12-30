@@ -35,6 +35,13 @@ export interface RawContext {
   description?: string | null;
   state?: string;
 }
+export interface RawAnswer {
+  author: { login: string } | null;
+  createdAt: string;
+  publishedAt?: string | null;
+  /** Shortened when it is read, and only kept of the last one by each person. */
+  body?: string;
+}
 /** How many of a thread's last comments are read. GitHub charges for the list, not for its length: 1 and 20 cost the same. */
 export const LATEST = 10;
 export interface RawThread {
@@ -43,7 +50,7 @@ export interface RawThread {
   line: number | null;
   comments: Nodes<{ author: { login: string } | null; body: string; url: string }>;
   /** The last `LATEST` comments, oldest first. `createdAt` is when it was drafted. Nobody else sees it before `publishedAt`, when the review is submitted. */
-  latest: Nodes<{ author: { login: string } | null; createdAt: string; publishedAt?: string | null }>;
+  latest: Nodes<RawAnswer>;
 }
 export interface RawReview {
   author: { login: string } | null;
@@ -82,6 +89,15 @@ export const rawKey = (r: Ref) => `${r.repository.name}#${r.number}`;
 /** What an issue is linked to, as one short text to compare. */
 export const links = (parent: Ref | null, below: number, blockers: number) => `${parent ? rawKey(parent) : ""} ${below} ${blockers}`;
 
+/** What each person said last in a thread is all that the page shows. The other texts would only fill the database. */
+const lastWords = (nodes: (RawAnswer | null)[]) =>
+  nodes.map((c, i) => {
+    if (!c) return c;
+    const { body, ...rest } = c;
+    const last = !nodes.slice(i + 1).some((x) => x?.author?.login === c.author?.login);
+    return last && body ? { ...rest, body: body.slice(0, 1000) } : rest;
+  });
+
 const none = { nodes: [] };
 /** Fills in what the short fragment leaves out, and keeps only what matters of the long review texts. */
 export function tidy(r: Raw): Raw {
@@ -101,7 +117,9 @@ export function tidy(r: Raw): Raw {
     latestReviews,
     reviewRequests: r.reviewRequests ?? none,
     opinions: r.opinions ?? none,
-    reviewThreads: r.reviewThreads ?? none,
+    reviewThreads: r.reviewThreads
+      ? { nodes: r.reviewThreads.nodes.map((t) => t && { ...t, ...(t.latest && { latest: { nodes: lastWords(t.latest.nodes) } }) }) }
+      : none,
     comments: r.comments ?? none,
     recent: r.recent ?? none,
     commits: r.commits ?? none,

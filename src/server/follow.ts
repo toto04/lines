@@ -57,7 +57,7 @@ export function news(m: Model, p: Pull, f: Follow): string[] {
     return out;
   }
   for (const t of p.talk) {
-    if (t.last === p.author || t.at <= f.since) continue;
+    if (t.last === p.author || !m.wakes(t, f)) continue;
     const who = t.last === RABBIT ? "CodeRabbit" : t.last;
     if (t.kind === "thread") out.push(`${who} ${t.from === t.last ? "opened a thread" : "answered in a thread"}: ${t.url}`);
     else if (t.kind === "review")
@@ -118,9 +118,11 @@ export function wakeText(m: Model, r: Run, p: Pull, list: string[]): string {
     r.kind === "look-after" && !r.follow?.rounds && !r.summary
       ? `${r.brief}\n\nOpen now:`
       : `There is news on ${at}, which you ${reviewer ? "review" : "look after"} for me:`;
+  // It isn't told which ones and why, or it would have a look.
+  const rest = m.stuck(p, r.follow).length ? " Don't answer in any thread that isn't in the list above: people take care of those." : "";
   return [
     `${head}\n${list.map((l) => `- ${l}`).join("\n")}`,
-    reviewer ? `${AGAIN} ${reviewerRules(p, m.w.me)}` : authorRules(m),
+    `${reviewer ? `${AGAIN} ${reviewerRules(p, m.w.me)}` : authorRules(m)}${rest}`,
     `If a choice is mine, ask me with your question tool here in T3 Code. ${watched(r, "the pull request")} Run id: ${r.id}`,
   ].join("\n\n");
 }
@@ -244,6 +246,7 @@ export function followTick(my: Person, at = Date.now()) {
         nudge: null,
         landed: [...new Set([...(f.landed ?? []), ...m.news(p, f)])],
         asked: m.askedAgain(p),
+        ...(f.goOn && { goOn: Object.fromEntries(Object.entries(f.goOn).map(([url, g]) => [url, { ...g, told: true }])) }),
         rounds: f.rounds + 1,
       },
       wakeText(m, r, p, list),

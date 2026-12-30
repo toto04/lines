@@ -69,7 +69,15 @@ export function pull(
     updated: string;
     committed: string;
     merged: string;
-    threads: { from: string; then?: string[]; last?: string; at?: string; published?: string; resolved?: boolean }[];
+    threads: {
+      from: string;
+      then?: string[];
+      last?: string;
+      at?: string;
+      published?: string;
+      resolved?: boolean;
+      said?: { from: string; at: string; body?: string }[];
+    }[];
     reviews: RawReview[];
     opinions: RawReview[];
     comments: { from: string; at?: string }[];
@@ -124,9 +132,11 @@ export function pull(
         ...thread(!!t.resolved),
         comments: nodes([{ author: { login: t.from }, body: "Hm.", url: `https://github.com/t${i}` }]),
         latest: nodes(
-          [t.from, ...(t.then ?? []), ...(t.last ? [t.last] : [])]
-            .slice(-LATEST)
-            .map((u) => ({ author: { login: u }, createdAt: t.at ?? new Date().toISOString(), publishedAt: t.published })),
+          t.said
+            ? t.said.slice(-LATEST).map((c) => ({ author: { login: c.from }, createdAt: c.at, publishedAt: c.at, body: c.body ?? "Hm." }))
+            : [t.from, ...(t.then ?? []), ...(t.last ? [t.last] : [])]
+                .slice(-LATEST)
+                .map((u) => ({ author: { login: u }, createdAt: t.at ?? new Date().toISOString(), publishedAt: t.published, body: "Hm." })),
         ),
       })),
     ]),

@@ -96,6 +96,7 @@ const Body = {
   }),
   signOut: z.object({ everywhere: z.boolean().default(false) }),
   member: z.object({ admin: z.boolean().optional(), out: z.boolean().optional() }),
+  goOn: z.object({ url: z.string().max(500) }),
   mine: z.object({ key: z.string().max(120), text: z.string().max(8000) }),
   update: z.object({
     run: z.string(),
@@ -192,6 +193,7 @@ export const ROUTES = {
   "POST /api/runs/:id/cancel": ["user"],
   "POST /api/runs/:id/seen": ["user"],
   "POST /api/runs/:id/keep": ["user"],
+  "POST /api/runs/:id/more": ["user"],
   "POST /api/runs/:id/watch": ["user"],
   "POST /api/tasks": ["user"],
   "POST /api/tasks/:id": ["user"],
@@ -704,6 +706,7 @@ export function createApp(o: AppOptions) {
     "POST /api/runs/:id/cancel": ({ my, id }) => json(my.cancelRun(id)),
     "POST /api/runs/:id/seen": ({ my, id }) => json(my.updateRun(id, { seen: true })),
     "POST /api/runs/:id/keep": ({ my, id }) => json(my.keep(id)),
+    "POST /api/runs/:id/more": async ({ my, req, id }) => json(my.goOn(id, (await read(req, Body.goOn)).url)),
     "POST /api/runs/:id/watch": async ({ my, req, id }) => json(watch(my, id, (await read(req, Body.watch)).on)),
     "POST /api/tasks": addTask,
     "POST /api/tasks/:id": async ({ my, req, id }) => json(my.updateTask(id, await read(req, Body.task))),

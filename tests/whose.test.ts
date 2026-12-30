@@ -242,6 +242,7 @@ describe("what one person has", () => {
         ].map((body) => ["/api/runs", { body }]),
       "POST /api/runs/:id/cancel": (id) => [[`/api/runs/${id("works")}/cancel`, { method: "POST" }]],
       "POST /api/runs/:id/seen": (id) => [[`/api/runs/${id("done")}/seen`, { method: "POST" }]],
+      "POST /api/runs/:id/more": (id) => [[`/api/runs/${id("done")}/more`, { method: "POST", body: { url: "https://github.com/t0" } }]],
       "POST /api/runs/:id/keep": (id) => [[`/api/runs/${id("done")}/keep`, { method: "POST" }]],
       "POST /api/runs/:id/watch": (id) => [true, false].map((on) => [`/api/runs/${id("done")}/watch`, { body: { on } }]),
       "POST /api/tasks": () => [["/api/tasks", { body: { title: "Mine too", from: "web#1" } }]],

@@ -1,7 +1,7 @@
 /** Small pieces every view uses. A solid sign is an action, a ring is a plan, a stop is an issue, a capsule is a PR. */
 import { AnimatePresence, type HTMLMotionProps, motion } from "motion/react";
 import { type CSSProperties, lazy, type ReactNode, type Ref, Suspense, useEffect, useState } from "react";
-import { AGENT, age, type Duty, doing, plural, refText } from "../../shared/logic";
+import { AGENT, ANSWERS, age, type Duty, doing, plural, refText } from "../../shared/logic";
 import type { Action, Key, Plan, Pull, Rabbit, Run, Task } from "../../shared/types";
 import { github, select, send, set, toast, toPlan, useModel, useUI } from "../state";
 import { sparksFrom } from "./effects";
@@ -606,6 +606,7 @@ export function Row({ d, min, side, ref }: { d: Duty; min?: boolean; side?: Reac
         {!min && <Chain k={d.key} weight={t && m.order(t).next.length >= d.weight ? 0 : d.weight} />}
         {!min && <Order k={d.key} />}
         {!min && d.act === "ask" && p && <AskReview p={p} max={3} />}
+        {!min && d.verb === "Decide" && p && <Stuck p={p} />}
         {!min && d.act === "merge" && (
           <div className="btns">
             <GitHubLink k={d.key}>Merge on GitHub</GitHubLink>
@@ -644,6 +645,57 @@ export function Row({ d, min, side, ref }: { d: Duty; min?: boolean; side?: Reac
         <GitHubLink k={d.key} />
       </div>
     </motion.article>
+  );
+}
+/** Threads in which two people's agents don't agree: what each side said last, and what the user can do about it. */
+export function Stuck({ p }: { p: Pull }) {
+  const m = useModel();
+  const mine = m.stuck(p);
+  const r = m.follower(p);
+  const threads = p.talk.filter((t) => t.stuck);
+  if (!threads.length) return null;
+  return (
+    <div className="stuck">
+      {threads.map((t) => (
+        <section key={t.url}>
+          {t.stuck?.map((s) => (
+            <blockquote key={s.by}>
+              <Face u={s.by} size={20} />
+              <div>
+                <b>{s.by === m.w.me ? "You" : s.by}</b> <small>{age(s.at, m.now)}</small>
+                <p>{s.text || "No text"}</p>
+              </div>
+            </blockquote>
+          ))}
+          <div className="btns">
+            <a className="btn" href={t.url} target="_blank" rel="noopener" onClick={(e) => e.stopPropagation()}>
+              <Icon n="out" />
+              Open the thread
+            </a>
+            {r && mine.includes(t) && !m.w.dispatcher.old && (
+              <button
+                type="button"
+                className="btn"
+                title={`Your agent may answer ${ANSWERS} more times there`}
+                onClick={async (e) => {
+                  e.stopPropagation();
+                  if (await send(`runs/${r.id}/more`, { url: t.url })) toast(`Your agent may answer ${ANSWERS} more times there`);
+                }}
+              >
+                <Icon n="agent" />
+                Let them go on
+              </button>
+            )}
+          </div>
+        </section>
+      ))}
+      {mine.length > 0 && (
+        <p className="soft">
+          Resolve the thread on GitHub to end this, and tell your agent in T3 Code what you decided. If the thread is opened again, the old
+          answers still count: GitHub doesn’t say when that happened.
+        </p>
+      )}
+    </div>
   );
 }
 /** An issue whose agent is gone is still assigned to the user. They go on with it, or let go of it on GitHub. */
