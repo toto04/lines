@@ -8,6 +8,7 @@ import type { Person } from "../src/server/person";
 import type { Store } from "../src/server/store";
 import { BOX_FILE, BOX_VERSION, boxCommand } from "../src/shared/box";
 import { browser, dir, ENV, fresh, open, running, until } from "./browser";
+import { house } from "./machine";
 
 fresh();
 let program: string;
@@ -43,10 +44,12 @@ function listen(lines: ReturnType<typeof createLines>) {
 }
 
 /** A machine with an empty home. `from`: where its copy says that it is from. */
-async function machine(lines: ReturnType<typeof createLines>, from: string, home = mkdtempSync(join(tmpdir(), "lines-home-"))) {
+async function machine(lines: ReturnType<typeof createLines>, from: string, before?: string) {
+  const it = house(before);
+  const { home } = it;
   const got = mkdtempSync(join(tmpdir(), "lines-got-"));
   ends.push(() => {
-    rmSync(home, { recursive: true, force: true });
+    it.end();
     rmSync(got, { recursive: true });
   });
   const res = await lines.handle(new Request(`http://x${BOX_FILE}`));
@@ -59,17 +62,25 @@ async function machine(lines: ReturnType<typeof createLines>, from: string, home
   const downloaded = join(got, "package/lines-box.js");
   const installed = join(home, ".local/bin/lines-box");
   const file = join(home, ".lines-box/link.json");
-  const start = Object.assign((...args: string[]) => begin(downloaded, home, args), {
+  // Nobody else has this port, on this machine or in another test.
+  const free = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
+  const port = String(free.port);
+  await free.stop(true);
+  const env = { LINES_MCP_PORT: port };
+  const start = Object.assign((...args: string[]) => begin(downloaded, home, args, env), {
     with:
-      (env: Record<string, string>) =>
+      (more: Record<string, string>) =>
       (...args: string[]) =>
-        begin(downloaded, home, args, env),
+        begin(downloaded, home, args, { ...env, ...more }),
   });
-  return { home, start, command: (...args: string[]) => begin(installed, home, args), installed, file, about };
+  return { ...it, start, command: (...args: string[]) => begin(installed, home, args, env), installed, file, about, port };
 }
+/** Makes a program think that it's on this system, whichever one the tests run on. */
+const on = (system: "linux" | "mac") => ({ NODE_OPTIONS: `--import=${join(import.meta.dir, `stand-ins/${system}.mjs`)}` });
 function begin(program: string, home: string, args: string[], env: Record<string, string> = {}) {
-  const p = Bun.spawn(["node", program, ...args], {
-    env: { PATH: process.env.PATH ?? "", HOME: home, ...env },
+  const bin = join(home, "bin");
+  const p = Bun.spawn([join(bin, "node"), program, ...args], {
+    env: { PATH: `${bin}:${join(home, ".local/bin")}`, HOME: home, ...on("linux"), ...env },
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
@@ -86,7 +97,7 @@ function begin(program: string, home: string, args: string[], env: Record<string
   return {
     /** Waits until it has said this. */
     says: async (what: string) => {
-      const late = Date.now() + 4000;
+      const late = Date.now() + 15_000;
       while (!text.includes(what) && p.exitCode === null && Date.now() < late) await new Promise((r) => setTimeout(r, 10));
       expect(text).toContain(what);
     },
@@ -163,65 +174,221 @@ describe("the download", () => {
 });
 
 describe("a machine", () => {
-  test("is linked with one command, works, and starts again without a code", async () => {
+  test("is linked with one command, works in the background, and starts again without a code", async () => {
     const l = await ready();
-    const { start, command, home, installed, file } = await machine(l.lines, l.url);
+    const m = await machine(l.lines, l.url);
+    m.clone("code/web", "git@github.com:Acme/web.git");
+    m.clone("code/acme/backend", "https://github.com/acme/backend");
+    m.clone("code/fork", "https://github.com/marco/web");
     const code = await l.code();
-    const first = start("link", code.toLowerCase(), "--name", "marco-mbp");
-    await first.says("It takes work from Lines as long as this runs.");
-    await until(() => l.person.dispatcher === BOX_VERSION);
+    expect(await m.start("link", code.toLowerCase(), "--name", "marco-mbp").end()).toEqual({
+      code: 0,
+      text: `✓ T3 Code is running
+✓ gh is signed in as marco, the same account as in Lines
+✓ 2 repos are ready: backend, web
+✓ Claude Code and Codex can use Lines
+Done. Lines calls this machine "marco-mbp".
+`,
+    });
+    expect(l.person.dispatcher).toBe(BOX_VERSION);
     expect(await l.marco.world()).toMatchObject({ box: "marco-mbp", dispatcher: { none: false, update: null, at: expect.any(String) } });
-    await first.stop();
     // The token is only for this user.
-    expect(statSync(file).mode & 0o777).toBe(0o600);
-    expect(statSync(join(home, ".lines-box")).mode & 0o777).toBe(0o700);
-    expect(readFileSync(join(home, ".lines-box/app/lines-box.js"), "utf8")).toBe(program);
-    expect(lstatSync(installed).isSymbolicLink()).toBe(true);
+    expect(statSync(m.file).mode & 0o777).toBe(0o600);
+    expect(statSync(join(m.home, ".lines-box")).mode & 0o777).toBe(0o700);
+    expect(readFileSync(join(m.home, ".lines-box/app/lines-box.js"), "utf8")).toBe(program);
+    expect(lstatSync(m.installed).isSymbolicLink()).toBe(true);
 
     // As the command, and with the same line again: neither needs a new code, or gets another token.
-    const { token } = JSON.parse(readFileSync(file, "utf8")) as { token: string };
+    const { token } = JSON.parse(readFileSync(m.file, "utf8")) as { token: string };
     const polls = watch(l.person);
-    for (const again of [() => command(), () => start("link", code), () => command("link", code)]) {
+    for (const again of [() => m.command("start"), () => m.start("link", code), () => m.command("link", code)]) {
       const before = polls();
-      const p = again();
-      await until(() => polls() > before);
-      await p.stop();
+      expect((await again().end()).text).toContain('Done. Lines calls this machine "marco-mbp".');
+      expect(polls()).toBeGreaterThan(before);
     }
-    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ token, login: "marco", org: "Acme", url: l.url });
-  });
+    expect(JSON.parse(readFileSync(m.file, "utf8"))).toMatchObject({ token, login: "marco", org: "Acme", url: l.url });
+    // They were told once.
+    expect(m.calls().filter((c) => c.includes("mcp add"))).toHaveLength(2);
 
-  test("gives its agents what Lines has for them, or says that it doesn't", async () => {
+    expect(await m.command("status").end()).toMatchObject({
+      code: 0,
+      text: expect.stringContaining(`✓ lines-box ${BOX_VERSION} works in the background. Lines calls this machine "marco-mbp"`),
+    });
+    expect(await m.command("stop").end()).toMatchObject({ code: 0, text: expect.stringContaining("doesn't work any more") });
+    expect(existsSync(join(m.home, ".config/systemd/user/lines-box.service"))).toBe(false);
+    expect(await m.command("status").end()).toMatchObject({ code: 1, text: expect.stringContaining("isn't working. Start it with") });
+  }, 30_000);
+
+  test("does the same with what macOS has for it", async () => {
     const l = await ready();
-    const { start } = await machine(l.lines, l.url);
+    const m = await machine(l.lines, l.url);
+    m.app();
+    m.clone("code/api", "git@github.com:acme/api.git");
+    const mac = m.start.with({ ...on("mac"), SSH_AUTH_SOCK: "/terminal/agent" });
+    const linked = await mac("link", await l.code(), "--name", "mac").end();
+    expect(linked).toMatchObject({ code: 0, text: expect.stringContaining('Done. Lines calls this machine "mac".') });
+    expect(m.calls().filter((c) => c.startsWith("systemctl"))).toEqual([]);
+    // Git is tried with the agent that the background will have.
+    expect(m.calls().filter((c) => c.startsWith("git fetches"))).toEqual(["git fetches with /launchd/agent"]);
+    const plist = readFileSync(join(m.home, "Library/LaunchAgents/lines-box.plist"), "utf8");
+    expect(plist).toContain(`${join(m.home, ".t3/bin")}</string>`);
+    // It has another address after a reboot.
+    expect(plist).not.toContain("SSH_AUTH_SOCK");
+    expect((await mac("stop").end()).code).toBe(0);
+    expect(existsSync(join(m.home, "Library/LaunchAgents/lines-box.plist"))).toBe(false);
+  }, 30_000);
+
+  test("keeps the code until it has what it needs, and goes on from there", async () => {
+    const l = await ready();
+    const m = await machine(l.lines, l.url);
+    m.breaks("t3", "No running T3 Code server uses /x/.t3. Start T3 Code, then retry.");
+    m.breaks("gh", "To get started with GitHub CLI, please run:  gh auth login");
     const code = await l.code();
-    const without = start("link", code);
-    await without.says("Agents here can't report to Lines");
-    await without.stop();
-    const free = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
-    const port = String(free.port);
-    await free.stop(true);
-    const p = start.with({ LINES_MCP_PORT: port })("link", code);
-    await p.says(`MCP: http://127.0.0.1:${port}/mcp`);
+    expect(await m.start("link", code).end()).toEqual({
+      code: 1,
+      text: `✗ T3 Code isn't running. Start it, or run: t3 up
+✗ gh isn't signed in. Run: gh auth login
+Then run the same command again. Its code is good for ten minutes, and it hasn't been used yet.
+`,
+    });
+    expect(l.person.linked).toBe(null);
+    m.breaks("t3", null);
+    m.breaks("gh", null);
+    // Somebody else's account: only Lines knows that, and by then the code is used.
+    writeFileSync(join(m.bin, "gh"), "#!/bin/sh\necho anna\n");
+    const { code: failed, text } = await m.start("link", code).end();
+    expect([failed, text]).toEqual([1, expect.stringContaining("✗ gh is signed in as anna, but in Lines you are marco.")]);
+    expect(text).toEndWith("Then run the same command again.\n");
+    expect([!!l.person.linked?.since, l.person.linked?.at]).toEqual([true, null]);
+    writeFileSync(join(m.bin, "gh"), "#!/bin/sh\necho Marco\n");
+    expect((await m.start("link", code).end()).text).toContain("Done.");
+  }, 30_000);
+
+  test("works without what only some agents need, and says what that is", async () => {
+    const l = await ready();
+    const m = await machine(l.lines, l.url);
+    m.clone("src/web", "https://github.com/acme/web", false);
+    m.without("codex");
+    m.knows("claude", "lines:\n  URL: https://lines.example.org/mcp\n");
+    // Not in the background, so it doesn't count.
+    const { code, text } = await m.start
+      .with({ GH_TOKEN: "secret" })("link", await l.code())
+      .end();
+    expect(code).toBe(0);
+    expect(text).toContain("! GH_TOKEN is only set in this terminal");
+    expect(text).toContain(`! T3 Code doesn't know ${join(m.home, "src/web")} yet. Add each one you want with: t3 project add <folder>`);
+    expect(text).toContain("! Claude Code has another MCP server with the name lines (https://lines.example.org/mcp)");
+    expect(text).not.toContain("Codex");
+    expect(readFileSync(join(m.home, ".config/systemd/user/lines-box.service"), "utf8")).not.toContain("secret");
+    // The terminal's token would be in the way of signing in.
+    m.breaks("gh", "To get started with GitHub CLI, please run:  gh auth login");
+    const { text: signedOut } = await begin(m.installed, m.home, ["status"], { GITHUB_TOKEN: "secret" }).end();
+    expect(signedOut).toContain("✗ gh isn't signed in. Run: env -u GH_TOKEN -u GITHUB_TOKEN gh auth login");
+    m.breaks("gh", null);
+    m.without("claude", "loginctl");
+    rmSync(join(m.home, "src"), { recursive: true });
+    const status = (await m.command("status").end()).text;
+    expect(status).toContain("! No repo of Acme is here.");
+    expect(status).toContain(
+      `! Neither Claude Code nor Codex is here. Any other agent finds Lines at the MCP server http://127.0.0.1:${m.port}/mcp`,
+    );
+  }, 30_000);
+
+  test("says when git can only fetch in a terminal", async () => {
+    const l = await ready();
+    const m = await machine(l.lines, l.url);
+    m.clone("code/api", "git@github.com:acme/api.git");
+    m.breaks("git", "git@github.com: Permission denied (publickey).");
+    const { code, text } = await m.start("link", await l.code()).end();
+    expect(code).toBe(0);
+    expect(text).toContain("✓ 1 repo is ready: api\n! git can't fetch api in the background: git@github.com: Permission denied");
+    expect(text).toContain(`git -C ${join(m.home, "code/api")} remote set-url origin https://github.com/Acme/api`);
+  }, 30_000);
+
+  test("works in the terminal where nothing looks after it", async () => {
+    const l = await ready();
+    const m = await machine(l.lines, l.url);
+    m.breaks("systemctl", "Failed to connect to bus: No medium found");
+    const p = m.start("link", await l.code());
+    await p.says("It works as long as this runs.");
+    await p.says(`MCP: http://127.0.0.1:${m.port}/mcp`);
+    await until(() => l.person.dispatcher === BOX_VERSION);
     // `fetch` is GitHub's in here.
     const list = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
-    const curl = Bun.spawn(["curl", "-s", "-H", "accept: application/json, text/event-stream", "-d", list, `http://127.0.0.1:${port}/mcp`]);
+    const curl = Bun.spawn([
+      "curl",
+      "-s",
+      "-H",
+      "accept: application/json, text/event-stream",
+      "-d",
+      list,
+      `http://127.0.0.1:${m.port}/mcp`,
+    ]);
     expect(await new Response(curl.stdout).text()).toContain("lines_report");
+    // Two of them would get the same jobs.
+    expect(await m.command("run").end()).toMatchObject({ code: 1, text: expect.stringContaining("works here already") });
+    expect((await m.command("status").end()).text).toContain("works in a terminal");
+    expect(await m.command("stop").end()).toMatchObject({ code: 1, text: expect.stringContaining("Stop it there with Ctrl+C") });
     await p.stop();
-    expect((await p.end()).text).not.toContain("can't report");
-  });
+    // What it left behind is in nobody's way.
+    const next = m.command("run");
+    await next.says("MCP: ");
+    await next.stop();
+  }, 30_000);
+
+  test("does its jobs while something else has the port for its agents", async () => {
+    const l = await ready();
+    const m = await machine(l.lines, l.url);
+    const theirs = Bun.serve({ port: Number(m.port), hostname: "127.0.0.1", fetch: () => new Response() });
+    ends.push(() => theirs.stop(true));
+    const { code, text } = await m.start("link", await l.code()).end();
+    expect([code, text]).toEqual([
+      0,
+      expect.stringMatching(/! Agents here can't reach Lines: .*EADDRINUSE.*LINES_MCP_PORT=\d+ lines-box start\nDone\./),
+    ]);
+  }, 30_000);
+
+  test("keeps the port that its agents know, until somebody asks for another", async () => {
+    const l = await ready();
+    const m = await machine(l.lines, l.url);
+    expect((await m.start("link", await l.code()).end()).code).toBe(0);
+    // Another terminal, which knows nothing about it.
+    const { code, text } = await begin(m.installed, m.home, ["status"]).end();
+    expect([code, text]).toEqual([0, expect.stringContaining("Claude Code and Codex can use Lines")]);
+    await begin(m.installed, m.home, ["start"]).end();
+    expect(m.journal().split(`MCP: http://127.0.0.1:${m.port}/mcp`)).toHaveLength(3);
+    const other = (await begin(m.installed, m.home, ["status"], { LINES_MCP_PORT: "4999" }).end()).text;
+    expect(other).toContain(`! Codex looks for Lines at http://127.0.0.1:${m.port}/mcp, but it's at http://127.0.0.1:4999/mcp now.`);
+  }, 30_000);
 
   test("stops when it was disconnected, and says what to do", async () => {
     const l = await ready();
-    const { start, command } = await machine(l.lines, l.url);
-    const first = start("link", await l.code());
-    await until(() => l.person.dispatcher === BOX_VERSION && !!l.person.linked?.at);
-    const { machine: m } = await l.marco.account();
-    expect((await l.marco.call("POST", "/api/box/disconnect", { since: m?.since })).status).toBe(200);
-    const gone = await first.end();
-    expect(gone.code).toBe(1);
-    expect(gone.text).toContain("Lines doesn't know this machine any more");
-    expect((await command().end()).text).toContain("Connect it again");
-  });
+    const m = await machine(l.lines, l.url);
+    const code = await l.code();
+    expect((await m.start("link", code).end()).code).toBe(0);
+    const { machine: x } = await l.marco.account();
+    expect((await l.marco.call("POST", "/api/box/disconnect", { since: x?.since })).status).toBe(200);
+    await until(() => m.journal().includes("Lines doesn't know this machine any more"));
+    for (const what of ["status", "start", "run"])
+      expect(await m.command(what).end()).toMatchObject({ code: 1, text: expect.stringContaining("Connect it again") });
+    // The system may start it once more, at the next reboot. It has nothing to do then, and that is no failure.
+    expect(await m.command("service").end()).toMatchObject({ code: 0, text: expect.stringContaining("Connect it again") });
+    // The old code is good for nothing any more, and a new one is.
+    expect((await m.start("link", code).end()).text).toContain("This code is wrong or too old");
+    expect((await m.start("link", await l.code()).end()).text).toContain("Done.");
+  }, 30_000);
+
+  test("says at once that it was disconnected while it was stopped", async () => {
+    const l = await ready();
+    const m = await machine(l.lines, l.url);
+    await m.start("link", await l.code()).end();
+    await m.command("stop").end();
+    const { machine: x } = await l.marco.account();
+    await l.marco.call("POST", "/api/box/disconnect", { since: x?.since });
+    const from = Date.now();
+    expect(await m.command("start").end()).toMatchObject({ code: 1, text: expect.stringContaining("Connect it again") });
+    expect(Date.now() - from).toBeLessThan(10_000);
+  }, 30_000);
 
   test("asks again when it's refused and Lines doesn't say that it's over", async () => {
     const l = await ready();
@@ -241,25 +408,38 @@ describe("a machine", () => {
     const { start, file, home } = await machine(l.lines, url);
     mkdirSync(join(home, ".lines-box"));
     writeFileSync(file, JSON.stringify({ url, token: "nobodys", login: "marco", org: "Acme", code: "X" }));
-    const { code, text } = await start().end();
+    const { code, text } = await start("run").end();
     expect([code, asked, text.match(/Lines answered 401 \(next try in \ds\)/g)?.length]).toEqual([1, 2, 1]);
     expect(text).toContain("Lines doesn't know this machine any more");
   });
 
+  test("says when Lines can't be asked for work, and goes on trying", async () => {
+    const l = await ready();
+    let up = true;
+    const fetch = (req: Request) => (up || req.url.includes("/link") ? l.lines.handle(req) : new Response("", { status: 502 }));
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch });
+    ends.push(() => server.stop(true));
+    const m = await machine(l.lines, `http://127.0.0.1:${server.port}`);
+    up = false;
+    const { code, text } = await m.start("link", await l.code()).end();
+    expect([code, text]).toEqual([1, expect.stringContaining("goes on trying, but Lines answered 502")]);
+    expect(await m.command("status").end()).toMatchObject({ code: 1, text: expect.stringContaining("Lines answered 502") });
+    up = true;
+    await until(() => l.person.dispatcher === BOX_VERSION && !!l.person.linked?.at, 20_000);
+  }, 30_000);
+
   test("doesn't take the place of another one without being told to", async () => {
     const l = await ready();
     const [old, other] = [await machine(l.lines, l.url), await machine(l.lines, l.url)];
-    const first = old.start("link", await l.code(), "--name", "old");
-    await until(() => l.person.dispatcher === BOX_VERSION);
+    await old.start("link", await l.code(), "--name", "old").end();
     const code = await l.code();
     const asked = await other.start("link", code).end();
     expect(asked).toEqual({ code: 1, text: "old is connected already. Connect this machine instead? Say so with --replace.\n" });
     expect(l.person.box).toBe("old");
-    const second = other.start("link", code, "--name", "new", "--replace");
-    expect((await first.end()).text).toContain("another one has its place");
-    await second.says("It takes work");
+    expect((await other.start("link", code, "--name", "new", "--replace").end()).text).toContain('Done. Lines calls this machine "new".');
+    await until(() => old.journal().includes("another one has its place"));
     expect(l.person.box).toBe("new");
-  });
+  }, 30_000);
 
   test("says what is wrong, and changes nothing", async () => {
     const l = await ready();
@@ -272,40 +452,39 @@ describe("a machine", () => {
     };
     expect(await said(start("link", "AAAA-AAAA"))).toContain("This code is wrong or too old");
     expect(existsSync(installed)).toBe(false);
-    expect(await said(start())).toContain("This machine isn't connected");
-    expect(await said(start("update"))).toContain("This machine isn't connected");
+    for (const what of ["run", "start", "status", "update"]) expect(await said(start(what))).toContain("This machine isn't connected");
     expect(await said(start("lnk", "x"))).toContain("lines-box link <code>");
+    expect(await said(start("lnk"))).toContain("lines-box link <code>");
     expect(await said(start("--nme"))).toContain("--nme");
+    expect(await said(start.with({ LINES_MCP_PORT: "http" })("link", "AAAA-AAAA"))).toContain("LINES_MCP_PORT is http");
+    expect(await start().end()).toMatchObject({ code: 0, text: expect.stringContaining("lines-box link <code>") });
     for (const text of ["{", "{}", "[]", "5", JSON.stringify({ url: l.url })]) {
       writeFileSync(file, text);
-      expect([text, await said(start())]).toEqual([text, expect.stringContaining("is broken")]);
+      expect([text, await said(start("run"))]).toEqual([text, expect.stringContaining("is broken")]);
     }
     rmSync(file);
     // Somebody else's command stays.
     mkdirSync(join(home, ".local/bin"), { recursive: true });
     writeFileSync(installed, "theirs");
-    const p = start("link", await l.code());
-    await p.says("is something else, so it stays");
+    expect((await start("link", await l.code()).end()).text).toContain("is something else, so it stays");
     expect(readFileSync(installed, "utf8")).toBe("theirs");
-    await p.stop();
     // Nor does it need a command.
     const strict = await machine(l.lines, l.url);
     writeFileSync(join(strict.home, ".local"), "not a folder");
-    const works = strict.start("link", await l.code(), "--replace");
-    await works.says("There is no command lines-box");
-    await works.says("It takes work");
-    await works.stop();
+    const { text } = await strict.start("link", await l.code(), "--replace").end();
+    expect(text).toContain("There is no command lines-box");
+    expect(text).toContain("Done.");
     await l.server.stop(true);
     expect(await said((await machine(l.lines, l.url)).start("link", "AAAA-AAAA"))).toContain("can't be reached");
-  });
+  }, 60_000);
 
   test("is told about a newer version, and takes it with one command", async () => {
     const l = await ready();
-    const { start, command, home, file } = await machine(l.lines, l.url);
+    const m = await machine(l.lines, l.url);
+    const { start, command, home, file } = m;
     const code = await l.code();
-    const p = start("link", code);
-    await until(() => l.person.dispatcher === BOX_VERSION);
-    await p.stop();
+    await start("link", code).end();
+    expect((await command("stop").end()).code).toBe(0);
     const { token } = JSON.parse(readFileSync(file, "utf8")) as { token: string };
     const poll = (v: number) =>
       l.lines.handle(
@@ -320,22 +499,26 @@ describe("a machine", () => {
     const there = join(home, ".lines-box/app/lines-box.js");
     writeFileSync(there, `${program}\n// The one before.`);
     expect((await command("update").end()).text).toContain(`This is version ${BOX_VERSION}`);
-    expect((await start("update").end()).code).toBe(0);
+    // It works right after.
+    expect(await start("update").end()).toMatchObject({ code: 0, text: expect.stringContaining("Done.") });
+    expect((await l.marco.world()).dispatcher.update).toBe(null);
     expect(readFileSync(there, "utf8")).toBe(program);
+    // The first one doesn't answer anybody, so nobody knows whether it still works.
+    writeFileSync(join(home, ".lines-box/app/package.json"), JSON.stringify({ version: "6.0.0", type: "module" }));
+    expect((await start("update").end()).text).toContain("! lines-box 6 may still work in a terminal. Stop it there with Ctrl+C");
     // A command from before the update doesn't undo it.
-    writeFileSync(join(home, ".lines-box/app/package.json"), JSON.stringify({ version: `${BOX_VERSION + 1}.0.0` }));
-    writeFileSync(there, "the next one");
-    const old = start("link", code);
-    await old.says(`lines-box ${BOX_VERSION + 1} is here already`);
-    await old.says("It takes work");
-    await old.stop();
+    writeFileSync(join(home, ".lines-box/app/package.json"), JSON.stringify({ version: `${BOX_VERSION + 1}.0.0`, type: "module" }));
+    writeFileSync(there, `${program}\n// The next one.`);
+    const { text } = await start("link", code).end();
+    expect(text).toContain(`lines-box ${BOX_VERSION + 1} is here already`);
+    expect(text).toContain("Done.");
     expect((await start("update").end()).code).toBe(1);
-    expect(readFileSync(there, "utf8")).toBe("the next one");
+    expect(readFileSync(there, "utf8")).toEndWith("// The next one.");
     // One from another Lines isn't for this machine.
     const { start: theirs } = await machine(l.lines, "https://other.example.org", home);
     expect((await theirs("update").end()).text).toContain("https://other.example.org");
     expect((await theirs("link", "AAAA-AAAA").end()).text).toContain(`This machine works for ${l.url}`);
-  });
+  }, 60_000);
 });
 
 /** How often this person's machine has asked for work. */

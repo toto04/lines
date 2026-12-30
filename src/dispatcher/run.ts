@@ -4,6 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { BOX_VERSION } from "../shared/box.ts";
 import { Dispatcher, type Lines, Unreachable } from "./dispatch.ts";
 import { GitHub } from "./github.ts";
+import type { Now } from "./now.ts";
 import { relay } from "./relay.ts";
 import { exec, T3 } from "./t3.ts";
 
@@ -25,6 +26,8 @@ export interface Way {
   mcp?: number;
   /** The token came with a code, so nobody can put it right in the settings: `run` ends once Lines doesn't know it. */
   linked?: boolean;
+  /** Hears how it goes, each time that changes. */
+  tell?: (news: Pick<Now, "name" | "trouble" | "mcp">) => void;
 }
 
 export async function run(way: Way): Promise<never> {
@@ -56,11 +59,13 @@ export async function run(way: Way): Promise<never> {
       );
     return (await res.json()) as T;
   }
+  /** The first answer comes at once, so that whoever has just started it knows that it works. */
+  let first = way.linked;
   const lines: Lines = {
     // Lines keeps back what a version can't do yet: 2 can wake agents and ask for reviews, 3 can assign and settle. 4 checks
     // the PR head for automatic review requests. 5 says when it begins something, so Lines doesn't have to guess what
     // happened to it. 6 is the first that people get from their Lines.
-    poll: () => api(`poll?v=${BOX_VERSION}&${called}`),
+    poll: () => api(`poll?v=${BOX_VERSION}&${called}${first ? "&first=1" : ""}`),
     attempt: async (id, asks, previous, observed) => (await api<{ go: boolean }>("attempt", { id, asks, previous, ...observed })).go,
     unclear: async (id, how) => void (await api("sent", { id, unclear: how })),
     update: async (u) => void (await api("update", u)),
@@ -74,15 +79,32 @@ export async function run(way: Way): Promise<never> {
   }
   console.log(`Dispatcher: ${way.url} → T3 Code`);
   const mcp = way.mcp;
-  const local =
-    mcp !== undefined
-      ? relay(`${way.url}/mcp`, headers).listen(mcp, "127.0.0.1", () => console.log(`MCP: http://127.0.0.1:${mcp}/mcp`))
-      : null;
+  const local = mcp === undefined ? null : relay(`${way.url}/mcp`, headers);
+  const listen = () => local?.listen(mcp, "127.0.0.1");
+  local?.on("listening", () => {
+    console.log(`MCP: http://127.0.0.1:${mcp}/mcp`);
+    way.tell?.({ mcp: undefined });
+  });
+  let taken = false;
+  local?.on("error", (e) => {
+    if (!way.linked) throw e;
+    // Jobs don't need it. Whatever has the port may go.
+    if (!taken) console.error(`Agents here can't reach Lines: ${e.message}. Trying again every 30s`);
+    taken = true;
+    way.tell?.({ mcp: e.message });
+    setTimeout(listen, 30_000).unref();
+  });
+  listen();
   let looked = 0;
   let wait = 0;
   for (;;) {
     try {
-      const { jobs, watch, org } = await lines.poll();
+      const { jobs, watch, org, name } = await lines.poll().catch((e: Error) => {
+        way.tell?.({ trouble: e.message });
+        throw e;
+      });
+      first = false;
+      way.tell?.({ name: name ?? host(), trouble: undefined });
       // Another organization means another database, and what is remembered about jobs from the last one is worth nothing there.
       if (!now || (org && now.org.toLowerCase() !== org.toLowerCase())) {
         if (!org)

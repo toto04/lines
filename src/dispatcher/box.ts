@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * `lines-box`: the dispatcher as people get it from their own Lines, as one file of JavaScript (`src/server/box-file.ts`). It
- * links this machine with a code, puts itself into a folder of its own, and works from there.
+ * links this machine with a code, puts itself into a folder of its own, and works from there in the background.
  *
  * Runs on plain Node: no dependencies, and only syntax Node can strip.
  */
@@ -15,16 +15,23 @@ import {
   readlinkSync,
   realpathSync,
   renameSync,
+  statSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { createInterface } from "node:readline/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { BOX_VERSION } from "../shared/box.ts";
+import { agents, type Check, repos, signedIn, t3Runs } from "./checks.ts";
+import { claim, type Now, working } from "./now.ts";
 import { Gone, host, run } from "./run.ts";
+import { asInBackground, environment, launchd, node, type Service, systemd, withT3 } from "./service.ts";
+import { exec, T3, unattended } from "./t3.ts";
 
 const HOME = join(homedir(), ".lines-box");
 /** With the token in it, so it's only for this user. */
@@ -35,19 +42,29 @@ const FILES = ["package.json", "lines-box.js"];
 const BIN = join(homedir(), ".local", "bin");
 const COMMAND = join(BIN, "lines-box");
 
+/** The one that works answers here. */
+const NOW = join(HOME, "now");
+/** The code of a link that Lines doesn't know any more. Not in `link.json`: somebody may be writing a new one right then. */
+const OVER = join(HOME, "over");
+/** Only on macOS. On Linux the system keeps it. */
+const LOG = join(HOME, "log");
+
 /** For the MCP server, if nobody has another idea. */
 const PORT = 4870;
 
 const HELP = `lines-box ${BOX_VERSION}: gives your agents on this machine what you send them from Lines.
 
-  lines-box              work, until you stop it
   lines-box link <code>  connect this machine. Lines shows the code under "Agents"
     --name <name>        what Lines calls it, if not ${host()}
     --replace            take the place of the machine you have, without asking
+  lines-box status       check that everything is in place
+  lines-box start        check, then work in the background, also after a reboot
+  lines-box stop         don't, until the next start
+  lines-box run          work in this terminal instead
   lines-box update       put the version you have just downloaded in place of the one here
 
-  LINES_MCP_PORT=${PORT}    in the environment: agents here can report to Lines and ask you there. Claude Code and Codex
-                         have to know http://127.0.0.1:${PORT}/mcp as an MCP server`;
+  Agents here report to Lines and ask you there through http://127.0.0.1:${PORT}/mcp. For another port, set LINES_MCP_PORT
+  when you start it.`;
 
 interface Link {
   url: string;
@@ -57,10 +74,14 @@ interface Link {
   org: string;
   /** The one it was linked with, which is good for nothing any more. The same command again goes on from there. */
   code: string;
+  /** For the MCP server. The agents here know it, so it stays until somebody asks for another. */
+  port?: number;
 }
 
 /** Said without a stack: it's for whoever typed the command. */
 class Stop extends Error {}
+/** This machine's place in Lines is gone, so there is nothing to try again. */
+class Over extends Stop {}
 const say = (text: string) => console.log(text);
 const done = (text: string) => say(`✓ ${text}`);
 const plain = (code: string) => code.toUpperCase().replace(/[^A-Z\d]/g, "");
@@ -94,6 +115,20 @@ function saved(): Link | null {
   return link as Link | null;
 }
 
+const save = (way: Link | null) => put(LINK, (to) => writeFileSync(to, JSON.stringify(way), { mode: 0o600 }));
+
+/** Whether Lines has said that it doesn't know this link any more. */
+const over = (way: Link) => existsSync(OVER) && readFileSync(OVER, "utf8") === way.code;
+const OVER_SAID =
+  'Lines doesn\'t know this machine any more: it was disconnected, or another one has its place. Connect it again under "Agents".';
+/** The link that this machine works with. */
+function linked(): Link {
+  const way = saved();
+  if (!way) throw new Stop('This machine isn\'t connected. Lines shows the command for that under "Agents".');
+  if (over(way)) throw new Stop(OVER_SAID);
+  return way;
+}
+
 /** Whole or not at all, also when the machine goes off in the middle. */
 function put(file: string, write: (to: string) => void) {
   const next = `${file}.new`;
@@ -110,16 +145,19 @@ function installed(): number {
   }
 }
 
-/** Puts this copy into its own folder, and `lines-box` where commands are. */
+/** Puts this copy into its own folder, and `lines-box` where commands are. Says only what isn't as expected. */
 function install() {
   mkdirSync(APP, { recursive: true, mode: 0o700 });
   // An old command that somebody runs again doesn't undo an update.
-  const newer = installed() > BOX_VERSION;
-  if (newer) say(`! lines-box ${installed()} is here already, so it stays. This is ${BOX_VERSION}.`);
+  const had = installed();
+  const newer = had > BOX_VERSION;
+  if (newer) say(`! lines-box ${had} is here already, so it stays. This is ${BOX_VERSION}.`);
   else if (!settled()) {
     for (const f of FILES) put(join(APP, f), (to) => copyFileSync(join(here, f), to));
     chmodSync(join(APP, "lines-box.js"), 0o755);
   }
+  // The first one works in a terminal, and nothing can ask it whether it still does.
+  if (had > 0 && had < 7) say(`! lines-box ${had} may still work in a terminal. Stop it there with Ctrl+C, or there are two.`);
   const target = join(APP, "lines-box.js");
   try {
     mkdirSync(BIN, { recursive: true });
@@ -131,9 +169,7 @@ function install() {
     // It works without the command, too.
     return say(`! There is no command lines-box: ${(e as Error).message}. Start it with ${target}`);
   }
-  if (newer) return;
-  if ((process.env.PATH ?? "").split(delimiter).includes(BIN)) done(`lines-box ${BOX_VERSION} is here, as the command lines-box`);
-  else done(`lines-box ${BOX_VERSION} is here. Its folder isn't in your PATH, so start it with ${COMMAND}`);
+  if (!(process.env.PATH ?? "").split(delimiter).includes(BIN)) say(`! ${BIN} isn't in your PATH, so the command lines-box is ${COMMAND}`);
 }
 
 async function sure(question: string, flag: string): Promise<boolean> {
@@ -151,7 +187,7 @@ async function sure(question: string, flag: string): Promise<boolean> {
 async function link(code: string, o: { name?: string; replace?: boolean }) {
   const url = origin();
   const was = saved();
-  if (was?.url === url && was.code === plain(code)) return was;
+  if (was?.url === url && was.code === plain(code) && !over(was)) return was;
   if (
     was &&
     was.url !== url &&
@@ -161,7 +197,7 @@ async function link(code: string, o: { name?: string; replace?: boolean }) {
     throw new Stop("Nothing has changed.");
   // A code is good for one token. So it isn't used before there is a place for that.
   mkdirSync(HOME, { recursive: true, mode: 0o700 });
-  put(LINK, (to) => writeFileSync(to, JSON.stringify(was), { mode: 0o600 }));
+  save(was);
 
   const ask = async (replace: boolean) => {
     const res = await fetch(`${url}/api/box/link`, {
@@ -183,22 +219,146 @@ async function link(code: string, o: { name?: string; replace?: boolean }) {
   }
   if (status !== 201 || !said.token) throw new Stop(said.error ?? `${url} answered ${status}.`);
   const { token, login = "", org = "" } = said;
-  const now: Link = { url, token, login, org, code: plain(code) };
-  put(LINK, (to) => writeFileSync(to, JSON.stringify(now), { mode: 0o600 }));
+  const now: Link = { url, token, login, org, code: plain(code), port: was?.port };
+  save(now);
   return now;
 }
 
+/** The port that this terminal asks for. */
+const asked = process.env.LINES_MCP_PORT;
+const port = (way?: Link) => {
+  const n = Number(asked || way?.port || PORT);
+  if (!Number.isInteger(n) || n < 1 || n > 65535) throw new Stop(`LINES_MCP_PORT is ${asked}, which isn't a port.`);
+  return n;
+};
+/** What looks after `lines-box` here, or null if nothing can. */
+const service = async (): Promise<Service | null> => {
+  const place = { command: [node(), join(APP, "lines-box.js"), "service"] };
+  return process.platform === "darwin" ? launchd({ ...place, log: LOG }) : systemd(place);
+};
+
+const MARK = { yes: "✓", but: "!", no: "✗" };
+const show = (c: Check) => say(`${MARK[c.is]} ${c.text}`);
+/** Shows what this machine has and what it lacks. False: it can't work like this. */
+async function check(way: Link, tell: boolean): Promise<boolean> {
+  const t3 = new T3({ org: way.org });
+  const runs = await t3Runs(t3);
+  show(runs);
+  const me = await signedIn(exec, way.login, signIn);
+  show(me);
+  if (runs.is === "yes") (await repos(unattended, t3, way.org)).forEach(show);
+  (await agents(exec, `http://127.0.0.1:${port(way)}/mcp`, tell)).forEach(show);
+  return runs.is === "yes" && me.is === "yes";
+}
+
+/** Until Lines doesn't know this machine any more. */
 async function work(way: Link) {
-  const port = process.env.LINES_MCP_PORT;
-  if (!port)
-    say(
-      `! Agents here can't report to Lines or ask you there yet. For that, give Claude Code and Codex the MCP server http://127.0.0.1:${PORT}/mcp, and start lines-box with LINES_MCP_PORT=${PORT}`,
-    );
-  await run({ url: way.url, token: way.token, linked: true, mcp: port ? Number(port) : undefined }).catch((e) => {
-    if (e instanceof Gone)
-      throw new Stop(`${e.message}: it was disconnected, or another one has its place. Connect it again under "Agents".`);
-    throw e;
+  const now: Now = { pid: process.pid, version: BOX_VERSION };
+  if (!(await claim(NOW, now)))
+    throw new Stop("lines-box works here already. `lines-box status` says how it goes, and `lines-box stop` stops it.");
+  await run({ url: way.url, token: way.token, linked: true, mcp: port(way), tell: (news) => Object.assign(now, news) }).catch((e) => {
+    if (!(e instanceof Gone)) throw e;
+    writeFileSync(OVER, way.code, { mode: 0o600 });
+    throw new Over(OVER_SAID);
   });
+}
+/** What the system starts. It starts it again whenever it fails, but not when there is nothing left to do. */
+async function serve() {
+  if (process.platform === "darwin") {
+    if ((statSync(LOG, { throwIfNoEntry: false })?.size ?? 0) > 1_000_000) truncateSync(LOG);
+    for (const k of ["log", "error"] as const) {
+      const was = console[k];
+      console[k] = (...a: unknown[]) => was(new Date().toISOString(), ...a);
+    }
+  }
+  const way = saved();
+  if (!way || over(way)) return say(OVER_SAID);
+  await work(way).catch((e) => {
+    if (!(e instanceof Over)) throw e;
+    say(e.message);
+  });
+  process.exit(0);
+}
+
+/** A token in the terminal has to be out of the way: with one, `gh` doesn't sign anybody in. */
+let signIn = "gh auth login";
+/** From here on this process has what the background will have, so what is checked is what works there. */
+async function prepare(): Promise<Service | null> {
+  const s = await service();
+  if (!s) return null;
+  const token = ["GH_TOKEN", "GITHUB_TOKEN"].find((k) => process.env[k]);
+  if (token) {
+    say(`! ${token} is only set in this terminal, so it doesn't count: lines-box works in the background.`);
+    signIn = "env -u GH_TOKEN -u GITHUB_TOKEN gh auth login";
+  }
+  asInBackground(process.env);
+  const agent = await s.agent?.();
+  if (agent) process.env.SSH_AUTH_SOCK = agent;
+  return s;
+}
+/** Checks everything, and lets it work. `again`: what to run once something that was missing is there. */
+async function start(link: Link, s: Service | null, again: string) {
+  const way = { ...link, port: port(link) };
+  if (way.port !== link.port) save(way);
+  if (!(await check(way, true))) throw new Stop(`Then ${again}.`);
+  if (!s) {
+    say("! No systemd looks after your user here, so lines-box can't work in the background. It works as long as this runs.");
+    return work(way);
+  }
+  await s.stop().catch(() => {});
+  if (!(await until(async () => !(await working(NOW)), 10_000)))
+    throw new Stop("lines-box works in another terminal. Stop it there with Ctrl+C, then run: lines-box start");
+  try {
+    await s.start(environment(process.env));
+  } catch (e) {
+    throw new Stop(`✗ It can't work in the background: ${(e as Error).message.trim()}\nIn a terminal it can, with: lines-box run`);
+  }
+  let now: Now | null = null;
+  const heard = await until(async () => {
+    now = await working(NOW);
+    return !!now?.name || !!now?.trouble || over(way);
+  }, 30_000);
+  if (over(way)) throw new Stop(OVER_SAID);
+  const { name, trouble, mcp } = (now ?? {}) as Partial<Now>;
+  if (trouble) throw new Stop(`✗ It works in the background and goes on trying, but ${trouble}`);
+  if (!heard) throw new Stop(`✗ It doesn't come up. This shows why: ${s.log}`);
+  const note = await s.note();
+  if (note) say(`! ${note}`);
+  if (mcp) show(taken(mcp, way));
+  say(`Done. Lines calls this machine "${name}".`);
+}
+const taken = (why: string, way: Link): Check => ({
+  is: "but",
+  text: `Agents here can't reach Lines: ${why}. If something else needs that port, start with another: LINES_MCP_PORT=${port(way) + 1} lines-box start`,
+});
+async function until(is: () => Promise<boolean>, ms: number): Promise<boolean> {
+  for (const late = Date.now() + ms; ; await sleep(200)) {
+    if (await is()) return true;
+    if (Date.now() > late) return false;
+  }
+}
+
+async function status() {
+  const way = linked();
+  const s = await prepare();
+  const fine = await check(way, false);
+  const now = await working(NOW);
+  if (!now)
+    throw new Stop(`✗ lines-box isn't working. Start it with: lines-box start${s?.there() ? `\nThis shows what it said: ${s.log}` : ""}`);
+  if (now.trouble) throw new Stop(`✗ lines-box works and goes on trying, but ${now.trouble}`);
+  if (now.mcp) show(taken(now.mcp, way));
+  const where = s?.there() ? "in the background" : "in a terminal";
+  done(`lines-box ${now.version} works ${where}${now.name ? `. Lines calls this machine "${now.name}"` : ""}`);
+  if (!fine) process.exitCode = 1;
+}
+
+async function stop() {
+  const s = await service();
+  const there = !!s?.there();
+  await s?.stop();
+  if (!(await until(async () => !(await working(NOW)), there ? 10_000 : 0)))
+    throw new Stop("lines-box works in another terminal. Stop it there with Ctrl+C.");
+  say("lines-box doesn't work any more, also not after a reboot. Start it again with: lines-box start");
 }
 
 async function main() {
@@ -213,28 +373,41 @@ async function main() {
   });
   const [what = "", code, ...more] = positionals;
   if (values.version) return say(String(BOX_VERSION));
-  if (values.help) return say(HELP);
+  if (values.help || !what) return say(HELP);
   if (process.platform === "win32") throw new Stop("lines-box runs on macOS and Linux. On Windows, use it inside WSL.");
+  // The folder that this was typed in has settings of its own for some commands, and may be gone tomorrow.
+  process.chdir(homedir());
+  process.env.PATH = withT3(process.env);
   if (what === "link" && code && !more.length) {
+    port();
+    const s = await prepare();
+    // A code is only good once, so what nothing works without comes first.
+    const before = await Promise.all([t3Runs(new T3({ org: "" })), signedIn(exec, undefined, signIn)]);
+    const lacks = before.filter((c) => c.is === "no");
+    if (lacks.length) {
+      lacks.forEach(show);
+      throw new Stop(`Then run the same command again.${saved() ? "" : " Its code is good for ten minutes, and it hasn't been used yet."}`);
+    }
     const way = await link(code, values);
-    done(`This machine works for ${way.login} in ${way.org}`);
     install();
-    say("It takes work from Lines as long as this runs.");
-    return work(way);
+    return start(way, s, "run the same command again");
   }
-  if (what === "update" && !code) {
-    const way = saved();
-    if (!way) throw new Stop('This machine isn\'t connected. Lines shows the command for that under "Agents".');
+  if (code) throw new Stop(HELP);
+  if (what === "status") return status();
+  if (what === "start") return start(linked(), await prepare(), "run: lines-box start");
+  if (what === "stop") return stop();
+  if (what === "run") return work(linked());
+  if (what === "service") return serve();
+  if (what === "update") {
+    const way = linked();
     if (settled()) throw new Stop(`This is version ${BOX_VERSION}. If there is a newer one, "Agents" in Lines shows the command for it.`);
     if (origin() !== way.url) throw new Stop(`This copy is from ${origin()}, and the machine works for ${way.url}.`);
     if (installed() > BOX_VERSION) throw new Stop(`lines-box ${installed()} is here already, and this is ${BOX_VERSION}.`);
     install();
-    return say("If the one before still runs, stop it and start it again.");
+    done(`lines-box ${BOX_VERSION} is here`);
+    return start(way, await prepare(), "run: lines-box start");
   }
-  if (what) throw new Stop(HELP);
-  const way = saved();
-  if (!way) throw new Stop('This machine isn\'t connected. Lines shows the command for that under "Agents".');
-  return work(way);
+  throw new Stop(HELP);
 }
 
 await main().catch((e: Error & { code?: string }) => {

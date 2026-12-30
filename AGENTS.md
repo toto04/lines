@@ -44,6 +44,7 @@ Look at UI changes in dark, light and at 390 px wide before you call them done.
 - Only a clear "no" by GitHub takes somebody's account away. An answer that is missing or incomplete changes nothing.
 - Only a full read removes records. When you change what `fetchAll()` reads, change `missed` there too: it says which stored records should have come back.
 - Raise `BOX_VERSION` in `src/shared/box.ts` with every change in `src/dispatcher` that people should get. It's in the name of the file they download, `npx` never asks for a name it has seen before, and "Agents" tells everybody with a lower one to update.
+- `lines-box` works in the background with what `environment()` in `service.ts` keeps of the terminal, and never with a token from there. What a check needs has to be in it, or the check says yes and the background fails.
 - A job type the running dispatcher doesn't know has to wait for its version (`DISPATCHER` and `DISPATCHER_TIDY` in `person.ts`). The server updates first, the box later, and what the old one can do must go on.
 - No organization, person or machine is named in `src`, except in `src/server/upgrade.ts`. A test looks for them. The page takes them from `World` (`org`, `me`, `box`), and addresses on GitHub come from `Org` in `src/shared/org.ts`.
 - When stored data has to change its form, add a step to the end of `STEPS` in `src/server/upgrade.ts`. Never change one that has been deployed.

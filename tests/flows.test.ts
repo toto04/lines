@@ -694,7 +694,7 @@ describe("threads in T3 Code", () => {
     expect(x.s.first.outbox().map((o) => o.type)).toEqual(["wake"]);
     const heard = x.thread(run).heard.length;
     x.version = 1;
-    expect(await x.lines.poll()).toEqual({ org: "Acme", jobs: [], watch: [] });
+    expect(await x.lines.poll()).toEqual({ org: "Acme", name: "Naydra", jobs: [], watch: [] });
     x.end(k, "MERGED");
     await x.tick();
     expect(x.s.first.getRun(run)).toMatchObject({ state: "reported", follow: null });
@@ -931,7 +931,7 @@ describe("when Naydra and Lines cross", () => {
       x.restart();
       await answer(x);
       x.version = 4;
-      expect(await x.lines.poll()).toEqual({ org: "Acme", jobs: [], watch: [] });
+      expect(await x.lines.poll()).toEqual({ org: "Acme", name: "Naydra", jobs: [], watch: [] });
       x.version = 5;
       for (let i = 0; i < 2; i++) await x.tick(1);
       expect(answers(t)).toHaveLength(1);
