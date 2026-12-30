@@ -41,7 +41,6 @@ const short = (sha: string) => sha.slice(0, 7);
 /** What is new for this agent, one line each. Empty: let it sleep. */
 export function news(m: Model, p: Pull, f: Follow): string[] {
   const out: string[] = [];
-  const me = m.w.me;
   if (f.as === "reviewer") {
     const unread = m.unread(p, f);
     if (unread && p.head) {
@@ -52,8 +51,7 @@ export function news(m: Model, p: Pull, f: Follow): string[] {
           : `You haven't reviewed ${short(p.head)} yet`,
       );
     }
-    for (const t of p.talk)
-      if (t.kind === "thread" && t.from === me && t.last !== me && m.wakes(t, f)) out.push(`${t.last} answered in your thread: ${t.url}`);
+    for (const t of m.answers(p, f)) out.push(`${t.last} answered in your thread: ${t.url}`);
     if (m.askedAgain(p) && !f.asked) out.push(`${p.author} asks for another look`);
     if (f.nudge) out.push("The agent that looks after this pull request has answered. Its comments carry my name");
     return out;

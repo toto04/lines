@@ -643,6 +643,10 @@ export class Model {
     return p.head && p.head !== f.sha && p.head !== seen ? { from: seen ?? f.sha } : null;
   }
 
+  /** The user's own threads with an answer that this reviewing agent hasn't read. */
+  answers = (p: Pull, f: Follow): Talk[] =>
+    p.talk.filter((t) => t.kind === "thread" && t.from === this.w.me && t.last !== this.w.me && this.wakes(t, f));
+
   /** The agents on something, the one that matters most first: it asks, it works, it waits for its machine, it watches. */
   agentsOn(k: Key): Run[] {
     const rank = (r: Run) => (asks(r) ? 0 : r.state === "working" ? 1 : r.state === "watching" ? 3 : 2);
@@ -673,6 +677,7 @@ export class Model {
     if (!f || this.w.dispatcher.old) return null;
     if (n.act === "review") {
       if (this.unread(p, f)) return { on: AGENT, why: "will look at the new commits" };
+      if (this.answers(p, f).length) return { on: AGENT, why: "will read the answer" };
       return this.askedAgain(p) && !f.asked ? { on: AGENT, why: "will look again" } : null;
     }
     if (n.act === "merge") {

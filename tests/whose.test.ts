@@ -201,6 +201,7 @@ describe("what one person has", () => {
   test("never reaches anybody else through a route, and can't be touched through one", async () => {
     const x = two();
     const before = rows(x.s, x.marco);
+    let since: string | null = null;
     /** What Anna sends to each route. With an id of Marco's in it, and then with one that never was: the answers have to agree. */
     const ways: Record<keyof typeof ROUTES, (id: (what: string) => string) => [path: string, o?: Send][]> = {
       "GET /api/widget": () => (["user", "agent", "widget"] as const).map((role) => ["/api/widget", { role }]),
@@ -255,8 +256,10 @@ describe("what one person has", () => {
       "POST /api/box/code": () => [["/api/box/code", { method: "POST" }]],
       // The last one, because without a machine she can't send agents.
       "POST /api/box/disconnect": () => {
-        x.s.tokens.link(x.anna.id);
-        return [["/api/box/disconnect", { body: { since: x.s.tokens.linked(x.anna.id) } }]];
+        // Only once: this is called twice, and linking again in a new millisecond makes what the first call returned out of date.
+        if (!since) x.s.tokens.link(x.anna.id);
+        since ||= x.s.tokens.linked(x.anna.id);
+        return [["/api/box/disconnect", { body: { since } }]];
       },
     };
     expect(Object.keys(ways).sort()).toEqual(Object.keys(ROUTES).sort());
