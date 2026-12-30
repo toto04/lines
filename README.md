@@ -287,7 +287,7 @@ It tells Lines which of those repos it has, every minute, and only you see that.
 
 **The machine has the last word.** It starts agents only in those clones, does no job that it doesn't know, and works for no other organization than the one it was linked for. While `gh` is signed in as somebody else than you, it starts no agent and asks for no review, and Lines tells you.
 
-The page calls the box by its hostname, until you give it a name: `--name` after the code, or `LINES_BOX` for one that runs from a clone.
+The page calls the box by its hostname, until you give it a name: **Rename** on your own page. `--name` after the code does the same from the start, and so does `LINES_BOX` for one that runs from a clone. The name on your page comes before both.
 
 `lines-box` always serves the MCP server for the agents on its machine, and one from a clone does with `LINES_MCP_PORT` set: at `http://127.0.0.1:<port>/mcp`. It adds the credentials itself, so they need only that address. It accepts local agents only, never browsers.
 

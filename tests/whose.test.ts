@@ -164,7 +164,8 @@ function two() {
     ...[`${MARK}-token`, `${MARK} hash`, marco.id, `${MARK} phone`, new Date().toISOString()],
   ]);
   s.db.run("INSERT INTO box_tokens(owner,hash,created) VALUES(?,?,?)", [marco.id, `${MARK} box hash`, new Date().toISOString()]);
-  marco.heard("8", Date.now(), { name: `${MARK} box` });
+  marco.heard("8", Date.now(), { name: `${MARK} host` });
+  marco.rename(`${MARK} box`);
   marco.hasRepos(["web", `${MARK}-repo`]);
   marco.seen(Date.parse("2001-02-03T04:05:06Z"));
   marco.seen();
@@ -179,7 +180,7 @@ function two() {
 }
 /** All rows that belong to somebody. */
 const rows = (s: Store, my: Person) =>
-  [...OWNED, "mine", "boxes", "box_repos", "box_tokens", "sessions", "tokens"]
+  [...OWNED, "mine", "boxes", "box_repos", "box_names", "box_tokens", "sessions", "tokens"]
     .map((t) => s.db.query(`SELECT * FROM ${t} WHERE owner=?`).all(my.id))
     .concat([s.db.query("SELECT * FROM users WHERE id=?").all(my.id)]);
 /** The time that Marco was away counts as private too. */
@@ -257,6 +258,7 @@ describe("what one person has", () => {
         ["open", "answered"].map((i) => [`/api/questions/${id(i)}/answer`, { body: { text: "Yes" } }]),
       "PUT /api/mine": () => [["/api/mine", { method: "PUT", body: { key: "web#1", text: "My words" } }]],
       "POST /api/box/code": () => [["/api/box/code", { method: "POST" }]],
+      "POST /api/box/name": () => [["/api/box/name", { body: { name: "Mine" } }]],
       // The last one, because without a machine she can't send agents.
       "POST /api/box/disconnect": () => {
         // Only once: this is called twice, and linking again in a new millisecond makes what the first call returned out of date.
@@ -364,6 +366,7 @@ describe("what one person has", () => {
     const owned = tables.filter((t) => s.db.query("SELECT 1 FROM pragma_table_info(?) WHERE name='owner'").get(t));
     // A table that loses its owner, or gets one, is a decision.
     expect(owned.sort()).toEqual([
+      "box_names",
       "box_repos",
       "box_tokens",
       "boxes",

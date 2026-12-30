@@ -368,6 +368,39 @@ describe("a machine that is disconnected", () => {
     expect((await l.box(token)).status).toBe(401);
   });
 
+  test("is called what its owner likes, until another one takes its place", async () => {
+    const l = await ready();
+    const rename = async (name: string) => (await l.marco.call("POST", "/api/box/name", { name })).status;
+    const called = async () => [(await l.marco.account()).machine?.name, (await l.marco.world()).box];
+    expect(await rename("Desk")).toBe(404);
+
+    const { token } = await l.link(await l.code(l.marco));
+    expect(await rename(" The big one ")).toBe(200);
+    expect(await called()).toEqual(["The big one", "The big one"]);
+    for (const bad of ["<b>", "-", "x".repeat(41)]) expect([bad, await rename(bad)]).toEqual([bad, 409]);
+    // Whatever it calls itself doesn't matter now, and it hears its name.
+    await l.go(l.marco);
+    for (const own of ["host=naydra", "name=Mine"])
+      expect((await l.box(token, "GET", `/api/dispatch/poll?v=${BOX_VERSION}&${own}`)).data).toMatchObject({ name: "The big one" });
+    expect(await called()).toEqual(["The big one", "The big one"]);
+    // Nobody else's machine has it.
+    expect(l.as("anna").box).toBe("your machine");
+    expect(await rename("")).toBe(200);
+    expect(await called()).toEqual(["Mine", "Mine"]);
+
+    // The same machine, linked again, keeps its name. Another one doesn't get it.
+    await rename("The big one");
+    await l.link(await l.code(l.marco), { name: "Mine", replace: true });
+    expect(await called()).toEqual(["The big one", "The big one"]);
+    await l.link(await l.code(l.marco), { name: "laptop", replace: true });
+    expect(await called()).toEqual(["laptop", "laptop"]);
+
+    await rename("Old");
+    expect(await l.disconnect(l.marco)).toBe(200);
+    await l.link(await l.code(l.marco), { name: "laptop" });
+    expect(await called()).toEqual(["laptop", "laptop"]);
+  });
+
   test("is what leaving does, and coming back doesn't bring it back", async () => {
     const l = await ready();
     const { token } = await l.link(await l.code(l.marco));

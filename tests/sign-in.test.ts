@@ -537,6 +537,7 @@ describe("whoever isn't in the organization any more", () => {
     dispatcher(l.store, "5", his);
     dispatcher(l.store, "5", anna);
     his.hasRepos(["web"]);
+    his.rename("Marco’s");
     const run = his.addRun({ kind: "work", on: "web#1", title: "x", brief: "x", state: "working", thread: "th" });
     const task = anna.addTask(todo());
     his.takeTask(task.id);
@@ -545,7 +546,8 @@ describe("whoever isn't in the organization any more", () => {
     await check(l);
     expect((await marco.call("GET", "/api/world")).status).toBe(401);
     expect(his.getRun(run.id).state).toBe("cancelled");
-    for (const t of ["boxes", "box_repos"]) expect(l.store.db.query(`SELECT 1 FROM ${t} WHERE owner=?`).get(his.id)).toBeNull();
+    for (const t of ["boxes", "box_repos", "box_names"])
+      expect(l.store.db.query(`SELECT 1 FROM ${t} WHERE owner=?`).get(his.id)).toBeNull();
     expect((await l.call("POST", "/api/runs", { kind: "work", on: "web#1" })).status).toBe(201);
     // The to-do stays theirs until an admin frees it.
     expect(anna.getTask(task.id).assignee).toBe("marco");
