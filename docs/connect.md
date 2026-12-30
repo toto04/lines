@@ -46,7 +46,7 @@ What the signs in front of a line mean:
 ## What it does on your machine
 
 - **It starts agents in T3 Code** and passes on what you, or Lines for you, write to them. An agent for a repo gets a new worktree and a branch of its own, so the files in your clone stay as they are.
-- **It only starts agents in repos of your organization** that you have cloned and added to T3 Code, never in a fork or in your other projects. A task without a repo gets an empty folder of its own.
+- **It only starts agents in repos of your organization** that you have cloned and added to T3 Code, never in a fork or in your other projects. A task without a repo starts in T3 Code's own scratch folder.
 - **It tells Lines** what the machine is called, which of those repos it has, and how your agents are doing: whether one works, asks or has finished, a link to its thread, and at the end its report or last message. In Lines, only you see that, though whoever controls the server could. Others only read that your agent is on an issue, or that a merge has to wait for it. To-dos that an agent writes down are for everybody.
 - **On GitHub it changes three things itself**, with your account: it asks people for reviews, assigns you the issues that you hand over, and posts CodeRabbit's `review` and `resume` commands.
 - **It only works for you.** Nobody else who uses Lines can send your agents anywhere. While `gh` is signed in as somebody else, it starts no agents and does nothing on GitHub.
