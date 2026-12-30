@@ -17,6 +17,8 @@ export function Machine({ x, look }: { x: NonNullable<AccountInfo["machine"]>; l
   /** It ends what the agents are on, so it takes two taps. */
   const [sure, setSure] = useState(false);
   const [busy, setBusy] = useState(false);
+  /** The name that is being typed. null: none is. */
+  const [draft, setDraft] = useState<string | null>(null);
   const name = x.name ?? MACHINE;
   const disconnect = async () => {
     setBusy(true);
@@ -27,12 +29,52 @@ export function Machine({ x, look }: { x: NonNullable<AccountInfo["machine"]>; l
     setBusy(false);
     setSure(false);
   };
+  const rename = async (to: string) => {
+    setBusy(true);
+    if (await send("box/name", { name: to })) {
+      await look();
+      toast(to ? `Lines calls it ${to} now` : "It has its own name again");
+      setDraft(null);
+    }
+    setBusy(false);
+  };
   return (
     <Section title="Your machine">
       <div className="members glass card">
         <div className="member">
           <div>
-            <b>{atStart(name)}</b>
+            {draft === null ? (
+              <b>{atStart(name)}</b>
+            ) : (
+              <form
+                className="rename"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (draft.trim() === (x.name ?? "")) setDraft(null);
+                  else void rename(draft.trim());
+                }}
+              >
+                <input
+                  // biome-ignore lint/a11y/noAutofocus: it replaces the button that was pressed
+                  autoFocus
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={(e) => e.key === "Escape" && setDraft(null)}
+                  maxLength={40}
+                  autoComplete="off"
+                  placeholder="Empty: what it calls itself"
+                  aria-label="What Lines calls your machine"
+                />
+                <div className="btns">
+                  <button type="button" className="btn" disabled={busy} onClick={() => setDraft(null)}>
+                    Cancel
+                  </button>
+                  <button type="submit" className="btn" disabled={busy}>
+                    Save
+                  </button>
+                </div>
+              </form>
+            )}
             <small>
               {link.on ? "Connected" : x.at ? `Not connected since ${age(x.at, m.now)}` : "It hasn’t asked for work yet"}
               {x.since
@@ -46,8 +88,13 @@ export function Machine({ x, look }: { x: NonNullable<AccountInfo["machine"]>; l
               </small>
             )}
           </div>
-          {(x.since || !connect.way) && (
+          {draft === null && (
             <div className="btns">
+              {!sure && (
+                <button type="button" className="btn" onClick={() => setDraft(x.name ?? "")}>
+                  Rename
+                </button>
+              )}
               {!connect.way && !sure && (
                 <button type="button" className="btn" disabled={connect.busy} onClick={connect.start}>
                   Connect another

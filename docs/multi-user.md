@@ -2,7 +2,7 @@
 
 The plan for taking Lines from one person's dashboard to something any GitHub organization can use. PoliNetwork is the first one, on Nayru until it has proven itself.
 
-Status: [phase 1](#1-no-names-in-the-code) and [phase 2](#2-the-github-app) run. [Phase 3](#3-people) is built, and the second person is still to come. Of [phase 4](#4-boxes), the security review is done, and a machine can be linked and looks after itself. [How it should feel](#how-it-should-feel) is agreed, and everything else follows from it.
+Status: [phase 1](#1-no-names-in-the-code) and [phase 2](#2-the-github-app) run. [Phase 3](#3-people) is built, and the second person is still to come. Of [phase 4](#4-boxes), the security review is done, and a machine can be linked, looks after itself and says which repos it has. Naydra still has to move over. [How it should feel](#how-it-should-feel) is agreed, and everything else follows from it.
 
 ## What Lines is, and isn't
 
@@ -129,7 +129,7 @@ This table is a budget. A new row needs a good reason.
 | Port                        | admin       | `compose.yml`                   | 3000                                            |
 | Automatic reviews           | everybody   | your own page                   | off: an agent reviews when you press the button |
 | Default reviewer            | everybody   | your own page                   | nobody: Lines says that you should ask somebody |
-| The machine's name          | everybody   | "Agents"                        | its hostname                                    |
+| The machine's name          | everybody   | your own page                   | its hostname                                    |
 | Folders to look for repos   | everybody   | `lines-box`                     | the projects that T3 Code knows                 |
 
 What is there today and goes away: `GITHUB_TOKEN`, `LINES_ME`, `LINES_ORG`, `LINES_AUTH=access`, `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`, `LINES_EMAILS`, `LINES_AGENT_TOKEN`, `LINES_WIDGET_TOKEN`, `LINES_WEBHOOK_SECRET`, `LINES_SKIP_REPOS`, and both Access service tokens.
@@ -179,6 +179,7 @@ One SQLite file, as today.
 | `sessions`, `tokens`         | new: hashes only. A token (3.5) belongs to a person and is for a widget or an agent elsewhere                                                   |
 | `box_tokens`                 | new (4.2): the one token of each person's box, only as a hash, and when it was linked                                                           |
 | `boxes`                      | new: owner, name, version, last seen, repos. Takes over `dispatcherAt` and `dispatcherV`                                                        |
+| `box_names`                  | new: what somebody calls their machine, if that isn't what it calls itself                                                                      |
 | `runs`, `questions`, `notes` | get `owner`, and so does the queue for the box (`outbox`)                                                                                       |
 | `mine`                       | key becomes person and item                                                                                                                     |
 | `tasks`                      | `who` becomes `assignee` (a login or nobody) and `asks` ("Direttivo", or nobody). `by`: who wrote it                                            |
@@ -327,7 +328,7 @@ Each step is a pull request of its own again, and Naydra goes on as it is until 
 
 - [x] A code that works once, for ten minutes, and only for a few tries. A machine gets its own token for it.
 - [x] One box per person. A second one asks first, and then the first one's token is over.
-- [x] Your page says which machine is connected, and can disconnect it. Leaving the organization does too.
+- [x] Your page says which machine is connected, and can rename or disconnect it. Leaving the organization does too.
 
 **4.3 `lines-box`.**
 

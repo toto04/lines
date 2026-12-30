@@ -73,6 +73,8 @@ const Body = {
   token: z.object({ kind: z.enum(["widget", "agent"]), name: z.string().trim().min(1).max(60) }),
   /** `replace`: the owner knows that they have a machine already. */
   link: z.object({ code: z.string().max(40), name: z.string().max(300).default(""), replace: z.boolean().default(false) }),
+  /** Empty: what the machine calls itself. */
+  boxName: z.object({ name: z.string().trim().max(300) }),
   /** When the machine was linked, so that it's never another one than the page shows. */
   disconnect: z.object({ since: z.string().max(40) }),
   watch: z.object({ on: z.boolean() }),
@@ -187,6 +189,7 @@ export const ROUTES = {
   "POST /api/tokens": ["user"],
   "POST /api/tokens/:id/revoke": ["user"],
   "POST /api/box/code": ["user"],
+  "POST /api/box/name": ["user"],
   "POST /api/box/disconnect": ["user"],
   "POST /api/members/:id": ["admin"],
   "POST /api/seen": ["user"],
@@ -696,6 +699,10 @@ export function createApp(o: AppOptions) {
       return json({ ok: true });
     },
     "POST /api/box/code": ({ my }) => json({ ...my.linkCode(), version: BOX_VERSION, access: !!o.access } satisfies LinkCode, 201),
+    "POST /api/box/name": async ({ my, req }) => {
+      my.rename((await read(req, Body.boxName)).name);
+      return json({ ok: true });
+    },
     "POST /api/box/disconnect": async ({ my, req }) => {
       my.disconnect((await read(req, Body.disconnect)).since);
       return json({ ok: true });
