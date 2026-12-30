@@ -88,6 +88,8 @@ export const asks = (r: Run) => r.state === "question" || (r.state === "working"
 const isBusy = (r: Run) => ["queued", "working", "question"].includes(r.state);
 /** Runs with an agent behind them. The others are a single step on GitHub. */
 export const hasAgent = (r: Pick<Run, "kind">) => r.kind !== "ask-review" && r.kind !== "rabbit-trigger";
+/** An automatic review that found no way to start, for example because the machine doesn't have the repo. */
+export const neverStarted = (r: Run) => !!r.auto && r.state === "failed" && !r.thread && !r.unsure;
 /** Agents that push to a pull request. */
 const writes = (r: Run) => ["work", "look-after", "rabbit-fix", "custom"].includes(r.kind);
 

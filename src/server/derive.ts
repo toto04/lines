@@ -536,6 +536,7 @@ export function derive(
       lastCommit: commit?.committedDate ?? null,
       branch: r.headRefName ?? "",
       head: r.headRefOid ?? null,
+      fork: !!r.isCrossRepository,
       outside: !!r.isCrossRepository && !known.has(login(r)),
       talk: open ? talk(r, known) : [],
       requested: open ? some(r.reviewRequests).flatMap((q) => q.requestedReviewer?.login ?? []) : [],

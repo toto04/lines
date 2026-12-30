@@ -286,6 +286,8 @@ export class Store {
       this.linkCodes.end(id);
       this.persons.get(id)?.stopAll();
       this.db.query("DELETE FROM boxes WHERE owner=?").run(id);
+      // Nothing may start by itself if they come back one day.
+      this.db.query("DELETE FROM settings WHERE owner=?").run(id);
     });
     this.changed();
   }

@@ -245,7 +245,7 @@ class Sim {
     this.issues.set(k, { parent: "admin#146", ...o });
   }
   addPull(o: Partial<P>, k = `web#${this.n++}`) {
-    this.pulls.set(k, { head: this.commit(), branch: k, updated: now(), reviews: [], threads: [], ...o });
+    this.pulls.set(k, { head: this.commit(), branch: k, created: now(), updated: now(), reviews: [], threads: [], ...o });
     return k;
   }
   private commit = () => `c${String(this.commits++).padStart(39, "0")}`;
@@ -3897,6 +3897,9 @@ function check(x: Sim) {
   }
   for (const r of active)
     if (r.follow && r.pr) expect(active.filter((o) => o.pr === r.pr && o.follow?.as === r.follow?.as)).toHaveLength(1);
+  // A review that starts by itself does so once, until somebody asks again.
+  const by = x.s.first.runs().filter((r) => r.auto === "ready");
+  expect(by.length).toBe(new Set(by.map((r) => r.on)).size);
   // Nobody is asked twice about the same commit.
   expect(x.asked.filter((a, i) => x.asked.indexOf(a) !== i)).toEqual([]);
   // No thread hears the same message twice, whatever got lost on the way.
@@ -4050,6 +4053,7 @@ async function live(seed: number, steps: number) {
       );
       if (k) Object.assign(x.pr(k), { decision: "APPROVED", reviews: [review("me", "APPROVED", x.pr(k).head as string)], updated: now() });
     },
+    reviews: () => x.press("settings", { reviews: r.of(["off", "asked", "team", "team"]) }),
     theyAskAgain: () => {
       const k = r.of([...open("anna"), ...open("bruno")]);
       if (k) Object.assign(x.pr(k), { requested: ["me"], updated: now() });
@@ -4206,6 +4210,104 @@ async function live(seed: number, steps: number) {
 /** `FROM=1000 FLOWS=100 bun test tests/flows` looks further. Several of these can run side by side. */
 const FROM = Number(process.env.FROM ?? 1);
 const SEEDS = Number(process.env.FLOWS ?? 12);
+describe("automatic reviews", () => {
+  const auto = (my: Person) =>
+    my
+      .runs()
+      .filter((r) => r.auto)
+      .map((r) => `${r.on} ${r.auto} ${r.state}`)
+      .reverse();
+
+  test("one is asked, the other wants them all: each gets one review of the same pull request, and later rounds in it", async () => {
+    const x = new Sim();
+    const anna = x.join("anna");
+    const old = x.addPull({ author: "bruno", requested: ["me"] });
+    x.read();
+    await x.press("settings", { reviews: "asked" });
+    await x.press("settings", { reviews: "team" }, true, "anna");
+    await x.tick();
+    expect([auto(x.s.first), auto(anna)]).toEqual([[], []]);
+
+    const k = x.addPull({ author: "bruno" });
+    x.read();
+    expect(auto(anna)).toEqual([]);
+    await x.tick();
+    await x.tick();
+    expect([auto(x.s.first), auto(anna)]).toEqual([[], [`${k} ready working`]]);
+    // Now somebody asks me, on the new one and on the one from before.
+    x.pr(k).requested = ["me"];
+    x.pr(k).updated = now();
+    await x.tick();
+    expect(auto(x.s.first)).toEqual([`${k} asked working`]);
+    // The next read, a dispatcher that starts again and the same choice again change nothing.
+    x.restart();
+    await x.press("settings", { reviews: "asked" });
+    await x.tick();
+    expect([auto(x.s.first).length, auto(anna).length, x.threads.size]).toEqual([1, 1, 2]);
+
+    // It's a review like any other, so a new commit wakes the same thread.
+    const run = x.s.first.activeRuns()[0] as Run;
+    x.pr(k).reviews = [review("me", "CHANGES_REQUESTED", x.pr(k).head as string)];
+    x.pr(k).requested = [];
+    x.report(run.id);
+    await x.tick();
+    x.push(k);
+    await x.tick();
+    await x.tick();
+    expect(x.s.first.getRun(run.id).state).toBe("working");
+    expect(x.thread(run.id).heard).toHaveLength(2);
+    expect([auto(x.s.first).length, x.pr(old).reviews]).toEqual([1, []]);
+  });
+
+  test("a machine that was off catches up with what is still open, three at a time and the oldest first", async () => {
+    const x = new Sim();
+    await x.press("settings", { reviews: "team" });
+    await x.hand("custom", null as never, { brief: "Hello" });
+    await x.tick();
+    x.online = false;
+    const all: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      all.push(x.addPull({ author: i % 2 ? "anna" : "bruno" }));
+      await x.tick(10);
+    }
+    expect(auto(x.s.first)).toEqual([]);
+    x.end(all[0] as string, "MERGED");
+    x.end(all[2] as string, "CLOSED");
+    x.online = true;
+    for (let i = 0; i < 4; i++) await x.tick();
+    const first = [1, 3, 4].map((i) => all[i]);
+    expect(auto(x.s.first)).toEqual(first.map((k) => `${k} ready working`));
+    const done = x.s.first.activeRuns().find((r) => r.on === all[3]) as Run;
+    x.report(done.id);
+    await x.tick();
+    expect(auto(x.s.first).at(-1)).toStartWith(`${all[5]} ready`);
+  });
+
+  test("a repo that isn't on the machine fails once, and goes on after an agent has started there", async () => {
+    const x = new Sim();
+    await x.press("settings", { reviews: "team" });
+    const missing = new Set(["web"]);
+    const poll = x.lines.poll;
+    x.lines.poll = async () => {
+      const got = await poll();
+      for (const j of got.jobs)
+        if (j.type === "launch" && missing.has(j.repo as string)) x.s.first.updateRun(j.run, { state: "failed", error: "Clone it first" });
+      return { ...got, jobs: got.jobs.filter((j) => j.type !== "launch" || !missing.has(j.repo as string)) };
+    };
+    const a = x.addPull({ author: "anna" });
+    const b = x.addPull({ author: "anna" });
+    const c = x.addPull({ author: "anna" }, "app#1");
+    for (let i = 0; i < 5; i++) await x.tick();
+    expect(auto(x.s.first).sort()).toEqual([`${c} ready working`, `${a} ready failed`].sort());
+    missing.clear();
+    await x.tick();
+    expect(auto(x.s.first)).toHaveLength(2);
+    await x.hand("review", a);
+    for (let i = 0; i < 3; i++) await x.tick();
+    expect(auto(x.s.first).at(-1)).toBe(`${b} ready working`);
+  });
+});
+
 test(`nothing is lost, doubled or stuck in ${SEEDS} random lives`, async () => {
   for (let seed = FROM; seed < FROM + SEEDS; seed++) await live(seed, 60);
 }, 60_000);

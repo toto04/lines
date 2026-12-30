@@ -92,6 +92,7 @@ const run = (id: string, o: Partial<Run> = {}): Required<Run> => ({
   link: `https://t3.example/${MARK}`,
   waiting: true,
   pr: "web#2",
+  auto: "asked",
   follow: follow("author", { nudge: `${MARK} nudge`, failed: `${MARK} failed` }),
   summary: `${MARK} summary`,
   links: [{ label: `${MARK} label`, url: `https://example.org/${MARK}` }],
@@ -165,6 +166,10 @@ function two() {
   ]);
   s.db.run("INSERT INTO box_tokens(owner,hash,created) VALUES(?,?,?)", [marco.id, `${MARK} box hash`, new Date().toISOString()]);
   marco.heard("5", Date.now(), { name: `${MARK} box` });
+  marco.chooseReviews("asked");
+  s.db.run("UPDATE settings SET json=json_set(json, '$.marks', json(?)) WHERE owner=?", [
+    ...[JSON.stringify({ "web#2": { asked: `${MARK} asked`, at: `${MARK} at`, over: true } }), marco.id],
+  ]);
   marco.seen(Date.parse("2001-02-03T04:05:06Z"));
   marco.seen();
   // Everybody sees these. Which of Marco's runs they come from is his.
@@ -178,7 +183,7 @@ function two() {
 }
 /** All rows that belong to somebody. */
 const rows = (s: Store, my: Person) =>
-  [...OWNED, "mine", "boxes", "box_tokens", "sessions", "tokens"]
+  [...OWNED, "mine", "boxes", "box_tokens", "sessions", "settings", "tokens"]
     .map((t) => s.db.query(`SELECT * FROM ${t} WHERE owner=?`).all(my.id))
     .concat([s.db.query("SELECT * FROM users WHERE id=?").all(my.id)]);
 /** The time that Marco was away counts as private too. */
@@ -227,6 +232,7 @@ describe("what one person has", () => {
       "POST /api/members/:id": () => [],
       "GET /api/account": () => [["/api/account"]],
       "POST /api/account/sign-out": () => [false, true].map((everywhere) => ["/api/account/sign-out", { body: { everywhere } }]),
+      "POST /api/settings": () => ["asked", "team", "off"].map((reviews) => ["/api/settings", { body: { reviews } }]),
       "POST /api/tokens": () => ["widget", "agent"].map((kind) => ["/api/tokens", { body: { kind, name: "My phone" } }]),
       "POST /api/tokens/:id/revoke": (id) => [[`/api/tokens/${id("token")}/revoke`, { method: "POST" }]],
       "POST /api/seen": () => [["/api/seen", { method: "POST" }]],
@@ -301,6 +307,7 @@ describe("what one person has", () => {
     expect(JSON.parse((await x.hers.ask("/api/account")).text)).toEqual({
       ...{ signOut: true, tokens: [], members: null },
       machine: { name: null, at: expect.any(String), since: null },
+      reviews: "off",
     });
 
     x.s.change(x.marco, x.anna.id, { admin: true });
@@ -360,7 +367,7 @@ describe("what one person has", () => {
     const tables = (s.db.query("SELECT name FROM sqlite_master WHERE type='table'").all() as { name: string }[]).map((t) => t.name);
     const owned = tables.filter((t) => s.db.query("SELECT 1 FROM pragma_table_info(?) WHERE name='owner'").get(t));
     // A table that loses its owner, or gets one, is a decision.
-    expect(owned.sort()).toEqual(["box_tokens", "boxes", "mine", "notes", "outbox", "questions", "runs", "sessions", "tokens"]);
+    expect(owned.sort()).toEqual(["box_tokens", "boxes", "mine", "notes", "outbox", "questions", "runs", "sessions", "settings", "tokens"]);
     // `users` has everybody, and a person only reads their own row. `kv` has the settings and the App's keys.
     expect(tables.filter((t) => !owned.includes(t)).sort()).toEqual(["gh", "kv", "orders", "plans", "tasks", "users"]);
   });

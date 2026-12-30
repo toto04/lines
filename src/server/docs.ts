@@ -76,6 +76,8 @@ export function createTables(db: Database) {
   // One that uses the token in the settings isn't in here.
   db.run("CREATE TABLE IF NOT EXISTS box_tokens(owner TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, created TEXT NOT NULL)");
   db.run("CREATE TABLE IF NOT EXISTS mine(owner TEXT NOT NULL, key TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY(owner, key))");
+  // What somebody has chosen on their own page. Without a row, it's as it was before there was a choice.
+  db.run("CREATE TABLE IF NOT EXISTS settings(owner TEXT NOT NULL, name TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY(owner, name))");
   for (const t of SHARED) db.run(`CREATE TABLE IF NOT EXISTS ${t}(id TEXT PRIMARY KEY, created TEXT NOT NULL, json TEXT NOT NULL)`);
   for (const t of OWNED)
     db.run(`CREATE TABLE IF NOT EXISTS ${t}(id TEXT PRIMARY KEY, owner TEXT NOT NULL, created TEXT NOT NULL, json TEXT NOT NULL)`);

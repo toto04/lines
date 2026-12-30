@@ -9,11 +9,9 @@ import { isActive, type Model, NOTHING_LEFT } from "../shared/logic";
 import { atStart } from "../shared/org";
 import type { Follow, Pull, Review, Run } from "../shared/types";
 import type { Person } from "./person";
+import { MAX_REVIEWS, nextReviews, quietFor, RABBIT_WAIT, reviewing, SETTLE, settled } from "./reviews";
 
 const MIN = 60_000;
-/** People and CodeRabbit write several comments in a row, and commits come in groups. One round for all of them. */
-const SETTLE = 2 * MIN;
-const RABBIT_WAIT = 20 * MIN;
 const ASK_TIMEOUT = 5 * MIN;
 export const MAX_AWAKE = 3;
 export const MAX_ROUNDS = 10;
@@ -30,6 +28,15 @@ export const follow = (as: Follow["as"], o: Partial<Follow> = {}): Follow => ({
   asked: false,
   rounds: 0,
   ...o,
+});
+/** A first review, whoever starts it. It stays with the pull request, except with one from outside. */
+export const reviewOf = (m: Model, p: Pull) => ({
+  kind: "review" as const,
+  on: p.key,
+  title: p.title,
+  brief: m.brief("review", p.key),
+  pr: p.key,
+  follow: p.outside ? null : follow("reviewer", { since: new Date().toISOString(), sha: p.head, asked: m.askedAgain(p) }),
 });
 /** The part of a run that follows a pull request. Reviews follow what they review, everything else what it wrote. */
 export const roleOf = (r: Pick<Run, "kind">): Follow["as"] => (r.kind === "review" ? "reviewer" : "author");
@@ -190,6 +197,8 @@ export function followTick(my: Person, at = Date.now()) {
 
   const active = my.activeRuns();
 
+  // Those that Lines started count too. Without automatic reviews, only `MAX_AWAKE` limits them.
+  const full = () => !!my.reviews && reviewing(my.activeRuns()) >= MAX_REVIEWS;
   let awake = active.filter((r) => r.follow?.rounds && ["queued", "working"].includes(r.state)).length;
   // Oldest first, so that everybody gets a turn.
   for (const r of active.filter((x) => x.state === "watching").sort((a, b) => (a.updated < b.updated ? -1 : 1))) {
@@ -222,8 +231,9 @@ export function followTick(my: Person, at = Date.now()) {
     if ((f.since || f.rounds || f.nudge) && my.sync.at && my.sync.at < r.updated) continue;
     const list = news(m, p, f);
     if (!list.length) continue;
+    if (f.as === "reviewer" && full()) continue;
     // Right after the user asked, there is nothing to wait for.
-    const quiet = at - Math.max(+new Date(p.updated), +new Date(p.lastCommit ?? 0));
+    const quiet = quietFor(p, at);
     if ((f.since || f.rounds) && (quiet < SETTLE || (p.rabbit?.state === "running" && quiet < RABBIT_WAIT))) continue;
     if (f.rounds >= MAX_ROUNDS) {
       my.updateRun(r.id, {
@@ -253,8 +263,24 @@ export function followTick(my: Person, at = Date.now()) {
     );
     awake++;
   }
+  reviewTick(my, at);
   againTick(my, at);
   settleTick(my);
+}
+
+/** Automatic reviews, for whoever wants them. A round that an agent has to finish goes before a new one. */
+function reviewTick(my: Person, at: number) {
+  const was = my.reviews;
+  if (!was) return;
+  const m = my.model();
+  const { setting, starts } = nextReviews(m, was, my.runs(), at);
+  my.startReviews(
+    setting,
+    starts.flatMap(({ on, why }) => {
+      const p = m.pull(on);
+      return p ? { ...reviewOf(m, p), auto: why } : [];
+    }),
+  );
 }
 
 /** An agent has made the changes a reviewer asked for. GitHub doesn't tell them, so Lines asks them to look again. */
@@ -291,10 +317,8 @@ function canAskAgain(m: Model, p: Pull, v: Review, at: number, job?: Run): boole
   // What the agent did last has to be in the copy of GitHub, and nothing may be left that wakes it again.
   if (!r || !m.w.sync.at || m.w.sync.at < r.updated || (r.follow && news(m, p, r.follow).length)) return false;
   if (m.agentsOn(p.key).some((x) => x.pr === p.key && ["queued", "working", "question"].includes(x.state))) return false;
-  // Checks and CodeRabbit may still find something, and then the agent has another round.
-  const quiet = at - Math.max(+new Date(p.updated), +new Date(p.lastCommit ?? 0));
-  const pending = p.checks === "PENDING" || p.rabbit?.state === "running";
-  return quiet >= (pending ? RABBIT_WAIT : SETTLE);
+  // If checks or CodeRabbit find something, the agent has another round.
+  return settled(p, at);
 }
 
 /**

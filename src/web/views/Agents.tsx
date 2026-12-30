@@ -2,7 +2,7 @@ import { motion } from "motion/react";
 import type { MouseEvent, Ref } from "react";
 import { flushSync } from "react-dom";
 import { boxCommand } from "../../shared/box";
-import { age, connected, isActive, type Model, refText } from "../../shared/logic";
+import { age, connected, isActive, type Model, neverStarted, refText } from "../../shared/logic";
 import { atStart } from "../../shared/org";
 import type { Action, Run } from "../../shared/types";
 import { select, send, set, useModel, useUI } from "../state";
@@ -108,6 +108,13 @@ export function RunCard({ r, plain, ref }: { r: Run; plain?: boolean; ref?: Ref<
         )}
         {r.on && r.on !== r.pr && <Chain k={r.on} />}
         {r.pr && <PullLine m={m} k={r.pr} />}
+        {r.auto && (
+          <p className="soft">
+            {r.auto === "asked"
+              ? "Lines started this, because your review was requested."
+              : `Lines started this, because ${m.pull(r.pr ?? "")?.author ?? "somebody"}’s pull request was ready.`}
+          </p>
+        )}
         {r.state === "watching" && (
           <p className="soft watch">
             <Icon n="review" />
@@ -130,6 +137,11 @@ export function RunCard({ r, plain, ref }: { r: Run; plain?: boolean; ref?: Ref<
         {q && <Md className="note ask" text={q.text} />}
         {!q && r.summary && r.state !== "failed" && <Md className={cx("note", !plain && "clamp")} text={r.summary} />}
         {r.error && <p className="note warn">{r.error}</p>}
+        {neverStarted(r) && r.on && (
+          <p className="soft">
+            Lines starts no other review in {r.on.split("#")[0]} by itself until an agent has started there or you link another machine.
+          </p>
+        )}
         {!q && !r.summary && !r.error && lately && <Md className="note" text={lately.text} />}
         {(r.link || links.length > 0) && (
           <div className="btns">

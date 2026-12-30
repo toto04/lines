@@ -66,6 +66,7 @@ export function pull(
     head: string;
     fork: boolean;
     checks: string;
+    created: string;
     updated: string;
     committed: string;
     merged: string;
@@ -99,7 +100,7 @@ export function pull(
     id: k,
     ...ref(k),
     title: o.title ?? `feat: pull ${k}`,
-    createdAt: day(3),
+    createdAt: o.created ?? day(3),
     updatedAt: o.updated ?? day(1),
     closedAt: done || o.state === "CLOSED" ? day(1) : null,
     mergedAt: done ? (o.merged ?? day(1)) : null,
