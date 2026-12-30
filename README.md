@@ -248,7 +248,7 @@ Lines then reads GitHub for about a minute, and you're on "Now", as the first ad
 On the machine where T3 Code runs and `gh` is signed in with your account, run the command that "Agents" shows under **Connect a machine**. It needs Node 22 or newer, on macOS or Linux:
 
 ```sh
-npx --allow-remote=root https://lines.example.org/box-7.tgz link K7QF-29XM
+npx --allow-remote=root https://lines.example.org/box-8.tgz link K7QF-29XM
 ```
 
 It downloads `lines-box` from your Lines (nothing is on npm, and npm 12 only allows that with `--allow-remote=root`) and gets this machine a token of its own. Then it:
@@ -281,7 +281,11 @@ codex mcp remove lines
 
 This can't get past Cloudflare Access. There, and for the machine with `LINES_AGENT_TOKEN`, the dispatcher starts from a clone of this repo instead. It needs `LINES_URL`, `LINES_AGENT_TOKEN` (the one in the settings, or the box's own), `ACCESS_CLIENT_ID` and `ACCESS_CLIENT_SECRET`, plus a logged-in `gh` and `t3` on the same machine. Start it with `node src/dispatcher/index.ts` (Node 24 or newer) or `bun run dispatcher`. It has no dependencies.
 
-Either way, Lines tells it which organization this is about. It works in the clones that T3 Code knows as projects, in `~/code`, `~/projects`, `~/src`, `~/dev` or `~/repos`, one folder below those, or in `~`. Only a clone whose `origin` is the organization's repo on GitHub counts.
+Either way, Lines tells it which organization this is about. It works in the clones that T3 Code knows as projects, in `~/code`, `~/projects`, `~/src`, `~/dev` or `~/repos`, one folder below those, or in `~`. A clone counts if its `origin` is the organization's repo on GitHub, whatever its folder is called. A fork doesn't.
+
+It tells Lines which of those repos it has, every minute, and only you see that. So the page says before you send an agent when its repo isn't there yet. After you cloned it and added it to T3 Code, there is nothing to link again: Lines sees it within a few minutes.
+
+**The machine has the last word.** It starts agents only in those clones, does no job that it doesn't know, and works for no other organization than the one it was linked for. While `gh` is signed in as somebody else than you, it starts no agent and asks for no review, and Lines tells you.
 
 The page calls the box by its hostname, until you give it a name: `--name` after the code, or `LINES_BOX` for one that runs from a clone.
 

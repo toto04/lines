@@ -256,7 +256,8 @@ async function work(way: Link) {
   const now: Now = { pid: process.pid, version: BOX_VERSION };
   if (!(await claim(NOW, now)))
     throw new Stop("lines-box works here already. `lines-box status` says how it goes, and `lines-box stop` stops it.");
-  await run({ url: way.url, token: way.token, linked: true, mcp: port(way), tell: (news) => Object.assign(now, news) }).catch((e) => {
+  const { url, token, org, login } = way;
+  await run({ url, token, org, login, linked: true, mcp: port(way), tell: (news) => Object.assign(now, news) }).catch((e) => {
     if (!(e instanceof Gone)) throw e;
     writeFileSync(OVER, way.code, { mode: 0o600 });
     throw new Over(OVER_SAID);

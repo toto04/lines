@@ -252,9 +252,11 @@ export function Compose({ c }: { c: Composer }) {
         : c.kind === "work" && c.key && m.issue(c.key)
           ? "Then look after the pull request until it’s merged"
           : null;
-  const cautions = c.key ? m.cautions(c.key) : [];
+  // It goes away by itself once the repo is there, and the text stays.
+  const missing = m.notHere(c.kind, c.key, !follow || stay);
+  const cautions = [...(missing ? [m.toHave(missing)] : []), ...(c.key ? m.cautions(c.key) : [])];
   // Somebody else can be faster while the user still writes. The server would refuse it.
-  const possible = c.key ? m.commands(c.key).includes(c.kind) : m.machine;
+  const possible = !missing && (c.key ? m.commands(c.key).includes(c.kind) : m.machine);
   const issue = c.kind === "work" && c.key ? m.issue(c.key) : undefined;
   const assigns = issue && !issue.assignees.includes(m.w.me) && !link.behind;
   const submit = async (el: Element) => {

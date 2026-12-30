@@ -262,6 +262,25 @@ export class Model {
   get machine() {
     return !this.w.dispatcher.none;
   }
+  /** The run whose agent wrote a pull request. It knows it best, so its thread goes on when somebody has to look after it. */
+  wrote = (p: Key) => this.w.runs.find((r) => r.pr === p && r.thread && r.kind !== "review" && r.state !== "cancelled");
+  /**
+   * The repo that a new agent would need and that isn't on the user's machine. Null if nothing is missing, and as long as the
+   * machine hasn't said what it has. `stay`: whether it stays with the pull request.
+   */
+  notHere(kind: RunKind, k: Key | null, stay = true): string | null {
+    const { repos } = this.w.dispatcher;
+    // The dispatcher does these two itself, on GitHub.
+    if (!repos || !k || kind === "ask-review" || kind === "rabbit-trigger") return null;
+    // The thread of its agent does, unless another machine was linked since.
+    const wrote = kind === "look-after" && stay && this.wrote(k);
+    if (wrote && wrote.created >= (this.w.dispatcher.since ?? "")) return null;
+    const repo = (k.startsWith("task:") ? this.task(k)?.from : k)?.split("#")[0];
+    return repo && !repos.some((r) => r.toLowerCase() === repo.toLowerCase()) ? repo : null;
+  }
+  /** What to do about that. */
+  toHave = (repo: string) =>
+    `${repo} isn’t on ${this.w.box} yet. Clone ${this.w.org}/${repo} there and add the folder as a project in T3 Code. Lines sees it within a few minutes.`;
 
   /** Every open issue that can't finish before this one. */
   behind(k: Key): number {

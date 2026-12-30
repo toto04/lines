@@ -178,20 +178,28 @@ describe("a machine", () => {
     const l = await ready();
     const m = await machine(l.lines, l.url);
     m.clone("code/web", "git@github.com:Acme/web.git");
-    m.clone("code/acme/backend", "https://github.com/acme/backend");
+    // Whatever the folder is called.
+    m.clone("code/acme/api", "https://github.com/acme/backend");
     m.clone("code/fork", "https://github.com/marco/web");
+    m.clone("code/docs", "https://github.com/marco/docs");
+    m.clone("code/site", "https://github.com/acme/site", false);
     const code = await l.code();
     expect(await m.start("link", code.toLowerCase(), "--name", "marco-mbp").end()).toEqual({
       code: 0,
       text: `✓ T3 Code is running
 ✓ gh is signed in as marco, the same account as in Lines
 ✓ 2 repos are ready: backend, web
+! T3 Code doesn't know ${join(m.home, "code/site")} yet. Add each one you want with: t3 project add <folder>
 ✓ Claude Code and Codex can use Lines
 Done. Lines calls this machine "marco-mbp".
 `,
     });
     expect(l.person.dispatcher).toBe(BOX_VERSION);
     expect(await l.marco.world()).toMatchObject({ box: "marco-mbp", dispatcher: { none: false, update: null, at: expect.any(String) } });
+    // The page knows them too, and nobody else's does.
+    const repos = async (who: { world: typeof l.marco.world }) => (await who.world()).dispatcher.repos;
+    await until(() => !!l.person.world().dispatcher.repos);
+    expect([await repos(l.marco), await repos(l)]).toEqual([["backend", "web"], null]);
     // The token is only for this user.
     expect(statSync(m.file).mode & 0o777).toBe(0o600);
     expect(statSync(join(m.home, ".lines-box")).mode & 0o777).toBe(0o700);
@@ -390,6 +398,20 @@ Then run the same command again. Its code is good for ten minutes, and it hasn't
     expect(Date.now() - from).toBeLessThan(10_000);
   }, 30_000);
 
+  test("works for no other organization than the one it was linked for", async () => {
+    const l = await ready();
+    const m = await machine(l.lines, l.url);
+    expect((await m.start("link", await l.code()).end()).code).toBe(0);
+    await m.command("stop").end();
+    writeFileSync(m.file, JSON.stringify({ ...JSON.parse(readFileSync(m.file, "utf8")), org: "Umbrella" }));
+    const run = (await l.marco.call("POST", "/api/runs", { kind: "custom", on: null, brief: "Go" })).data as { id: string };
+    const p = m.command("run");
+    await p.says("Lines is about Acme now, but this machine was linked for Umbrella. Get a new code on your page in Lines");
+    await p.stop();
+    expect(l.person.getRun(run.id).state).toBe("queued");
+    expect(m.calls().filter((c) => c.includes("thread start"))).toEqual([]);
+  }, 30_000);
+
   test("asks again when it's refused and Lines doesn't say that it's over", async () => {
     const l = await ready();
     // What Lines says when its database isn't there yet.
@@ -426,6 +448,24 @@ Then run the same command again. Its code is good for ten minutes, and it hasn't
     expect(await m.command("status").end()).toMatchObject({ code: 1, text: expect.stringContaining("Lines answered 502") });
     up = true;
     await until(() => l.person.dispatcher === BOX_VERSION && !!l.person.linked?.at, 20_000);
+  }, 30_000);
+
+  test("works for a Lines that doesn't want to know its repos yet", async () => {
+    const l = await ready();
+    let asked = 0;
+    const fetch = (req: Request) => {
+      if (!req.url.endsWith("/api/dispatch/repos")) return l.lines.handle(req);
+      asked++;
+      return Response.json({ error: "Not found" }, { status: 404 });
+    };
+    const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch });
+    ends.push(() => server.stop(true));
+    const m = await machine(l.lines, `http://127.0.0.1:${server.port}`);
+    expect((await m.start("link", await l.code()).end()).code).toBe(0);
+    await until(() => asked > 0, 10_000);
+    expect((await l.marco.call("POST", "/api/runs", { kind: "custom", on: null, brief: "Go" })).status).toBe(201);
+    await until(() => m.calls().some((c) => c.includes("thread start")), 10_000);
+    expect(l.person.world().dispatcher.repos).toBeNull();
   }, 30_000);
 
   test("doesn't take the place of another one without being told to", async () => {

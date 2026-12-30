@@ -285,7 +285,7 @@ export class Store {
       this.tokens.revokeAll(id);
       this.linkCodes.end(id);
       this.persons.get(id)?.stopAll();
-      this.db.query("DELETE FROM boxes WHERE owner=?").run(id);
+      for (const t of ["boxes", "box_repos"]) this.db.query(`DELETE FROM ${t} WHERE owner=?`).run(id);
     });
     this.changed();
   }
