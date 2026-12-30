@@ -3075,6 +3075,25 @@ describe("each other's agents", () => {
       await x.tick();
       expect(turn()).toMatchObject({ who: "anna", her: { todo: { verb: "Approve" } } });
     });
+    test("an answer without new commits, which her agent reads", async () => {
+      const { x, anna, k, mine, hers, turn, says } = await reviewed();
+      says("COMMENTED", "One question.");
+      x.pr(k).threads = [{ from: "anna", at: now() }];
+      await x.tick(5);
+      expect(turn().who).toBe("me");
+      Object.assign(x.pr(k), { threads: [{ from: "anna", last: "me", at: now() }], updated: now() });
+      x.report(mine);
+      await x.tick(1);
+      // It waits for two quiet minutes first, and she has nothing to do meanwhile.
+      expect(anna.getRun(hers).state).toBe("watching");
+      expect(turn()).toMatchObject({ who: "anna", her: { wait: { on: "your agent", why: "will read the answer" } } });
+      await x.tick(5);
+      expect(turn().her.wait?.why).toBe("is reviewing it");
+      // It said nothing about the answer, so she has to.
+      x.report(hers, {}, anna);
+      await x.tick();
+      expect(turn().her.todo).toMatchObject({ verb: "Look again", why: expect.stringContaining("answer") });
+    });
     test("new commits after it was shown", async () => {
       const { x, anna, k, hers, turn, says } = await reviewed(false);
       says("COMMENTED");
