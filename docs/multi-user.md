@@ -18,18 +18,18 @@ Three rules decide every question below:
 
 ## Decisions
 
-| Question                         | Answer                                                                                                                           |
-| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Who runs it?                     | Each organization, on its own server. One instance is one GitHub organization                                                    |
-| What do I see of others' agents? | "Marco's agent is on this", since when, and on Marco's own pull request if a merge has to wait for it. No brief, question, report, note or link                                             |
-| Whose are the to-dos?            | Everybody sees them. One person does each, and anybody can take one that nobody has                                              |
-| Private repos?                   | Left out for now. [Kept possible](#keeping-the-door-open)                                                                        |
-| Does the server write to GitHub? | No, as today. Each person's box does, with their own account                                                                     |
-| Whose account do agents use?     | Their owner's own. [No bot and no machine account](#how-agents-work-together)                                                    |
-| Who approves and merges?         | A person, on GitHub. An agent does neither                                                                                       |
-| Where does it run?               | On Nayru, at `lines.tommasomorganti.com`. Maybe on PoliNetwork's cluster later, at [another address](#moving-to-another-address) |
-| Where does the code live?        | `toto04/lines`, for now                                                                                                          |
-| License?                         | None for now, so all rights are reserved                                                                                         |
+| Question                         | Answer                                                                                                                                          |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Who runs it?                     | Each organization, on its own server. One instance is one GitHub organization                                                                   |
+| What do I see of others' agents? | "Marco's agent is on this", since when, and on Marco's own pull request if a merge has to wait for it. No brief, question, report, note or link |
+| Whose are the to-dos?            | Everybody sees them. One person does each, and anybody can take one that nobody has                                                             |
+| Private repos?                   | Left out for now. [Kept possible](#keeping-the-door-open)                                                                                       |
+| Does the server write to GitHub? | No, as today. Each person's box does, with their own account                                                                                    |
+| Whose account do agents use?     | Their owner's own. [No bot and no machine account](#how-agents-work-together)                                                                   |
+| Who approves and merges?         | A person, on GitHub. An agent does neither                                                                                                      |
+| Where does it run?               | On Nayru, at `lines.tommasomorganti.com`. Maybe on PoliNetwork's cluster later, at [another address](#moving-to-another-address)                |
+| Where does the code live?        | `toto04/lines`, for now                                                                                                                         |
+| License?                         | None for now, so all rights are reserved                                                                                                        |
 
 ## How it should feel
 
@@ -195,7 +195,7 @@ One SQLite file, as today.
 
 `src/shared/logic.ts` keeps deciding everything, still for one `me` at a time.
 
-- `World` gets the organization's name, `busy` (whose agent is on what, since when) and the box's name.
+- `World` gets the organization's name, `busy` (whose agent is on what, since when, and if a merge has to wait for it) and the box's name.
 - `order()`, `turn()` and `steps()` stay as they are: the line of merges and to-dos is the same for everybody. Only who has each step differs.
 - To-dos move out of the part of `duties()` that only runs for `me`, so "People" shows them too.
 - One agent works on an issue at a time, whoever sent it. One request for the same reviewer, and one CodeRabbit command, per pull request. Reviews by agents are counted per person.
