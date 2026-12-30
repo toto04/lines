@@ -56,7 +56,7 @@ export async function file(dist: string, path: string): Promise<Response> {
     headers: {
       ...SECURITY,
       "content-type": type,
-      "cache-control": p.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache",
+      "cache-control": found && p.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache",
     },
   });
 }
@@ -96,9 +96,10 @@ export async function answered(req: Request, work: (url: URL) => Promise<Respons
     if (e instanceof Conflict) return json({ error: e.message }, 409);
     if (e instanceof z.ZodError) return json({ error: z.prettifyError(e) }, 400);
     if (e instanceof SyntaxError) return json({ error: "The body isn't valid JSON" }, 400);
-    // Sent more than fits, or gone in the meantime. Strangers shouldn't fill the log with it. Bun has no code for the first.
+    // Sent more than fits, or gone before all of it was here. Strangers shouldn't fill the log with it. Bun has no code for the first.
     if (e instanceof Error && /maxRequestBodySize/.test(e.message)) return json({ error: "That's too much at once" }, 413);
-    if (req.signal.aborted) return json({ error: "The request ended too early" }, 400);
+    // Only that: what breaks after somebody has gone is still a mistake in Lines.
+    if (req.signal.aborted && e instanceof Error && e.name === "AbortError") return json({ error: "The request ended too early" }, 400);
     console.error(e);
     return json({ error: "Something broke in Lines" }, 500);
   }

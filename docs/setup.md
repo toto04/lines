@@ -66,8 +66,8 @@ No T3 Code token is needed. The dispatcher uses the `t3 thread` command as the s
 From then on, every member of the organization can sign in with GitHub, and nobody else. `LINES_EMAILS` stops counting, so look through your to-dos before: the others will see them.
 
 1. Check that `LINES_AGENT_TOKEN` and `LINES_WIDGET_TOKEN` come from `openssl rand -hex 32`. Until now nobody could try to guess them without getting past Cloudflare.
-2. In Portainer, put today's `compose.yml` into the stack. It limits the size of the log.
-3. Take **both** `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` out of the stack, and `LINES_AUTH` if it's there, then **deploy the stack again**. A restart keeps the old values. With only one of them left, Lines doesn't start. Access is still in front, so nobody new gets in yet.
+2. Copy the `logging` block, and only that, from today's `compose.yml` into the service `lines` in the file that the stack is deployed from. It limits the size of the log. Leave the rest of that file as it is: with other volumes Lines would start empty.
+3. Take `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` and `LINES_AUTH` out of wherever they are, the file or the stack's variables, then **deploy the stack again**. A restart keeps the old values. With only some of them gone, Lines may not start. Access is still in front, so nobody new gets in yet.
 4. Ask Lines from the local network, past Cloudflare:
 
    ```sh
@@ -85,4 +85,4 @@ From then on, every member of the organization can sign in with GitHub, and nobo
 
 8. "Agents" should still say that Naydra is connected. It goes on sending the service token, which nobody reads any more. Once it's linked like any other machine, delete that one too.
 
-**To go back**, make the application again (sections 3 and 4, then 1), and put both variables back with its new AUD tag.
+**To go back**, make the application again (sections 3 and 4, then 1), put `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` back with its new AUD tag, and `LINES_AUTH` if it was there, then deploy the stack again.

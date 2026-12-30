@@ -94,6 +94,9 @@ const failed = (what: string, r: { status: number; data: unknown }) =>
  */
 const AT_ONCE = 30;
 const EACH = 3000;
+/** How long Lines leaves GitHub alone when it says no without saying for how long. It doubles each time, up to an hour. */
+const PAUSE = 60_000;
+const LONGEST = 3600_000;
 
 export class GitHubApp {
   private cached: { token: string; until: number } | null = null;
@@ -101,6 +104,7 @@ export class GitHubApp {
   private askedUntil = 0;
   /** GitHub wants to be left alone until then. */
   private quietUntil = 0;
+  private pause = 0;
   constructor(private kv: Kv) {}
 
   get saved(): Saved | null {
@@ -214,6 +218,23 @@ export class GitHubApp {
     this.askedUntil = next;
     return true;
   }
+  /**
+   * GitHub said no to a question from `asked`. It says until when in one of two ways, or not at all:
+   * https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit
+   */
+  private leaveAlone({ headers }: Response, asked: number) {
+    const at = Date.now();
+    const wait = Number(headers.get("retry-after"));
+    const reset = headers.get("x-ratelimit-remaining") === "0" ? Number(headers.get("x-ratelimit-reset")) * 1000 : 0;
+    let until = wait > 0 ? at + wait * 1000 : reset;
+    if (!(until > at)) {
+      // Several were on their way at once. That's one no, not many.
+      if (asked < this.quietUntil) return;
+      this.pause = Math.min(Math.max(this.pause * 2, PAUSE), LONGEST);
+      until = at + this.pause;
+    }
+    this.quietUntil = Math.max(this.quietUntil, until);
+  }
   /** Who came back. Their token is used for this one question and then thrown away. */
   async who(code: string | null, verifier?: string): Promise<Someone> {
     const s = this.need();
@@ -221,6 +242,7 @@ export class GitHubApp {
     // Without a verifier it's somebody who sets Lines up, and no stranger gets that far.
     if (verifier && !this.mayAsk()) throw new Conflict("Too many sign-ins at once. Try again in a minute.");
     let token: string | undefined;
+    const asked = Date.now();
     try {
       const res = await fetch("https://github.com/login/oauth/access_token", {
         method: "POST",
@@ -233,7 +255,8 @@ export class GitHubApp {
         }),
         signal: AbortSignal.timeout(20_000),
       });
-      if (res.status === 403 || res.status === 429) this.quietUntil = Date.now() + (Number(res.headers.get("retry-after")) || 60) * 1000;
+      if (res.status === 403 || res.status === 429) this.leaveAlone(res, asked);
+      else this.pause = 0;
       token = ((await res.json()) as { access_token?: string }).access_token;
     } catch {
       // Said below.
