@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "bun --watch src/server/index.ts",
     "dev:web": "vite",
-    "build": "vite build",
+    "build": "vite build && bun build src/dispatcher/box.ts --target=node --outfile=dist/lines-box.js",
     "start": "bun src/server/index.ts",
     "code": "bun src/server/code.ts",
     "dispatcher": "bun src/dispatcher/index.ts",

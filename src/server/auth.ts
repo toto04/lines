@@ -31,6 +31,8 @@ export class Denied extends Error {
     readonly status: 401 | 403 = 401,
     /** This browser can sign in on Lines' own page. */
     readonly door = false,
+    /** Lines has looked, and this token is good for nothing any more. Every other 401 may be over soon. */
+    readonly revoked = false,
   ) {
     super(message);
   }
@@ -84,7 +86,7 @@ export function createFront(c: FrontConfig, keys?: JWTVerifyGetKey) {
       if (c.widgetToken && same(bearer, c.widgetToken)) return "widget";
       const known = theirs?.(bearer);
       if (known) return known;
-      throw new Denied("Unknown token");
+      throw new Denied("Unknown token", 401, false, !!theirs);
     }
     if (person || linking) return "browser";
     throw new Denied("This service token needs a Lines token too");
@@ -113,7 +115,8 @@ export interface AuthOptions {
 export const createAuth =
   ({ front, door, codes, store }: AuthOptions) =>
   async (req: Request): Promise<Caller> => {
-    const at = await front(req, (token) => store()?.tokens.who(token) ?? null);
+    const known = store();
+    const at = await front(req, known ? (token) => known.tokens.who(token) : undefined);
     if (typeof at === "object") {
       const { kind, owner, still, opened } = at;
       return { role: ({ agent: "mcp", box: "agent", widget: "widget" } as const)[kind], user: owner, still, opened };

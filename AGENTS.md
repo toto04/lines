@@ -1,6 +1,6 @@
 # Lines
 
-The user's overview of an organization's work on GitHub, and their line to their own agents. Members of the organization sign in with GitHub, and one server is about one organization. `docs/multi-user.md` is the plan for a whole team, and the command that connects a machine is still to come (4.3). Read `README.md` for how the parts fit together.
+The user's overview of an organization's work on GitHub, and their line to their own agents. Members of the organization sign in with GitHub, and one server is about one organization. `docs/multi-user.md` is the plan for a whole team. Read `README.md` for how the parts fit together.
 
 The instance that is in use is about PoliNetworkOrg. Its server runs on Nayru, its box is Naydra.
 
@@ -43,6 +43,7 @@ Look at UI changes in dark, light and at 390 px wide before you call them done.
 - Who somebody is comes from their number on GitHub, never from a login that a request or the settings name. A login can belong to somebody else tomorrow.
 - Only a clear "no" by GitHub takes somebody's account away. An answer that is missing or incomplete changes nothing.
 - Only a full read removes records. When you change what `fetchAll()` reads, change `missed` there too: it says which stored records should have come back.
+- Raise `BOX_VERSION` in `src/shared/box.ts` with every change in `src/dispatcher` that people should get. It's in the name of the file they download, `npx` never asks for a name it has seen before, and "Agents" tells everybody with a lower one to update.
 - A job type the running dispatcher doesn't know has to wait for its version (`DISPATCHER` and `DISPATCHER_TIDY` in `person.ts`). The server updates first, the box later, and what the old one can do must go on.
 - No organization, person or machine is named in `src`, except in `src/server/upgrade.ts`. A test looks for them. The page takes them from `World` (`org`, `me`, `box`), and addresses on GitHub come from `Org` in `src/shared/org.ts`.
 - When stored data has to change its form, add a step to the end of `STEPS` in `src/server/upgrade.ts`. Never change one that has been deployed.

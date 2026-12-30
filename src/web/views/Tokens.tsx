@@ -4,7 +4,7 @@ import { useState } from "react";
 import { age } from "../../shared/logic";
 import type { Token, TokenKind } from "../../shared/types";
 import { ask, send, toast, useModel } from "../state";
-import { Flow, flow, Item, Section, Seg } from "../ui/bits";
+import { Copy, Flow, flow, Item, Section, Seg } from "../ui/bits";
 import { Icon } from "../ui/icons";
 
 const KINDS: Record<TokenKind, { name: string; opens: string; where: string }> = {
@@ -42,19 +42,7 @@ export function Tokens({ tokens, look }: { tokens: Token[]; look: () => Promise<
               </p>
               <code>{made.token}</code>
               <div className="btns">
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() =>
-                    void navigator.clipboard.writeText(made.token).then(
-                      () => toast("Token copied"),
-                      () => toast("Copying is blocked here. Select the text instead."),
-                    )
-                  }
-                >
-                  <Icon n="copy" />
-                  Copy
-                </button>
+                <Copy text={made.token} what="Token" />
                 <button type="button" className="btn" onClick={() => setMade(null)}>
                   I have it
                 </button>

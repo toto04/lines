@@ -85,6 +85,8 @@ export function createLines(env: Env, dist: string) {
       hooked: (ids) => syncer.soon(ids),
       look: (root) => syncer.look(root),
       dist,
+      address,
+      access: env.auth === "access",
       webhookSecret: () => [github.saved?.hook ?? "", env.webhookSecret],
       setup,
       status: () => statusOf({ store: s, source, github, token: !!env.githubToken, secret: !!env.webhookSecret }),

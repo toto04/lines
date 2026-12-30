@@ -2,7 +2,7 @@
 
 A GitHub organization's pull requests, issues and plans as a metro network, and a direct line to your own agents.
 
-Everybody in the organization can sign in with GitHub and sees what waits for them. For now, only the first person has agents: the command that connects a machine is still to come. [The plan for a whole team](docs/multi-user.md) says what comes next.
+Everybody in the organization can sign in with GitHub and sees what waits for them. Whoever connects a machine can also send their own agents to work from there. [The plan for a whole team](docs/multi-user.md) says what comes next.
 
 A solid coloured sign is something to do. A ring is a plan, a stop is an issue, a capsule is a pull request, an amber diamond is a to-do outside GitHub.
 
@@ -50,7 +50,7 @@ Lines has a GitHub App of its own (`src/server/github-app.ts`). An owner of the 
 - **Admins** see on their own page who has an account. They can remove somebody, let them back in, make others admins, and free to-dos. They don't get to see what belongs to somebody else, and can't change their own account, so there is always one left. Whoever sets Lines up is the first.
 - **A code from the server** opens the setup and "Status", and nothing else, for when nobody can sign in: `docker compose exec lines bun run code`. Whoever then signs in with that browser is an admin, because they run the server.
 - **A token** is for what can't sign in, and you make it on your own page. One for a widget only reads `/api/widget`, one for an agent elsewhere only reaches the MCP server, and both only get to what is yours. Lines shows it once and keeps a hash (`tokens.ts`). The page says when each was last used and has a button to revoke it, though a tool call that has already begun still finishes. Signing out everywhere doesn't touch them.
-- **The machine with somebody's agents**, their box, gets a token of its own for a code from Lines (`link-codes.ts`). A code works once, for ten minutes, and five wrong tries end it. Everybody has one box: a second one has to say that it replaces the first, whose token is over then. Your page says which machine it is and can disconnect it, which cancels what your agents are on. The button that shows a code comes with the command that needs it, in [step 4.3](docs/multi-user.md#4-boxes).
+- **The machine with somebody's agents**, their box, gets a token of its own for a code from Lines (`link-codes.ts`). A code works once, for ten minutes, and five wrong tries end it. Everybody has one box: a second one has to say that it replaces the first, whose token is over then. Your page says which machine it is and can disconnect it, which cancels what your agents are on. **Connect a machine** on "Agents" shows the command with a code.
 - **The tokens in the settings** (`LINES_AGENT_TOKEN`, `LINES_WIDGET_TOKEN`) belong to the first person: `LINES_ME`, or whoever set Lines up. Once Lines has asked GitHub for that person's number, `LINES_ME` doesn't count any more. The tokens stop working while that person is out, and work again when an admin lets them back in: to end them for good, change them in the settings. Once that person has linked a machine, `LINES_AGENT_TOKEN` gets no work any more and only reaches the MCP server, until they disconnect it.
 
 Cloudflare Access can be in front of all that. Lines then checks its signature on every request (`ACCESS_TEAM_DOMAIN`, `ACCESS_AUD`), and people sign in twice. Lines doesn't need it: whoever isn't signed in only gets the page and the way in, and `tests/open.test.ts` checks that. [The guide](docs/setup.md#7-taking-cloudflare-access-away) says how to take it away.
@@ -242,9 +242,29 @@ Lines then reads GitHub for about a minute, and you're on "Now", as the first ad
 
 ### The box
 
-The dispatcher needs `LINES_URL`, `LINES_AGENT_TOKEN` (the one in the settings, or the box's own), `ACCESS_CLIENT_ID` and `ACCESS_CLIENT_SECRET`, plus a logged-in `gh` and `t3` on the same machine. Start it with `node src/dispatcher/index.ts` (Node 24 or newer) or `bun run dispatcher`. It has no dependencies. Lines tells it which organization this is about. It works in the clones that T3 Code knows as projects, in `~/code`, `~/projects`, `~/src`, `~/dev` or `~/repos`, one folder below those, or in `~`. Only a clone whose `origin` is the organization's repo on GitHub counts.
+On the machine where T3 Code runs and `gh` is signed in with your account, run the command that "Agents" shows under **Connect a machine**. It needs Node 22 or newer, on macOS or Linux:
 
-The page calls the box by its hostname, until you give it a name with `LINES_BOX`.
+```sh
+npx --allow-remote=root https://lines.example.org/box-6.tgz link K7QF-29XM
+```
+
+It downloads `lines-box` from your Lines (nothing is on npm, and npm 12 only allows that with `--allow-remote=root`), gets this machine a token of its own, and keeps both in `~/.lines-box`. Then it works until you stop it. `lines-box` starts it again, from `~/.local/bin`. It doesn't start by itself yet: that comes with [step 4.4](docs/multi-user.md#4-boxes). It never updates itself. "Agents" says when there is a newer one, with the command for it.
+
+**Your agents can't report to Lines or ask you there until they know its MCP server.** They work without it, but a run ends with whatever they said last. Until [step 4.4](docs/multi-user.md#4-boxes) does this for you, tell Claude Code and Codex once, whichever you use, and start `lines-box` with the same port:
+
+```sh
+claude mcp add --scope user --transport http lines http://127.0.0.1:4870/mcp
+codex mcp add lines --url http://127.0.0.1:4870/mcp
+LINES_MCP_PORT=4870 lines-box
+```
+
+**Connect a machine only to a Lines you trust.** Whoever controls the server can write to every agent on it, and those can push code with your account.
+
+This can't get past Cloudflare Access. There, and for the machine with `LINES_AGENT_TOKEN`, the dispatcher starts from a clone of this repo instead. It needs `LINES_URL`, `LINES_AGENT_TOKEN` (the one in the settings, or the box's own), `ACCESS_CLIENT_ID` and `ACCESS_CLIENT_SECRET`, plus a logged-in `gh` and `t3` on the same machine. Start it with `node src/dispatcher/index.ts` (Node 24 or newer) or `bun run dispatcher`. It has no dependencies.
+
+Either way, Lines tells it which organization this is about. It works in the clones that T3 Code knows as projects, in `~/code`, `~/projects`, `~/src`, `~/dev` or `~/repos`, one folder below those, or in `~`. Only a clone whose `origin` is the organization's repo on GitHub counts.
+
+The page calls the box by its hostname, until you give it a name: `--name` after the code, or `LINES_BOX` for one that runs from a clone.
 
 With `LINES_MCP_PORT` set, the dispatcher also serves the MCP server at `http://127.0.0.1:<port>/mcp` and adds the credentials itself, so agents on the same machine need only that address. It accepts local agents only, never browsers.
 
