@@ -329,6 +329,9 @@ function canAskFirst(m: Model, p: Pull, at: number): boolean {
   // While GitHub doesn't answer, everything looks quiet.
   if (!sync || !ready(p) || !settled(p, Math.min(at, +new Date(sync)))) return false;
   const mine = m.w.runs.filter((r) => hasAgent(r) && (r.pr === p.key || r.on === p.key || (!!r.on && !r.pr && p.closes.includes(r.on))));
+  // An agent can name its branch as it likes, and only says at the end which pull request is its own.
+  const maybe = (r: Run) => (r.kind === "work" || r.kind === "custom") && r.state === "working" && !r.pr && r.created <= p.created;
+  if (!mine.some((r) => r.pr === p.key) && m.w.runs.some((r) => maybe(r) && !!r.on && m.repoOf(r.on) === m.repoOf(p.key))) return false;
   return mine.every((r) => {
     if (isActive(r) && r.state !== "watching") return false;
     // What it did last has to be in the copy of GitHub, and nothing may be left that wakes it again.
