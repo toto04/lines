@@ -296,6 +296,8 @@ export class Model {
   }
   /** The run whose agent wrote a pull request. It knows it best, so its thread goes on when somebody has to look after it. */
   wrote = (p: Key) => this.w.runs.find((r) => r.pr === p && r.thread && r.kind !== "review" && r.state !== "cancelled");
+  /** For a to-do, the one of the issue or pull request it comes from. */
+  repoOf = (k: Key) => (k.startsWith("task:") ? this.task(k)?.from : k)?.split("#")[0];
   /**
    * The repo that a new agent would need and that isn't on the user's machine. Null if nothing is missing, and as long as the
    * machine hasn't said what it has. `stay`: whether it stays with the pull request.
@@ -307,7 +309,7 @@ export class Model {
     // The thread of its agent does, unless another machine was linked since.
     const wrote = kind === "look-after" && stay && this.wrote(k);
     if (wrote && wrote.created >= (this.w.dispatcher.since ?? "")) return null;
-    const repo = (k.startsWith("task:") ? this.task(k)?.from : k)?.split("#")[0];
+    const repo = this.repoOf(k);
     return repo && !repos.some((r) => r.toLowerCase() === repo.toLowerCase()) ? repo : null;
   }
   /** The repos where an automatic review would start, if they were on the user's machine. */

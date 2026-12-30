@@ -187,6 +187,58 @@ describe("asks", () => {
   });
 });
 
+describe("an agent whose pull request nobody can tell yet", () => {
+  const agent = (kind: "work" | "custom" | "look-after", on: string | null) => {
+    const r = my.addRun({ kind, on, title: "", brief: "" });
+    return my.updateRun(r.id, { state: "working", thread: `th-${r.id}` });
+  };
+  test("holds back what was opened in that repo since it started, until it's done", () => {
+    for (const kind of ["work", "custom"] as const) {
+      begin();
+      const r = agent(kind, "a#7");
+      look(1);
+      put(`a#${kind.length}`);
+      put(`b#${kind.length}`);
+      look(30);
+      expect(asked()).not.toContain(`a#${kind.length} anna`);
+      expect(asked()).toContain(`b#${kind.length} anna`);
+      my.updateRun(r.id, { state: "reported" });
+      look(1);
+      expect(asked()).toContain(`a#${kind.length} anna`);
+    }
+  });
+  test("holds nothing back while it asks the user something", () => {
+    for (const how of [{ state: "question" }, { waiting: true }] as const) {
+      begin();
+      const r = agent("work", "a#7");
+      const k = `a#${jobs().length + 1}`;
+      look(1);
+      put(k);
+      look(5);
+      expect(asked()).not.toContain(`${k} anna`);
+      my.updateRun(r.id, how);
+      look(1);
+      expect(asked()).toContain(`${k} anna`);
+      my.updateRun(r.id, { state: "reported", waiting: false });
+    }
+  });
+  test("doesn't hold back what it can't have opened", () => {
+    begin();
+    const done = agent("work", "a#7");
+    my.updateRun(done.id, { state: "reported", pr: "a#2" });
+    put("a#1");
+    look(1);
+    // It started later, and the others are on something that is known.
+    agent("work", "a#8");
+    agent("custom", null);
+    agent("look-after", "a#3");
+    look(1);
+    put("a#2");
+    look(30);
+    expect(asked().sort()).toEqual(["a#1 anna", "a#2 anna"]);
+  });
+});
+
 describe("a request that waits", () => {
   test("goes nowhere once it isn't true any more", () => {
     const changes: Record<string, () => void> = {
