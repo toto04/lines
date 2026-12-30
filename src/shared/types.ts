@@ -305,6 +305,8 @@ export interface Busy {
   on: Key;
   who: string;
   since: string;
+  /** Only on a pull request of its owner's: it isn't done there, so nobody should merge it yet. */
+  holds?: true;
 }
 
 export interface World {
