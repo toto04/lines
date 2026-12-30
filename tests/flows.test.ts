@@ -3140,11 +3140,11 @@ describe("each other's agents", () => {
         Object.assign(p, { requested: [], updated: now() });
         x.report(hers, {}, anna);
       };
-      return { x, anna, k, mine, hers, turn, says };
+      return { x, anna, k, mine, hers, duty, turn, says };
     }
     test("nothing found in the first round", async () => {
       for (const agents of [true, false]) {
-        const { x, anna, k, hers, turn, says } = await reviewed(agents);
+        const { x, anna, k, hers, duty, turn, says } = await reviewed(agents);
         expect(turn()).toMatchObject({ who: "anna", her: { wait: { why: "is reviewing it" } } });
         says("COMMENTED");
         await x.tick();
@@ -3159,7 +3159,8 @@ describe("each other's agents", () => {
         Object.assign(x.pr(k), { decision: "APPROVED", reviews: [review("anna", "APPROVED", x.pr(k).head as string)], updated: now() });
         await x.tick();
         expect(anna.getRun(hers)).toMatchObject({ state: "reported", follow: null });
-        expect(turn()).toMatchObject({ who: "me", me: { todo: { verb: "Merge" } } });
+        // From here on it's for either of them.
+        expect([duty(x.s.first).todo?.verb, duty(anna).todo?.verb]).toEqual(["Merge", "Merge"]);
       }
     });
     test("changes asked for and made", async () => {
