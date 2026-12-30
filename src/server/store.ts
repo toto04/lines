@@ -12,6 +12,7 @@ import { createIndexes, createTables, Docs, newId, now, type Shared } from "./do
 import { Sessions } from "./door";
 import { Conflict, NotFound } from "./errors";
 import { type Layout, NO_LAYOUT } from "./layout";
+import { LinkCodes } from "./link-codes";
 import { Person } from "./person";
 import { links, type Raw, rawKey, tidy } from "./raw";
 import { Tokens } from "./tokens";
@@ -99,6 +100,7 @@ export class Store {
   private persons = new Map<string, Person>();
   readonly sessions: Sessions;
   readonly tokens: Tokens;
+  readonly linkCodes = new LinkCodes();
   /** Who may set agents in motion, and can be asked for a review: see `Talk`. */
   private people: string[] = [];
   private derived: (ReturnType<typeof derive> & ReturnType<typeof reviewers> & { tied: Set<Key> }) | null = null;
@@ -281,6 +283,7 @@ export class Store {
       this.db.query("UPDATE users SET out=?, admin=? WHERE id=?").run(out, admin, id);
       this.sessions.endAll(id);
       this.tokens.revokeAll(id);
+      this.linkCodes.end(id);
       this.persons.get(id)?.stopAll();
       this.db.query("DELETE FROM boxes WHERE owner=?").run(id);
     });

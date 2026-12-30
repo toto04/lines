@@ -7,7 +7,21 @@ import type { Database } from "bun:sqlite";
 import type { Observation } from "../dispatcher/dispatch";
 import { agentsOf, connected, hasAgent, isActive, Model, pushedBy, uniq } from "../shared/logic";
 import { atStart, finder, MACHINE } from "../shared/org";
-import type { Busy, Follow, Item, Key, MergeOrder, Note, Question, Run, RunKind, Task, TokenKind, World } from "../shared/types";
+import type {
+  AccountInfo,
+  Busy,
+  Follow,
+  Item,
+  Key,
+  MergeOrder,
+  Note,
+  Question,
+  Run,
+  RunKind,
+  Task,
+  TokenKind,
+  World,
+} from "../shared/types";
 import { afterIn } from "./derive";
 import { Docs, field, isOpen, NO_THREAD, newId, now, type Owned, type Shared, THREAD_TARGET, UNSETTLED, UNSURE } from "./docs";
 import { Conflict, NotFound } from "./errors";
@@ -127,6 +141,42 @@ export class Person {
   revokeToken(id: string) {
     if (!this.store.tokens.revoke(this.id, id)) throw new NotFound(`There is no token ${id}`);
     this.tell();
+  }
+
+  /* Their box */
+  /** A code for one more machine, or the first. */
+  linkCode = () => this.store.linkCodes.make(this.id);
+  /**
+   * What their page and a new machine may know about the one they have. `since`: when it was linked, or null if it uses the
+   * token in the settings.
+   */
+  get linked(): AccountInfo["machine"] {
+    const since = this.store.tokens.linked(this.id);
+    return since || this.machine?.at ? { name: this.machine?.name ?? null, at: this.polledAt(), since } : null;
+  }
+  /**
+   * Another machine from now on, or the same one again. The token of the one before opens nothing any more, but what its
+   * agents are on stays: if it's the same machine they go on, and if not, it says that it doesn't know their threads.
+   */
+  linkMachine(name: string): string {
+    const token = this.db.transaction(() => {
+      this.store.linkCodes.end(this.id);
+      this.db.query("INSERT OR REPLACE INTO boxes(owner,name,version,at) VALUES(?,?,NULL,NULL)").run(this.id, BOX.test(name) ? name : null);
+      return this.store.tokens.link(this.id);
+    })();
+    // Also for the one before, which may be waiting for work right now.
+    this.changed();
+    return token;
+  }
+  /** Nothing of theirs runs any more, so what their agents were on is free. */
+  disconnect() {
+    if (!this.store.tokens.linked(this.id)) throw new NotFound("No machine is linked to your account");
+    this.db.transaction(() => {
+      this.stopAll();
+      this.store.tokens.unlink(this.id);
+      this.db.query("DELETE FROM boxes WHERE owner=?").run(this.id);
+    })();
+    this.changed();
   }
 
   /* Who waits for news */
@@ -251,7 +301,7 @@ export class Person {
         old: v < DISPATCHER,
         behind: v < DISPATCHER_TIDY,
         reviewEvidence: v >= DISPATCHER_REVIEW_EVIDENCE,
-        none: !this.machine?.at,
+        none: !this.linked,
       },
       awaySince: this.away.since ?? new Date(Date.now() - 864e5).toISOString(),
       plans,
@@ -708,7 +758,7 @@ export class Person {
       return this.updateRun(i, { state: "cancelled" });
     })();
   }
-  /** They can't use Lines any more. */
+  /** They can't use Lines any more, or have no box. */
   stopAll() {
     for (const r of this.activeRuns()) this.cancelRun(r.id);
   }

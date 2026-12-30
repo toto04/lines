@@ -2,8 +2,9 @@
 import { z } from "zod";
 import { refused } from "../dispatcher/outcome.ts";
 import { COMMIT_SHA, isActive, reviewsChanges } from "../shared/logic";
+import { atStart } from "../shared/org";
 import type { AccountInfo, Key, Run, StatusInfo } from "../shared/types";
-import { type Caller, Denied, type Role } from "./auth";
+import { type Caller, Denied, type Front, type Role } from "./auth";
 import { Conflict, NotFound } from "./errors";
 import { canSettle, follow, followTick, fullBrief, roleOf, stillAsks } from "./follow";
 import { answered, file, json, ownPage, signedBody } from "./http";
@@ -68,6 +69,8 @@ const Body = {
     follow: z.boolean().optional(),
   }),
   token: z.object({ kind: z.enum(["widget", "agent"]), name: z.string().trim().min(1).max(60) }),
+  /** `replace`: the owner knows that they have a machine already. */
+  link: z.object({ code: z.string().max(40), name: z.string().max(300).default(""), replace: z.boolean().default(false) }),
   watch: z.object({ on: z.boolean() }),
   answer: z.object({ text: z.string().min(1).max(2000) }),
   task: z.object({ state: z.enum(["todo", "asked", "done"]) }),
@@ -124,7 +127,7 @@ export interface AppOptions {
   /** What a request may do, and in whose name. */
   auth: (req: Request) => Promise<Caller>;
   /** Lets a request come as far as the page, which has the door to sign in. What the page shows is behind that. */
-  front?: (req: Request) => Promise<unknown>;
+  front?: Front;
   /** Ends the session of this browser, or all of this person's, and returns the cookie that says so. */
   signOut?: (req: Request, user: string, everywhere: boolean) => string;
   /** Ask GitHub now. */
@@ -172,6 +175,8 @@ export const ROUTES = {
   "POST /api/account/sign-out": ["user"],
   "POST /api/tokens": ["user"],
   "POST /api/tokens/:id/revoke": ["user"],
+  "POST /api/box/code": ["user"],
+  "POST /api/box/disconnect": ["user"],
   "POST /api/members/:id": ["admin"],
   "POST /api/seen": ["user"],
   "POST /api/sync": ["user"],
@@ -339,7 +344,8 @@ export function createApp(o: AppOptions) {
     return [...out, ...last];
   }
 
-  async function poll(my: Person, signal: AbortSignal, version: string, called: { name?: string; host?: string }) {
+  /** `still`: the token that it came with is still good. */
+  async function poll(my: Person, signal: AbortSignal, version: string, called: { name?: string; host?: string }, still = () => true) {
     const org = my.org.name;
     if (signal.aborted) return { org, jobs: [], watch: [] };
     my.heard(version, Date.now(), called);
@@ -360,6 +366,8 @@ export function createApp(o: AppOptions) {
       });
       if (signal.aborted) return { org, jobs: [], watch: [] };
       if (my.out) throw new Denied("This account can't use Lines any more", 403);
+      // Another machine has its place now, and must get what there is.
+      if (!still()) throw new Denied("This token was revoked");
       my.withdrawWakes();
       list = jobs(my, clientVersion);
     }
@@ -621,8 +629,8 @@ export function createApp(o: AppOptions) {
   const handlers: Record<Route, (c: Call) => Response | Promise<Response>> = {
     "GET /api/widget": ({ my }) => json(my.model().widget()),
     "POST /mcp": ({ my, req }) => handleMcp(my, req, o),
-    "GET /api/dispatch/poll": async ({ my, req, url: { searchParams: q } }) =>
-      json(await poll(my, req.signal, q.get("v") ?? "1", { name: q.get("name") ?? "", host: q.get("host") ?? "" })),
+    "GET /api/dispatch/poll": async ({ my, req, still, url: { searchParams: q } }) =>
+      json(await poll(my, req.signal, q.get("v") ?? "1", { name: q.get("name") ?? "", host: q.get("host") ?? "" }, still)),
     "POST /api/dispatch/attempt": async ({ my, req }) => {
       const { id, asks, previous, priorComments, threadRun } = await read(req, Body.attempt);
       return json({ go: my.attempt(id, asks ?? false, previous, { priorComments, threadRun }) });
@@ -633,7 +641,12 @@ export function createApp(o: AppOptions) {
     "GET /api/events": ({ my, req, still }) => events(my, req.signal, still),
     "GET /api/status": status,
     "GET /api/account": ({ my }) =>
-      json({ signOut: !!o.signOut, tokens: my.tokens(), members: my.admin ? store.members() : null } satisfies AccountInfo),
+      json({
+        signOut: !!o.signOut,
+        tokens: my.tokens(),
+        machine: my.linked,
+        members: my.admin ? store.members() : null,
+      } satisfies AccountInfo),
     "POST /api/account/sign-out": async ({ my, req }) => {
       const { everywhere } = await read(req, Body.signOut);
       if (!o.signOut) throw new Conflict("Nobody has to sign in here");
@@ -645,6 +658,11 @@ export function createApp(o: AppOptions) {
     },
     "POST /api/tokens/:id/revoke": ({ my, id }) => {
       my.revokeToken(id);
+      return json({ ok: true });
+    },
+    "POST /api/box/code": ({ my }) => json(my.linkCode(), 201),
+    "POST /api/box/disconnect": ({ my }) => {
+      my.disconnect();
       return json({ ok: true });
     },
     "POST /api/members/:id": async ({ my, req, id }) => {
@@ -680,6 +698,21 @@ export function createApp(o: AppOptions) {
     },
   };
 
+  /**
+   * A machine that shows a code gets a token. The code says whose machine it is, so this needs no sign-in, and whoever has none
+   * learns nothing.
+   */
+  async function link(req: Request): Promise<Response> {
+    await o.front?.(req, undefined, true);
+    const { code, name, replace } = await read(req, Body.link);
+    const owner = store.linkCodes.owner(code);
+    const my = owner && store.as(owner);
+    if (!my || my.out) throw new Denied("This code is wrong or too old. Get a new one on your page in Lines.", 403);
+    // The code stays good, so that whoever is asked can say yes.
+    if (my.linked && !replace) return json({ error: `${atStart(my.box)} is connected already`, machine: my.box }, 409);
+    return json({ token: my.linkMachine(name.trim()), login: my.login, org: my.org.name }, 201);
+  }
+
   /** Which route it is, if it's one that needs a sign-in. */
   function routeOf(req: Request, { pathname }: URL): { route: Route | null; id: string } {
     // It answers every other method itself.
@@ -693,6 +726,8 @@ export function createApp(o: AppOptions) {
     const at = `${req.method} ${url.pathname}`;
     if (at === "GET /healthz") return json({ ok: true });
     if (at === "POST /webhooks/github") return webhook(req);
+
+    if (at === "POST /api/box/link") return link(req);
 
     const setup = await o.setup?.route(req, url);
     if (setup) return setup;

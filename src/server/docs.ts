@@ -73,6 +73,8 @@ export function createTables(db: Database) {
   );
   // One for each person. `at`: when it last asked for work.
   db.run("CREATE TABLE IF NOT EXISTS boxes(owner TEXT PRIMARY KEY, name TEXT, version TEXT, at TEXT)");
+  // One that uses the token in the settings isn't in here.
+  db.run("CREATE TABLE IF NOT EXISTS box_tokens(owner TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, created TEXT NOT NULL)");
   db.run("CREATE TABLE IF NOT EXISTS mine(owner TEXT NOT NULL, key TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY(owner, key))");
   for (const t of SHARED) db.run(`CREATE TABLE IF NOT EXISTS ${t}(id TEXT PRIMARY KEY, created TEXT NOT NULL, json TEXT NOT NULL)`);
   for (const t of OWNED)

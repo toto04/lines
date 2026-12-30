@@ -1,6 +1,7 @@
 /**
- * What opens Lines for something that can't sign in: a widget, or an agent that isn't on its owner's machine. Each one belongs
- * to a person and opens only what its kind needs. Only hashes are stored, so a token is shown once, when it's made.
+ * What opens Lines for something that can't sign in: a widget, an agent that isn't on its owner's machine, or that machine
+ * itself, their box. Each one belongs to a person and opens only what its kind needs. Only hashes are stored, so a token is shown
+ * once, when it's made.
  */
 import type { Database } from "bun:sqlite";
 import type { Token, TokenKind } from "../shared/types";
@@ -25,13 +26,13 @@ export class Tokens {
     return token;
   }
   /** Whose it is and what it's for. `still`: nobody has revoked it in the meantime. `opened`: call it when it did open something. */
-  who(token: string): { owner: string; kind: TokenKind; still: () => boolean; opened: () => void } | null {
+  who(token: string): { owner: string; kind: TokenKind | "box"; still: () => boolean; opened: () => void } | null {
     const find = () =>
       this.db.query("SELECT id, owner, kind, used FROM tokens WHERE hash=?").get(hash(token)) as
         | (Pick<Token, "id" | "kind" | "used"> & { owner: string })
         | null;
     const t = find();
-    if (!t) return null;
+    if (!t) return this.box(token);
     const opened = () => {
       // Also when the clock was set back since.
       if (!t.used || Math.abs(Date.now() - Date.parse(t.used)) >= USED_EVERY)
@@ -48,7 +49,34 @@ export class Tokens {
   revoke(owner: string, id: string): boolean {
     return this.db.query("DELETE FROM tokens WHERE owner=? AND id=?").run(owner, id).changes > 0;
   }
+  /** Those of all kinds. */
   revokeAll(owner: string) {
     this.db.query("DELETE FROM tokens WHERE owner=?").run(owner);
+    this.unlink(owner);
+  }
+
+  /*
+   * The one of their box is in a table of its own. Everybody has at most one, it isn't on the list, and an older Lines never
+   * gets to see it.
+   */
+  private box(token: string): ReturnType<Tokens["who"]> {
+    const find = () => this.db.query("SELECT owner FROM box_tokens WHERE hash=?").get(hash(token)) as { owner: string } | null;
+    const t = find();
+    // `boxes` says when it was last there.
+    return t && { owner: t.owner, kind: "box", still: () => !!find(), opened: () => {} };
+  }
+  /** Since when their box has a token of its own, or null. */
+  linked(owner: string): string | null {
+    const t = this.db.query("SELECT created FROM box_tokens WHERE owner=?").get(owner) as { created: string } | null;
+    return t?.created ?? null;
+  }
+  /** A new one for their box. The one before it opens nothing any more. */
+  link(owner: string): string {
+    const token = secret();
+    this.db.query("INSERT OR REPLACE INTO box_tokens(owner,hash,created) VALUES(?,?,?)").run(owner, hash(token), now());
+    return token;
+  }
+  unlink(owner: string) {
+    this.db.query("DELETE FROM box_tokens WHERE owner=?").run(owner);
   }
 }

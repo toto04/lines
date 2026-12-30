@@ -321,7 +321,7 @@ export interface World {
   sync: { at: string | null; error: string | null; busy: boolean };
   /**
    * `old`: it runs a version that can't wake agents or ask for reviews yet. `behind`: it can't assign issues or settle
-   * threads yet. `none`: no machine has ever asked for this person's work.
+   * threads yet. `none`: this person has no machine.
    */
   dispatcher: { at: string | null; old: boolean; behind?: boolean; reviewEvidence?: boolean; none?: boolean };
   /** Start of the time you were away, kept until the next long absence. */
@@ -370,6 +370,11 @@ export interface AccountInfo {
   signOut: boolean;
   /** Your own, the newest first. */
   tokens: Token[];
+  /**
+   * The one with your agents. `at`: when it last asked for work. `since`: when it was linked, or null if it uses the token in
+   * the settings of Lines.
+   */
+  machine: { name: string | null; at: string | null; since: string | null } | null;
   /** Everybody with an account, for admins. */
   members: Member[] | null;
 }

@@ -1,6 +1,7 @@
 /**
  * Who is calling. People sign in with GitHub, and a cookie says who they are (door.ts). Agents, the dispatcher and the widgets
- * show a token, which decides what they may do: one that somebody made on their own page (tokens.ts), or one in the settings.
+ * show a token, which decides what they may do: one that somebody made on their own page or that their box got when it was linked
+ * (tokens.ts), or one in the settings.
  * Where Cloudflare Access is in front of Lines, all of them have to get past it first: it signs every request.
  */
 import { timingSafeEqual } from "node:crypto";
@@ -56,7 +57,12 @@ export interface FrontConfig {
 export function createFront(c: FrontConfig, keys?: JWTVerifyGetKey) {
   const jwks = keys ?? (c.mode === "access" ? createRemoteJWKSet(new URL(`https://${c.team}/cdn-cgi/access/certs`)) : undefined);
 
-  return async <T = never>(req: Request, theirs?: (token: string) => T | null): Promise<"agent" | "widget" | "browser" | T> => {
+  /** `linking`: a machine may come without a token, because it's here to get one. */
+  return async <T = never>(
+    req: Request,
+    theirs?: (token: string) => T | null,
+    linking = false,
+  ): Promise<"agent" | "widget" | "browser" | T> => {
     let person = c.mode !== "access";
     if (c.mode === "access") {
       const jwt = req.headers.get("cf-access-jwt-assertion");
@@ -80,7 +86,7 @@ export function createFront(c: FrontConfig, keys?: JWTVerifyGetKey) {
       if (known) return known;
       throw new Denied("Unknown token");
     }
-    if (person) return "browser";
+    if (person || linking) return "browser";
     throw new Denied("This service token needs a Lines token too");
   };
 }
@@ -110,14 +116,17 @@ export const createAuth =
     const at = await front(req, (token) => store()?.tokens.who(token) ?? null);
     if (typeof at === "object") {
       const { kind, owner, still, opened } = at;
-      return { role: kind === "agent" ? "mcp" : kind, user: owner, still, opened };
+      return { role: ({ agent: "mcp", box: "agent", widget: "widget" } as const)[kind], user: owner, still, opened };
     }
     const s = store();
     if (at !== "browser") {
       if (!s) throw new Denied("Lines isn't set up yet");
-      // Until each box has a token of its own, the ones in the settings are the first person's.
+      // The ones in the settings are the first person's.
       if (s.first.out) throw new Denied(`${s.first.login} can't use Lines any more, and this token is theirs`, 403);
-      return { role: at, user: s.first.id };
+      if (at === "widget") return { role: at, user: s.first.id };
+      // Once their box has a token of its own, this one gets no work any more, and only opens what an agent elsewhere may.
+      const box = () => !s.tokens.linked(s.first.id);
+      return box() ? { role: "agent", user: s.first.id, still: box } : { role: "mcp", user: s.first.id };
     }
     if (!codes) return s ? { role: "user", user: s.first.id } : { role: "setup", user: "" };
     const who = door.who(req);
