@@ -8,7 +8,7 @@ Status: [phase 1](#1-no-names-in-the-code) and [phase 2](#2-the-github-app) run.
 
 Lines shows how a project is moving, tells each person what needs them, and hands work to their agent.
 
-It is **not** a place to run or follow agents. That is T3 Code's job. Your teammates see that your agent is on something, and nothing more. What Lines can do with agents today stays, for their owner only, but this plan adds nothing to it.
+It is **not** a place to run or follow agents. That is T3 Code's job. Your teammates see that your agent is on something, and nothing more. It can start and stop agents for their owner, and by itself only what that person has switched on. [How agents work together](#how-agents-work-together) has the rules for that.
 
 Three rules decide every question below:
 
@@ -25,6 +25,8 @@ Three rules decide every question below:
 | Whose are the to-dos?            | Everybody sees them. One person does each, and anybody can take one that nobody has                                              |
 | Private repos?                   | Left out for now. [Kept possible](#keeping-the-door-open)                                                                        |
 | Does the server write to GitHub? | No, as today. Each person's box does, with their own account                                                                     |
+| Whose account do agents use?     | Their owner's own. [No bot and no machine account](#how-agents-work-together)                                                    |
+| Who approves and merges?         | A person, on GitHub. An agent does neither                                                                                       |
 | Where does it run?               | On Nayru, at `lines.tommasomorganti.com`. Maybe on PoliNetwork's cluster later, at [another address](#moving-to-another-address) |
 | Where does the code live?        | `toto04/lines`, for now                                                                                                          |
 | License?                         | None for now, so all rights are reserved                                                                                         |
@@ -86,6 +88,16 @@ If a repo isn't on your machine, the dialog says so **before** you send an agent
 - Two people can each have an agent review the same pull request.
 - "People" shows what everybody has to do, as today, now with their to-dos.
 
+### How agents work together
+
+One person's agent writes a pull request, and somebody else's reviews it. Between them there is only GitHub.
+
+- **Everybody keeps their own GitHub account**, and their agents use it. There is no bot and no machine account: it stays right who did something, `me` in the rules stays a login, and nobody has to look after one more account.
+- **An agent never approves and never merges.** A person does both, on GitHub. When an agent finds nothing more, Lines tells its owner that it's their turn.
+- **Lines works with anybody's way of working.** It reacts to what GitHub has anyway, such as a review request or a commit, never to labels or names of its own. How to review or test something belongs in each repo's `AGENTS.md`. Somebody without Lines can do every step by hand, and the others' Lines goes on from there.
+- **Nothing starts by itself until you switch it on**, and only your own agents do. Others can't start or stop them.
+- **The server still doesn't write to GitHub.** Each person's box does, with their own account.
+
 ### To-dos
 
 A to-do is something outside GitHub that holds up work: ask the board, test with a real account, change a DNS record.
@@ -115,6 +127,8 @@ This table is a budget. A new row needs a good reason.
 | Repo groups and their names | admin       | settings page                   | each repo is its own group, named after itself  |
 | Address                     | admin       | `LINES_URL`                     | the one that the setup page was opened at       |
 | Port                        | admin       | `compose.yml`                   | 3000                                            |
+| Automatic reviews           | everybody   | your own page                   | off: an agent reviews when you press the button |
+| Default reviewer            | everybody   | your own page                   | nobody: Lines says that you should ask somebody |
 | The machine's name          | everybody   | "Agents"                        | its hostname                                    |
 | Folders to look for repos   | everybody   | `lines-box`                     | the projects that T3 Code knows                 |
 
@@ -336,6 +350,12 @@ Each step is a pull request of its own again, and Naydra goes on as it is until 
 
 **Done when** somebody with T3 Code connects a laptop with one command and gets a pull request from it.
 
+### Between 4 and 5: agents that work together
+
+Before guests come, the two people who use Lines now let their agents work on the same pull requests. The steps, their order and what is done are in [the roadmap issue](https://github.com/toto04/lines/issues/57), and the rules are [above](#how-agents-work-together).
+
+**Done when** the trial at the end of that issue has worked for two people.
+
 ### 5. Two guests
 
 On Nayru. Both are members of the GitHub organization, so GitHub sign-in is enough.
@@ -395,6 +415,11 @@ We don't build these now. We only avoid making them hard.
 **Private repos.** What a person may see is decided in one function, `visible(user)`. For now it says yes to everything, because private repos are never read. Everything that lists or counts goes through it: plans, "Marco's agent", to-dos, widgets, MCP. Later it asks GitHub.
 
 **More than one organization.** One organization stays one database file, and nothing in the code is global: what depends on the organization gets it passed in. Keys like `backend#12` never need the organization in front.
+
+## Left out on purpose
+
+- **An agent that proposes who does which issues of a plan.** People talk about that and assign each other on GitHub.
+- **A button that merges from Lines.** It would need permission to change code. If it comes one day, GitHub is asked at each click, and nothing for it is kept on the server.
 
 ## Found out
 
