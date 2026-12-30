@@ -35,6 +35,27 @@ const faces = (box: string): Record<Run["state"], [Action, string]> => ({
 export const face = (r: Run, box: string): [Action, string] =>
   r.waiting ? ["agent", "Needs you in T3 Code"] : r.unsure ? ["agent", "May have worked"] : faces(box)[r.state];
 
+/** An automatic review couldn't start. When does Lines try again in that repo? */
+function NextStart({ on, now }: { on: string; now: number }) {
+  const m = useModel();
+  const repo = on.split("#")[0] as string;
+  const { how, again } = startsIn(m.w.runs, m.w.dispatcher, repo);
+  if (m.notHere("review", on))
+    return (
+      <p className="soft">
+        Automatic reviews in {repo} start once it’s on {m.w.box}.
+      </p>
+    );
+  if (how !== "failed") return null;
+  return (
+    <p className="soft">
+      {again === null
+        ? `Lines starts no other review in ${repo} by itself until an agent has started there or you link another machine.`
+        : `With automatic reviews on, Lines tries again in ${repo} ${again > now ? `in ${countdown(new Date(again).toISOString(), now)}` : "soon"}.`}
+    </p>
+  );
+}
+
 /** The pull request a run opened or takes care of, with what it needs now. */
 export function PullLine({ m, k }: { m: Model; k: string }) {
   const p = m.pull(k);
@@ -137,11 +158,7 @@ export function RunCard({ r, plain, ref }: { r: Run; plain?: boolean; ref?: Ref<
         {q && <Md className="note ask" text={q.text} />}
         {!q && r.summary && r.state !== "failed" && <Md className={cx("note", !plain && "clamp")} text={r.summary} />}
         {r.error && <p className="note warn">{r.error}</p>}
-        {neverStarted(r) && r.on && startsIn(m.w.runs, m.w.dispatcher.since, r.on.split("#")[0]) === "failed" && (
-          <p className="soft">
-            Lines starts no other review in {r.on.split("#")[0]} by itself until an agent has started there or you link another machine.
-          </p>
-        )}
+        {neverStarted(r) && r.on && <NextStart on={r.on} now={now} />}
         {!q && !r.summary && !r.error && lately && <Md className="note" text={lately.text} />}
         {(r.link || links.length > 0) && (
           <div className="btns">

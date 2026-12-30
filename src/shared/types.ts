@@ -351,7 +351,7 @@ export interface World {
   /**
    * `old`: it runs a version that can't wake agents or ask for reviews yet. `behind`: it can't assign issues or settle
    * threads yet. `none`: this person has no machine. `since`: when it was linked with a code. `update`: Lines has a newer
-   * `lines-box` for it, and which.
+   * `lines-box` for it, and which. `repos`: those on it that an agent can start in, or null if it hasn't said.
    */
   dispatcher: {
     at: string | null;
@@ -361,6 +361,7 @@ export interface World {
     none?: boolean;
     since?: string | null;
     update?: number | null;
+    repos?: string[] | null;
   };
   /** Start of the time you were away, kept until the next long absence. */
   awaySince: string;

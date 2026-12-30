@@ -6,7 +6,7 @@
 import type { Database } from "bun:sqlite";
 import type { Observation } from "../dispatcher/dispatch";
 import { BOX_VERSION } from "../shared/box";
-import { agentsOf, connected, hasAgent, isActive, Model, pushedBy, uniq } from "../shared/logic";
+import { agentsOf, connected, hasAgent, isActive, Model, neverStarted, pushedBy, uniq } from "../shared/logic";
 import { atStart, finder, MACHINE } from "../shared/org";
 import type {
   AccountInfo,
@@ -41,6 +41,8 @@ export const DISPATCHER_REVIEW_EVIDENCE = 4;
  * GitHub as soon as they are given it, so for them Lines has to assume that every one they got was begun.
  */
 export const DISPATCHER_ATTEMPTS = 5;
+/** Says which repos it has. What one said before somebody went back to an older version isn't true for long. */
+export const DISPATCHER_REPOS = 8;
 /** A dispatcher that can't check a recorded message may hold it for this long. */
 export const DELIVERY_WAIT = 6 * 36e5;
 /** What the user allowed an agent while a message was on its way. If the message is taken back, the agent doesn't know yet. */
@@ -116,6 +118,10 @@ export class Person {
   get login() {
     return this.account.login;
   }
+  /** Their number there. */
+  get github() {
+    return this.account.github;
+  }
   get admin() {
     return !!this.account.admin;
   }
@@ -175,7 +181,11 @@ export class Person {
     this.db.transaction(() => {
       if (JSON.stringify(setting) !== JSON.stringify(this.reviews)) this.set("reviews", setting);
       for (const r of drops) this.updateRun(r.id, { state: "cancelled", seen: true });
-      for (const r of runs) this.addRun(r);
+      for (const r of runs) {
+        // This is the next try, so the one that couldn't start is no news any more.
+        for (const x of this.runs()) if (x.on === r.on && neverStarted(x) && !x.seen) this.mark(x.id, { seen: true });
+        this.addRun(r);
+      }
     })();
   }
 
@@ -210,6 +220,7 @@ export class Person {
             notBefore: null,
           });
       this.db.query("INSERT OR REPLACE INTO boxes(owner,name,version,at) VALUES(?,?,NULL,NULL)").run(this.id, BOX.test(name) ? name : null);
+      this.db.query("DELETE FROM box_repos WHERE owner=?").run(this.id);
       return this.store.tokens.link(this.id);
     })();
     // Also for the one before, which may be waiting for work right now.
@@ -226,7 +237,7 @@ export class Person {
       this.store.linkCodes.end(this.id);
       this.stopAll();
       this.store.tokens.unlink(this.id);
-      this.db.query("DELETE FROM boxes WHERE owner=?").run(this.id);
+      for (const t of ["boxes", "box_repos"]) this.db.query(`DELETE FROM ${t} WHERE owner=?`).run(this.id);
     })();
     this.changed();
   }
@@ -370,6 +381,7 @@ export class Person {
         reviewEvidence: v >= DISPATCHER_REVIEW_EVIDENCE,
         none: !linked,
         since: linked?.since ?? null,
+        repos: linked && v >= DISPATCHER_REPOS ? this.repos : null,
         // One with the token in the settings isn't updated this way, and one that was just linked hasn't said what it runs.
         update: linked?.since && this.machine?.version && v < BOX_VERSION ? BOX_VERSION : null,
       },
@@ -447,6 +459,18 @@ export class Person {
       )
       .run(this.id, said, version, new Date(at).toISOString());
     if (news) this.tell();
+  }
+  /** The repos on their machine that an agent can start in. Only theirs to know. Null: it hasn't said. */
+  private get repos(): string[] | null {
+    const r = this.db.query("SELECT json FROM box_repos WHERE owner=?").get(this.id) as { json: string } | null;
+    return r && (JSON.parse(r.json) as string[]);
+  }
+  /** Their machine says this all the time, so only a change is news. */
+  hasRepos(list: string[]) {
+    const json = JSON.stringify(uniq(list).sort());
+    if (json === JSON.stringify(this.repos)) return;
+    this.db.query("INSERT OR REPLACE INTO box_repos(owner,json) VALUES(?,?)").run(this.id, json);
+    this.tell();
   }
   private polledAt(at = Date.now()) {
     const last = this.machine?.at;
@@ -999,6 +1023,10 @@ export class Person {
         follow: { ...x.was, nudge: r.follow.nudge ?? x.was.nudge, goOn: allowed(r.follow, x.was) },
         notBefore: new Date(at + BUSY_WAIT).toISOString(),
       });
+    // It tries again every few minutes, and the same thing holds up all their agents. So they hear about it once a day.
+    const day = new Date(at - 864e5).toISOString();
+    if (error && !this.own.where<Note>("notes", `${field("text")} = ? AND ${field("created")} > ?`, error, day).length)
+      this.addNote({ run: r.id, on: r.on, kind: "warning", text: error });
   }
 
   ask(run: Run, text: string, options: string[]): Question {

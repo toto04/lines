@@ -65,7 +65,7 @@ An agent ends its turn when its work is posted. From then on Lines watches the p
 | Author   | comments by the team and CodeRabbit, failing checks, conflicts | it's merged or closed                      |
 
 - **The first review can start by itself.** Everybody chooses on their own page: off, when they are asked by name, or every pull request by the rest of the team (`src/server/reviews.ts`). It's the same review as with the button. It starts once the pull request is ready: open, no draft, no conflicts, no failed checks, and quiet for two minutes, or twenty while checks or CodeRabbit are still running. It never starts for one from a fork or by a bot. It never starts either if they have reviewed the newest commit. What was open without a draft, conflicts or failed checks when somebody chose this doesn't count, unless they are asked later.
-- Each pull request gets one such start, and a cancelled one stays cancelled until somebody asks for the review again. One that the machine hasn't taken yet is taken back when it doesn't fit any more, and that isn't the one start. With this on, at most three of a person's agents work on reviews at once, and the others wait, oldest first. While the machine is off they all wait. If the first review in a repo can't start, for example because the repo isn't on the machine, Lines starts no other there until an agent has started in it or another machine is linked.
+- Each pull request gets one such start, and a cancelled one stays cancelled until somebody asks for the review again. One that the machine hasn't taken yet is taken back when it doesn't fit any more, and that isn't the one start. With this on, at most three of a person's agents work on reviews at once, and the others wait, oldest first. While the machine is off they all wait. In a repo that isn't on the machine none starts until it is, and your own page says which ones those are. If a review can't start for another reason, for example because GitHub doesn't answer, Lines tries again in that repo after five minutes, and then after longer and longer waits, up to six hours. A machine with a version of `lines-box` before 8 doesn't say what it has. There, if the first review in a repo can't start, Lines starts no other until an agent has started in it or another machine is linked.
 - Lines waits until two minutes pass without a change, so several comments make one round. At most three agents are awake at once this way, and one stops after ten rounds until you say "Keep watching".
 - **Two agents that don't agree stop.** When the author and the reviewer have each answered three times in a thread that is still open, no agent is woken for it any more. Both people get "Decide", with the last comment of each and a link. Everything else on the pull request goes on. It's over when somebody resolves the thread, and "Let them go on" gives your own agent up to three more answers. Lines only counts how often the speaker changes in the last ten comments, so your own answers count too. A thread that was resolved and opened again is where it was, because GitHub doesn't say when that happened. On your own pull request a reviewer writes with your account as well. Lines can't tell the two apart, so there the ten rounds are the limit.
 - If the thread is busy, for example because you are talking to it, Lines tries again five minutes later.
@@ -250,7 +250,7 @@ Lines then reads GitHub for about a minute, and you're on "Now", as the first ad
 On the machine where T3 Code runs and `gh` is signed in with your account, run the command that "Agents" shows under **Connect a machine**. It needs Node 22 or newer, on macOS or Linux:
 
 ```sh
-npx --allow-remote=root https://lines.example.org/box-7.tgz link K7QF-29XM
+npx --allow-remote=root https://lines.example.org/box-8.tgz link K7QF-29XM
 ```
 
 It downloads `lines-box` from your Lines (nothing is on npm, and npm 12 only allows that with `--allow-remote=root`) and gets this machine a token of its own. Then it:
@@ -283,7 +283,11 @@ codex mcp remove lines
 
 This can't get past Cloudflare Access. There, and for the machine with `LINES_AGENT_TOKEN`, the dispatcher starts from a clone of this repo instead. It needs `LINES_URL`, `LINES_AGENT_TOKEN` (the one in the settings, or the box's own), `ACCESS_CLIENT_ID` and `ACCESS_CLIENT_SECRET`, plus a logged-in `gh` and `t3` on the same machine. Start it with `node src/dispatcher/index.ts` (Node 24 or newer) or `bun run dispatcher`. It has no dependencies.
 
-Either way, Lines tells it which organization this is about. It works in the clones that T3 Code knows as projects, in `~/code`, `~/projects`, `~/src`, `~/dev` or `~/repos`, one folder below those, or in `~`. Only a clone whose `origin` is the organization's repo on GitHub counts.
+Either way, Lines tells it which organization this is about. It works in the clones that T3 Code knows as projects, in `~/code`, `~/projects`, `~/src`, `~/dev` or `~/repos`, one folder below those, or in `~`. A clone counts if its `origin` is the organization's repo on GitHub, whatever its folder is called. A fork doesn't.
+
+It tells Lines which of those repos it has, every minute, and only you see that. So the page says before you send an agent when its repo isn't there yet. After you cloned it and added it to T3 Code, there is nothing to link again: Lines sees it within a few minutes.
+
+**The machine has the last word.** It starts agents only in those clones, does no job that it doesn't know, and works for no other organization than the one it was linked for. While `gh` is signed in as somebody else than you, it starts no agent and asks for no review, and Lines tells you.
 
 The page calls the box by its hostname, until you give it a name: `--name` after the code, or `LINES_BOX` for one that runs from a clone.
 

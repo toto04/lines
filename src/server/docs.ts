@@ -73,6 +73,8 @@ export function createTables(db: Database) {
   );
   // One for each person. `at`: when it last asked for work.
   db.run("CREATE TABLE IF NOT EXISTS boxes(owner TEXT PRIMARY KEY, name TEXT, version TEXT, at TEXT)");
+  // Which repos it said it has: a list of names. It isn't in here before it has said that, or if it's too old to.
+  db.run("CREATE TABLE IF NOT EXISTS box_repos(owner TEXT PRIMARY KEY, json TEXT NOT NULL)");
   // One that uses the token in the settings isn't in here.
   db.run("CREATE TABLE IF NOT EXISTS box_tokens(owner TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, created TEXT NOT NULL)");
   db.run("CREATE TABLE IF NOT EXISTS mine(owner TEXT NOT NULL, key TEXT NOT NULL, text TEXT NOT NULL, PRIMARY KEY(owner, key))");

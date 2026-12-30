@@ -89,6 +89,8 @@ const repoOf = (k: Key) => k.split("#")[0];
 function fits(m: Model, s: ReviewSetting, p: Pull, me: Set<string>): boolean {
   if (p.state !== "open" || !p.head || !ready(p) || (s.mode === "asked" && request(p, me) === null)) return false;
   if (!m.w.team.includes(p.author) || me.has(p.author) || p.outside || p.fork) return false;
+  // It starts as soon as the repo is there.
+  if (m.notHere("review", p.key)) return false;
   return !p.reviews.some((r) => me.has(r.by) && r.commit === p.head);
 }
 /** Lines started it and the machine hasn't taken it yet, so it can still be taken back. */
@@ -143,11 +145,14 @@ export function nextReviews(
   const free = connected(m.w.dispatcher.at, at) ? Math.max(0, MAX_REVIEWS - reviewing(runs) + drops.length) : 0;
   const starts: Start[] = [];
   const first = new Set(runs.filter((r) => r.auto && isActive(r) && !r.thread).map((r) => r.on && repoOf(r.on)));
-  for (const p of due.sort((a, b) => (a.created < b.created ? -1 : 1))) {
+  // One that couldn't start goes to the back, so that it doesn't keep the others from their turn if it's the reason.
+  const tried = (p: Pull) => runs.find((r) => r.on === p.key && neverStarted(r))?.updated ?? "";
+  for (const p of due.sort((a, b) => tried(a).localeCompare(tried(b)) || a.created.localeCompare(b.created))) {
     if (starts.length >= free) break;
     const repo = repoOf(p.key) as string;
-    const how = startsIn(runs, m.w.dispatcher.since, repo);
-    if (how === "failed" || (how === "new" && first.has(repo))) continue;
+    const { how, again } = startsIn(runs, m.w.dispatcher, repo);
+    if (how === "failed" && (again === null || at < again)) continue;
+    if (how !== "known" && first.has(repo)) continue;
     first.add(repo);
     s.marks[p.key] = { ...(s.marks[p.key] as Mark), over: true };
     starts.push({ on: p.key, why: request(p, me) === null ? "ready" : "asked" });

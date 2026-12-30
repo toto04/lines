@@ -161,6 +161,27 @@ describe("a second machine", () => {
     });
   });
 
+  test("says itself which repos it has, and what the one before said is forgotten", async () => {
+    const l = await ready();
+    const repos = async () => (await l.marco.world()).dispatcher.repos;
+    const has = async (token: string, list: unknown) => (await l.box(token, "POST", "/api/dispatch/repos", { repos: list })).status;
+    const asks = (token: string) => l.box(token, "GET", "/api/dispatch/poll?v=8&first=1");
+    const { token: first } = await l.link(await l.code(l.marco));
+    await asks(first);
+    expect(await repos()).toBeNull();
+    expect([await has(first, ["web", "api"]), await repos()]).toEqual([200, ["api", "web"]]);
+    for (const odd of [["../web"], ["a b"], [""], ["x".repeat(101)], "web", Array(2001).fill("web")])
+      expect(await has(first, odd)).toBe(400);
+    expect((await l.world()).dispatcher.repos).toBeNull();
+    const { token } = await l.link(await l.code(l.marco), { replace: true });
+    await asks(token);
+    expect([await has(first, ["web"]), await repos()]).toEqual([401, null]);
+    expect([await has(token, []), await repos()]).toEqual([200, []]);
+    await l.disconnect(l.marco);
+    expect(await repos()).toBeNull();
+    expect(l.store.db.query("SELECT * FROM box_repos").all()).toEqual([]);
+  });
+
   test("doesn't start an agent again that the first one may have started", async () => {
     const l = await ready();
     const first = (await l.link(await l.code(l.marco))).token;

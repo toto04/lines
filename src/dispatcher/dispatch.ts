@@ -4,8 +4,8 @@ import { Refused, type Seen } from "./outcome.ts";
 import { signature, type Threads } from "./t3.ts";
 
 export interface Lines {
-  /** `name`: what Lines calls this machine. */
-  poll(): Promise<{ jobs: Job[]; watch: Watched[]; org?: string; name?: string }>;
+  /** `name`: what Lines calls this machine. `login` and `github`: whose it is, and their number on GitHub. */
+  poll(): Promise<{ jobs: Job[]; watch: Watched[]; org?: string; name?: string; login?: string; github?: number | null }>;
   /**
    * Puts an attempt on record right before it's made. False: it isn't wanted any more. `asks`: the message may answer a
    * question that T3 Code won't show in history.
@@ -23,7 +23,7 @@ export interface Lines {
     link?: string;
     reviewBase?: string;
   }): Promise<void>;
-  /** `busy`: try again later. An error without `busy` is a confirmed refusal. */
+  /** `busy`: try again later, and `error` says why if somebody has to do something. An error without `busy` is a confirmed refusal. */
   sent(id: string, busy?: boolean, error?: string, reviewBase?: string): Promise<void>;
 }
 /** Lines doesn't answer at all, so there is no use in going on with the next job. */
@@ -70,6 +70,30 @@ interface Ready extends Observation {
 const RABBIT_COMMANDS = new Set(["@coderabbitai review", "@coderabbitai resume"]);
 
 const LOGIN = /^[a-z\d](?:[a-z\d-]{0,38})$/i;
+const REPO = /^(?!\.\.?$)[\w.-]+$/;
+/** T3 Code would take one that begins with a dash for an option. */
+const THREAD = /^[^\s-]\S*$/;
+/** Everything that this version can do. It never guesses what another job could mean. */
+const DOES: Record<Job["type"], true> = {
+  launch: true,
+  find: true,
+  say: true,
+  wake: true,
+  stop: true,
+  comment: true,
+  "ask-review": true,
+  assign: true,
+  settle: true,
+};
+/** Why this machine doesn't do a job, whatever Lines says. What it names ends up in commands and in addresses at GitHub. */
+function unfit(j: Job): string | null {
+  if (!Object.hasOwn(DOES, j.type)) return `This version of lines-box doesn't know the job "${String(j.type).slice(0, 40)}".`;
+  if (j.repo !== undefined && !REPO.test(j.repo)) return "This isn't the name of a repo.";
+  if (j.number !== undefined && !(Number.isSafeInteger(j.number) && j.number > 0)) return "This isn't an issue or a pull request.";
+  // Lines leaves it empty for a job that needs none.
+  if (j.thread && !THREAD.test(j.thread)) return "This isn't a thread.";
+  return null;
+}
 /** A thread that was deleted would hold up everything behind it forever. A T3 Code that restarts is back sooner than this. */
 const TRIES = 5;
 /** GitHub and T3 Code can take a moment to show what they accepted. Before that, "it isn't there" proves nothing. */
@@ -94,6 +118,7 @@ export class Dispatcher {
   private started = new Map<string, { thread: string; reviewBase?: string; told?: boolean }>();
   private failed = new Map<string, number>();
   private attempts = new Map<string, Attempt>();
+  private refused = new Set<string>();
   private lines: Lines;
   private t3: Threads;
   private comment: Comment;
@@ -102,6 +127,7 @@ export class Dispatcher {
   private assignMe: AssignMe;
   private readReviewPull?: ReadReviewPull;
   private lookup: Lookup;
+  private isOwner: () => Promise<void>;
   constructor(
     lines: Lines,
     t3: Threads,
@@ -111,6 +137,8 @@ export class Dispatcher {
     assignMe: AssignMe = async () => {},
     readReviewPull?: ReadReviewPull,
     lookup: Lookup = { priorComments: async () => [], commented: async () => false, asked: async () => false },
+    /** Throws `Refused` if `gh` on this machine is signed in as somebody else than the user. */
+    isOwner: () => Promise<void> = async () => {},
   ) {
     this.lines = lines;
     this.t3 = t3;
@@ -120,6 +148,7 @@ export class Dispatcher {
     this.assignMe = assignMe;
     this.readReviewPull = readReviewPull;
     this.lookup = lookup;
+    this.isOwner = isOwner;
   }
 
   /** Does every job, also when one before it fails. Only later jobs for the same agent wait, to stay in order. */
@@ -268,8 +297,22 @@ export class Dispatcher {
   }
   private find = (j: Job) => this.t3.find({ title: title(j), repo: j.repo, run: j.run, created: j.created });
 
+  /** Tells Lines that a job won't be done here. */
+  private async refuse(j: Job, why: string): Promise<void> {
+    if (j.type === "launch") return this.launchFailed(j, why);
+    // Lines asks again about these, less and less often.
+    if (j.type === "find") return this.lines.unclear(j.id, "never");
+    if (j.type === "assign" || j.type === "settle") return this.lines.sent(j.id, true, why);
+    // It comes again although Lines was told. An error makes the next poll wait, and the other jobs are done all the same.
+    if (this.refused.has(j.id)) throw new Error(why);
+    this.refused.add(j.id);
+    return j.thread ? this.lines.sent(j.id, false, why) : this.lines.update({ run: j.run, state: "failed", error: why });
+  }
+
   async run(j: Job): Promise<void> {
     const text = j.text ?? "";
+    const wrong = unfit(j);
+    if (wrong) return this.refuse(j, wrong);
     if (j.type === "find") {
       if (!this.started.has(j.run)) {
         let thread: string | null;
@@ -301,8 +344,13 @@ export class Dispatcher {
           if ((j.tries ?? 0) >= TRIES) return this.launchFailed(j, `No thread appeared after ${j.tries} attempts.`);
           let base: string | undefined;
           try {
+            await this.isOwner().catch((e: unknown) => {
+              // Without a repo it doesn't need GitHub.
+              if (j.repo || e instanceof Refused) throw e;
+            });
             base = j.repo && (await this.defaultBranch(j.repo));
           } catch (e) {
+            if (e instanceof Refused) return this.launchFailed(j, say(e));
             // GitHub can be down for a moment. A repo that can't be read at all has to be said.
             const n = (this.failed.get(j.id) ?? 0) + 1;
             this.failed.set(j.id, n);
@@ -332,12 +380,17 @@ export class Dispatcher {
         RABBIT_COMMANDS.has(text) && !!repo && !!number,
         {
           ready: () =>
-            this.prepare(j, async () => ({
-              asks: false,
-              priorComments: j.tried ? undefined : await this.lookup.priorComments(repo, number, text, new Date().toISOString()),
-            })),
+            this.prepare(j, async () => {
+              await this.isOwner();
+              const now = new Date().toISOString();
+              return { asks: false, priorComments: j.tried ? undefined : await this.lookup.priorComments(repo, number, text, now) };
+            }),
           send: () => this.comment(repo, number, text),
-          look: async (a) => ((await this.lookup.commented(repo, number, text, a.since, j.priorComments)) ? "yes" : "no"),
+          look: async (a) => {
+            // Only the user's own account can tell whether it's there.
+            if (await this.notOwner()) return "later";
+            return (await this.lookup.commented(repo, number, text, a.since, j.priorComments)) ? "yes" : "no";
+          },
         },
         () => this.lines.sent(j.id),
       );
@@ -350,6 +403,7 @@ export class Dispatcher {
         {
           ready: () =>
             this.prepare(j, async () => {
+              await this.isOwner();
               await this.unchanged(j);
               return { asks: false };
             }),
@@ -370,7 +424,7 @@ export class Dispatcher {
         if (j.type === "assign" || !GONE.test(say(e))) return this.lines.sent(j.id, true, say(e));
       }
       await this.lines.sent(j.id, busy);
-    } else if (j.thread) {
+    } else if (j.thread && (j.type === "say" || j.type === "wake" || j.type === "stop")) {
       this.idle.delete(j.run);
       try {
         if (!(await this.tell(j, j.thread, text))) return;
@@ -392,6 +446,16 @@ export class Dispatcher {
     this.attempts.delete(id);
   }
 
+  /** Why this isn't the user's account, only when that is certain: GitHub can be down for a moment. */
+  private notOwner = () =>
+    this.isOwner().then(
+      () => undefined,
+      (e: unknown) => {
+        if (!(e instanceof Refused)) return;
+        console.error("gh:", say(e));
+        return say(e);
+      },
+    );
   private launchFailed(j: Job, error: string) {
     return this.lines.update({ run: j.run, state: "failed", error: `The agent couldn't be started. ${error}` });
   }
@@ -423,8 +487,10 @@ export class Dispatcher {
       ready: async () => {
         const { running, waiting, latestRunId } = await status();
         // The user may be talking to it, and a message to a thread that shows a question would answer the question.
-        if (j.type === "wake" && running) {
-          await this.lines.sent(j.id, true);
+        // Another round pushes and answers on GitHub. That can wait until `gh` is the user's own again, and Lines tells them.
+        const other = j.type === "wake" && !running ? await this.notOwner() : undefined;
+        if (j.type === "wake" && (running || other)) {
+          await this.lines.sent(j.id, true, other);
           this.forget(j.id);
           return false;
         }
@@ -472,6 +538,7 @@ export class Dispatcher {
   /** An agent that stops without reporting shouldn't look busy forever. Two looks in a row, so an answer has time to arrive. */
   async watch(list: Watched[]): Promise<void> {
     for (const { run, thread, waiting, link, delivering } of list) {
+      if (!THREAD.test(thread)) continue;
       try {
         const s = await this.t3.status(thread);
         if (s.waiting !== waiting || (s.link && !link)) await this.lines.update({ run, waiting: s.waiting, link: s.link ?? undefined });

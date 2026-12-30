@@ -1,6 +1,6 @@
 /** Starts and reads T3 Code threads with the `t3 thread` command. It runs as the same user as T3 Code, so it needs no credential. */
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { Refused, type Seen } from "./outcome.ts";
@@ -98,13 +98,15 @@ const busy = ({ thread: t }: Shown) =>
 /** The two ways git writes an address: ssh://git@github.com/acme/web.git and git@github.com:acme/web.git. */
 const ADDRESS = /^(https|ssh):\/\/(?:[^@/\s]+@)?(\w[\w.-]*)(?::\d+)?\/([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i;
 const SHORT_ADDRESS = /^()(?:[^@/:\s]+@)?(\w[\w.-]*):\/?([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/;
+/** What GitHub allows as the name of a repo. */
+const NAME = /^(?!\.\.?$)[\w.-]{1,100}$/;
 const GITHUB = /^(?:www\.|ssh\.)?github\.com$/i;
 /** Where people keep their clones: ~/code/web, or ~/code/acme/web. */
 const PLACES = ["code", "projects", "src", "dev", "repos"];
 function inside(dir: string): string[] {
   try {
     return readdirSync(dir, { withFileTypes: true })
-      .filter((e) => !e.isFile() && !e.name.startsWith("."))
+      .filter((e) => !e.isFile())
       .map((e) => join(dir, e.name))
       .sort();
   } catch {
@@ -112,7 +114,21 @@ function inside(dir: string): string[] {
   }
 }
 function usualRoots(): string[] {
-  return [...PLACES.map((p) => join(homedir(), p)).flatMap((p) => [...inside(p), p]), homedir()];
+  const open = (p: string) => inside(p).filter((d) => !basename(d).startsWith("."));
+  return [...PLACES.map((p) => join(homedir(), p)).flatMap((p) => [...open(p), p]), homedir()];
+}
+/** Asking T3 Code about a folder starts a program each time. So between two looks at the repos, only a few get asked about. */
+const ASKS = 8;
+/** Whoever has just cloned a repo is likely to add it to T3 Code next. */
+const NEW = 30 * 60_000;
+/** Whoever takes a project out of T3 Code can wait this long until Lines knows. */
+const STILL_KNOWN = 10 * 60_000;
+
+/** One of the organization's repos on this machine. */
+export interface Clone {
+  /** What it's called on GitHub, whatever its folder is called. */
+  repo: string;
+  path: string;
 }
 
 export interface T3Options {
@@ -128,6 +144,11 @@ export class T3 implements Threads {
   private roots: () => string[];
   private scratch: string;
   private exec: Exec;
+  /** What T3 Code said about a folder, and when. */
+  private asked = new Map<string, { known: boolean; at: number }>();
+  /** When a folder appeared. The ones from the first look have been there for who knows how long. */
+  private appeared = new Map<string, number>();
+  private looked = false;
   constructor(o: T3Options) {
     this.org = o.org;
     // Read each time: a clone can be added while the dispatcher runs.
@@ -141,14 +162,33 @@ export class T3 implements Threads {
     const from = (await this.exec(["git", "-C", path, "remote", "get-url", "origin"]).catch(() => "")).trim();
     const [, scheme, host, name] = ADDRESS.exec(from) ?? SHORT_ADDRESS.exec(from) ?? [];
     const [owner, repo] = name?.split("/") ?? [];
-    if (!host || !repo || owner?.toLowerCase() !== this.org.toLowerCase()) return null;
+    if (!host || !repo || !NAME.test(repo) || owner?.toLowerCase() !== this.org.toLowerCase()) return null;
     if (GITHUB.test(host)) return repo;
     // Somebody with two accounts has names of their own for GitHub in SSH's settings. Only SSH knows where they lead.
     if (/https/i.test(scheme ?? "")) return null;
     const ssh = await this.exec(["ssh", "-G", host]).catch(() => "");
     return GITHUB.test(/^hostname (\S+)$/m.exec(ssh)?.[1] ?? "") ? repo : null;
   }
-  private isClone = async (path: string, repo: string) => (await this.repoIn(path))?.toLowerCase() === repo.toLowerCase();
+  /**
+   * The clones on this machine, together for each repo. What counts is where they come from, not what their folder is called. One
+   * that is called like its repo comes first, and a worktree of another clone comes last.
+   */
+  private async clones(): Promise<Clone[][]> {
+    const all = new Map<string, Clone[]>();
+    for (const path of new Set(this.roots().flatMap(inside))) {
+      if (!existsSync(join(path, ".git"))) continue;
+      const repo = await this.repoIn(path);
+      if (repo) all.set(repo.toLowerCase(), [...(all.get(repo.toLowerCase()) ?? []), { repo, path }]);
+    }
+    const order = ({ repo, path }: Clone) =>
+      basename(path).toLowerCase() === repo.toLowerCase()
+        ? 0
+        : statSync(join(path, ".git"), { throwIfNoEntry: false })?.isDirectory()
+          ? 1
+          : 2;
+    return [...all].sort(([a], [b]) => a.localeCompare(b)).map(([, l]) => l.sort((a, b) => order(a) - order(b)));
+  }
+  private clonesOf = async (repo: string) => (await this.clones()).find(([c]) => c?.repo.toLowerCase() === repo.toLowerCase()) ?? [];
   /** The folders that have a repo's name, whatever is in them. */
   private folders = (repo: string) => [...new Set(this.roots().map((r) => join(r, repo)))].filter((p) => existsSync(join(p, ".git")));
   /** Null: T3 Code doesn't know this folder. */
@@ -164,34 +204,56 @@ export class T3 implements Threads {
   async reach(): Promise<void> {
     await this.listed(this.scratch);
   }
-  /** The folders of the repos that an agent can be sent to on this machine, and of those that T3 Code doesn't know yet. */
-  async repos(): Promise<{ ready: string[]; unknown: string[] }> {
-    const clones = new Map<string, string[]>();
-    for (const path of new Set(this.roots().flatMap(inside))) {
-      if (!existsSync(join(path, ".git"))) continue;
-      const repo = await this.repoIn(path);
-      // `project` looks for a folder with the repo's name.
-      if (repo && basename(path).toLowerCase() === repo.toLowerCase())
-        clones.set(basename(path), [...(clones.get(basename(path)) ?? []), path]);
-    }
-    const ready: string[] = [];
-    const unknown: string[] = [];
-    for (const [, paths] of [...clones].sort(([a], [b]) => a.localeCompare(b))) {
-      let known: string | undefined;
-      for (const path of paths) known ??= (await this.listed(path)) ? path : undefined;
+  /** Whether it's a project there. */
+  private async knows(path: string): Promise<boolean> {
+    const known = !!(await this.listed(path));
+    this.asked.set(path, { known, at: Date.now() });
+    return known;
+  }
+  private async firstKnown(clones: Clone[]): Promise<Clone | undefined> {
+    for (const c of clones) if (await this.knows(c.path)) return c;
+  }
+  /** The repos that an agent can be sent to on this machine, and those that T3 Code doesn't know yet. */
+  async repos(): Promise<{ ready: Clone[]; unknown: Clone[] }> {
+    const ready: Clone[] = [];
+    const unknown: Clone[] = [];
+    for (const clones of await this.clones()) {
+      const known = await this.firstKnown(clones);
       if (known) ready.push(known);
-      else unknown.push(paths[0] as string);
+      else unknown.push(clones[0] as Clone);
     }
     return { ready, unknown };
   }
+  /** The names of the ready ones, for somebody who asks all the time. What is new here is in it at once, the rest soon. */
+  async ready(): Promise<string[]> {
+    const all = await this.clones();
+    const known = (c: Clone) => !!this.asked.get(c.path)?.known;
+    const at = (c: Clone) => this.asked.get(c.path)?.at ?? 0;
+    const due = all.flatMap((clones) => {
+      const one = clones.find(known);
+      return one ? (Date.now() - at(one) > STILL_KNOWN ? [one] : []) : clones;
+    });
+    for (const { path } of all.flat()) if (!this.appeared.has(path)) this.appeared.set(path, this.looked ? Date.now() : 0);
+    this.looked = true;
+    const old = (c: Clone) => Number(Date.now() - (this.appeared.get(c.path) ?? 0) > NEW);
+    const again = due.filter(at).sort((a, b) => old(a) - old(b) || at(a) - at(b));
+    for (const c of [...due.filter((x) => !at(x)), ...again.slice(0, ASKS)])
+      await this.knows(c.path).catch(async (e: unknown) => {
+        // One folder that T3 Code can't read says nothing about the others, unless it doesn't answer at all.
+        await this.reach();
+        console.error(`${c.path}:`, e instanceof Error ? e.message : e);
+        this.asked.set(c.path, { known: known(c), at: Date.now() });
+      });
+    return all.filter((clones) => clones.some(known)).map(([c]) => (c as Clone).repo);
+  }
   /** The first clone of the repo that T3 Code knows as a project. */
   private async project(repo: string): Promise<string> {
-    const clones: string[] = [];
-    for (const path of this.folders(repo)) if (await this.isClone(path, repo)) clones.push(path);
-    for (const path of clones) if (await this.listed(path)) return path;
+    const clones = await this.clonesOf(repo);
+    const known = await this.firstKnown(clones);
+    if (known) return known.path;
     throw new Refused(
-      clones.length
-        ? `Add ${clones[0]} as a project in T3 Code first.`
+      clones[0]
+        ? `Add ${clones[0].path} as a project in T3 Code first.`
         : `Clone ${this.org}/${repo} on the machine that runs your agents, for example into ~/code, and add it as a project in T3 Code first.`,
     );
   }
@@ -222,7 +284,7 @@ export class T3 implements Threads {
       // In every folder it can be in: with another clone, or another version of this file, it may have started elsewhere. Only
       // the run's id in the first message counts, so it does no harm to look into a folder where nothing would be started now.
       const lists: Listed[][] = [];
-      for (const path of this.folders(l.repo)) {
+      for (const path of new Set([...this.folders(l.repo), ...(await this.clonesOf(l.repo)).map((c) => c.path)])) {
         const threads = await this.listed(path);
         if (threads) lists.push(threads);
       }

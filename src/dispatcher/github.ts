@@ -5,18 +5,28 @@ import type { Exec } from "./t3.ts";
 
 /** GitHub's clock and this one can differ a little. */
 const SLACK = 30_000;
+const MINUTE = 60_000;
 const from = (since: string) => `${new Date(+new Date(since) - SLACK).toISOString().slice(0, 19)}Z`;
 const lines = (s: string) => s.split("\n").filter(Boolean);
 const names = (out: string, login: string) => lines(out).some((l) => l.toLowerCase() === login.toLowerCase());
 
+/** Whose machine this is. `github`: their number there, which stays when the login changes. */
+export interface Owner {
+  login?: string;
+  github?: number | null;
+}
+
 export class GitHub {
-  private login = "";
+  private account = { login: "", id: 0, at: 0 };
   private branches = new Map<string, string>();
   private org: string;
   private exec: Exec;
-  constructor(org: string, exec: Exec) {
+  private owner: () => Owner;
+  /** `owner`: who this machine works for, once Lines has said it. */
+  constructor(org: string, exec: Exec, owner: () => Owner = () => ({})) {
     this.org = org;
     this.exec = exec;
+    this.owner = owner;
   }
 
   /** Runs a command that changes something, and says when it certainly didn't. */
@@ -28,14 +38,34 @@ export class GitHub {
       throw refused(text) ? new Refused(text) : e;
     }
   }
-  private me = async () => (this.login ||= (await this.exec(["gh", "api", "user", "--jq", ".login"])).trim());
+  /** Somebody with two accounts can switch between them at any time. */
+  private async me(newest = false) {
+    if (newest || Date.now() - this.account.at > MINUTE) {
+      const [login = "", id] = (await this.exec(["gh", "api", "user", "--jq", '"\\(.login) \\(.id)"'])).trim().split(" ");
+      this.account = { login, id: Number(id) || 0, at: Date.now() };
+    }
+    return this.account;
+  }
+  /**
+   * Throws `Refused` if `gh` is signed in as somebody else than the owner of this machine: what is done here is in their name.
+   * It asks GitHub each time, so that switching back helps at once.
+   */
+  isOwner = async () => {
+    const { login, github } = this.owner();
+    if (!login) return;
+    const me = await this.me(true);
+    if (github && me.id ? me.id === github : me.login.toLowerCase() === login.toLowerCase()) return;
+    throw new Refused(
+      `gh is signed in as ${me.login} on this machine, but in Lines you are ${login}. Run there: gh auth switch (or gh auth login, if it doesn't know ${login} yet).`,
+    );
+  };
 
   comment = async (repo: string, number: number, body: string) => {
     await this.write(["gh", "pr", "comment", String(number), "--repo", `${this.org}/${repo}`, "--body", body]);
   };
   /** Matching comments by the user's account. An older copy in the clock-skew window is kept out of the next lookup. */
   priorComments = async (repo: string, number: number, body: string, since: string): Promise<string[]> => {
-    const me = await this.me();
+    const { login: me } = await this.me();
     const at = from(since);
     const path = `repos/${this.org}/${repo}/issues/${number}/comments?per_page=100&since=${at}`;
     const jq = `.[] | select(.created_at >= "${at}") | [(.id | tostring), .user.login, .body] | @json`;
@@ -118,7 +148,7 @@ export class GitHub {
   };
 
   assign = async (repo: string, number: number, who: string) => {
-    const login = await this.me();
+    const { login } = await this.me();
     if (login.toLowerCase() !== who.toLowerCase())
       throw new Error(`The GitHub CLI next to the dispatcher is signed in as ${login}, not as ${who}`);
     const path = `repos/${this.org}/${repo}/issues/${number}/assignees`;

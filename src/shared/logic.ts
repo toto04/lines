@@ -2,6 +2,7 @@
 import { type Org, orgOf } from "./org";
 import type {
   Action,
+  AutoReviews,
   Follow,
   Issue,
   Item,
@@ -90,16 +91,32 @@ const isBusy = (r: Run) => ["queued", "working", "question"].includes(r.state);
 export const hasAgent = (r: Pick<Run, "kind">) => r.kind !== "ask-review" && r.kind !== "rabbit-trigger";
 /** An automatic review that found no way to start, for example because the machine doesn't have the repo. */
 export const neverStarted = (r: Run) => !!r.auto && r.state === "failed" && !r.thread && !r.unsure;
+const TRY_AGAIN = 5 * 60_000;
+const TRY_WITHIN = 6 * 36e5;
 /**
- * If the machine can start agents in this repo, going by the last one that began there. "failed": the last automatic review never
- * got a thread, for example because the repo isn't there. The next one would end the same way, so they wait until an agent
- * has started there or another machine is linked. "new": nobody knows yet, so one goes first. `runs`: newest first.
+ * How the last start in this repo went. "known": an agent began there, or the machine says that it has the repo and none has
+ * tried. "new": nobody knows yet, so one goes first. "failed": the last automatic review never got a thread.
+ *
+ * `again`: when to try after that. If an agent has started there before, or the machine has the repo, it's something that
+ * passes, like GitHub not answering. Each wait is as long as it hasn't worked until then. null: the repo probably isn't
+ * there, and the next one would end the same way, so they wait until an agent has started there or another machine is linked.
+ * `runs`: newest first.
  */
-export function startsIn(runs: Run[], since: string | null | undefined, repo?: string): "known" | "new" | "failed" {
-  const last = runs.find(
+export function startsIn(
+  runs: Run[],
+  { since, repos }: Pick<World["dispatcher"], "since" | "repos">,
+  repo?: string,
+): { how: "known" | "new" | "failed"; again: number | null } {
+  const all = runs.filter(
     (r) => r.on?.split("#")[0] === repo && hasAgent(r) && (!since || r.created > since) && (r.thread || neverStarted(r)),
   );
-  return !last ? "new" : last.thread ? "known" : "failed";
+  const has = !!repos?.some((r) => r.toLowerCase() === repo?.toLowerCase());
+  const worked = all.findIndex((r) => r.thread);
+  const failed = all.slice(0, worked < 0 ? undefined : worked).map((r) => +new Date(r.updated));
+  if (!failed.length) return { how: all.length || has ? "known" : "new", again: null };
+  const last = Math.max(...failed);
+  const wait = Math.min(TRY_WITHIN, Math.max(TRY_AGAIN, last - Math.min(...failed)));
+  return { how: "failed", again: worked >= 0 || has ? last + wait : null };
 }
 /** Agents that push to a pull request. */
 const writes = (r: Run) => ["work", "look-after", "rabbit-fix", "custom"].includes(r.kind);
@@ -275,6 +292,33 @@ export class Model {
   get machine() {
     return !this.w.dispatcher.none;
   }
+  /** The run whose agent wrote a pull request. It knows it best, so its thread goes on when somebody has to look after it. */
+  wrote = (p: Key) => this.w.runs.find((r) => r.pr === p && r.thread && r.kind !== "review" && r.state !== "cancelled");
+  /**
+   * The repo that a new agent would need and that isn't on the user's machine. Null if nothing is missing, and as long as the
+   * machine hasn't said what it has. `stay`: whether it stays with the pull request.
+   */
+  notHere(kind: RunKind, k: Key | null, stay = true): string | null {
+    const { repos } = this.w.dispatcher;
+    // The dispatcher does these two itself, on GitHub.
+    if (!repos || !k || kind === "ask-review" || kind === "rabbit-trigger") return null;
+    // The thread of its agent does, unless another machine was linked since.
+    const wrote = kind === "look-after" && stay && this.wrote(k);
+    if (wrote && wrote.created >= (this.w.dispatcher.since ?? "")) return null;
+    const repo = (k.startsWith("task:") ? this.task(k)?.from : k)?.split("#")[0];
+    return repo && !repos.some((r) => r.toLowerCase() === repo.toLowerCase()) ? repo : null;
+  }
+  /** The repos where an automatic review would start, if they were on the user's machine. */
+  reviewsNotHere(mode: AutoReviews): string[] {
+    const theirs = this.pulls.filter(
+      (p) => p.state === "open" && p.author !== this.w.me && this.w.team.includes(p.author) && !p.fork && !p.outside,
+    );
+    const wanted = theirs.filter((p) => mode === "team" || (mode === "asked" && p.requested.includes(this.w.me)));
+    return [...new Set(wanted.flatMap((p) => this.notHere("review", p.key) ?? []))].sort();
+  }
+  /** What to do about that. */
+  toHave = (repo: string) =>
+    `${repo} isn’t on ${this.w.box} yet. Clone ${this.w.org}/${repo} there and add the folder as a project in T3 Code. Lines sees it within a few minutes.`;
 
   /** Every open issue that can't finish before this one. */
   behind(k: Key): number {
