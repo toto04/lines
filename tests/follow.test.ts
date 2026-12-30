@@ -199,6 +199,18 @@ describe("an agent that wrote a pull request", () => {
     followTick(s.first, Date.now() + 6 * 60_000);
     expect(wakes()).toHaveLength(1);
   });
+  test("its user hears why it can't go on, but not every few minutes", async () => {
+    const run = await handed();
+    s.saveRaw([mine(run, { checks: "FAILURE" })]);
+    const error = "gh is signed in as bot on this machine";
+    const notes = () => s.first.world().notes.filter((n) => n.text === error);
+    for (const after of [0, 6, 12]) {
+      followTick(s.first, Date.now() + after * 60_000);
+      await post("/api/dispatch/sent", { id: wakes()[0]?.id, busy: true, error });
+      expect([wakes(), s.first.getRun(run).state]).toEqual([[], "watching"]);
+      expect(notes()).toMatchObject([{ kind: "warning", run }]);
+    }
+  });
   test("stops after too many rounds, when the user says so, and when it's merged", async () => {
     const run = await handed();
     s.saveRaw([mine(run, { checks: "FAILURE" })]);

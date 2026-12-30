@@ -1,5 +1,5 @@
-import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { afterAll, describe, expect, setSystemTime, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { message } from "../src/dispatcher/dispatch";
@@ -60,7 +60,10 @@ test("says what to do when T3 Code doesn't know the repo", async () => {
   expect(t3.launch({ title: "T", message: "M", repo: "tools", run: "r5" })).rejects.toThrow("Clone Acme/tools");
 });
 test("knows which repos an agent can be sent to", async () => {
-  expect(await t3.repos()).toEqual({ ready: [join(root, "web")], unknown: [join(root, "docs")] });
+  expect(await t3.repos()).toEqual({
+    ready: [{ repo: "web", path: join(root, "web") }],
+    unknown: [{ repo: "docs", path: join(root, "docs") }],
+  });
 });
 test("finds the thread of a run by its first message, not by its title alone", async () => {
   const brief = (run: string) => message({ type: "launch", id: run, run, text: "Do it" });
@@ -212,6 +215,144 @@ describe("a repo's clone", () => {
   test("asks SSH only for names that it can know", async () => {
     expect((await picks({ a: "git@github.com:Acme/web.git", b: "git@work:Acme/web.git" }, ["b"])).asked).toEqual(["work"]);
     expect((await picks({ a: "https://work/Acme/web.git" })).asked).toEqual([]);
+  });
+});
+describe("the repos on a machine", () => {
+  /** A machine whose folders, and what T3 Code knows of them, change while Lines works. */
+  const machine = () => {
+    const home = mkdtempSync(join(tmpdir(), "lines-"));
+    afterAll(() => rmSync(home, { recursive: true, force: true }));
+    const origins = new Map<string, string>();
+    const unknown = new Set<string>();
+    const broken = new Set<string>();
+    const asked: string[] = [];
+    const t = new T3({
+      org: "Acme",
+      roots: [home],
+      exec: async (cmd) => {
+        const at = (cmd.find((c) => c.startsWith(home)) ?? "").slice(home.length + 1);
+        if (cmd.includes("get-url")) return `${origins.get(at)}\n`;
+        if (cmd[2] === "start") return JSON.stringify({ threadId: at });
+        if (cmd[2] !== "list") return "";
+        asked.push(at);
+        if (broken.has(at)) throw new Error("This project can't be read");
+        if (unknown.has(at)) throw new Error("No T3 Code project matches that path");
+        return "[]";
+      },
+    });
+    return {
+      t,
+      home,
+      unknown,
+      broken,
+      /** `worktree`: git keeps a file there instead of a folder. */
+      clone(folder: string, from: string, worktree = false) {
+        origins.set(folder, `https://github.com/${from}`);
+        mkdirSync(join(home, folder, worktree ? "." : ".git"), { recursive: true });
+        if (worktree) writeFileSync(join(home, folder, ".git"), "gitdir: elsewhere");
+      },
+      launch: (repo: string) => t.launch({ title: "T", message: "M", repo, run: "r1" }).catch((e: Error) => e.message),
+      /** Which folders T3 Code was asked about since the last time. */
+      asked: () => asked.splice(0),
+    };
+  };
+  test("are found by where they come from, whatever their folder is called", async () => {
+    const m = machine();
+    m.clone("site", "acme/Web.git");
+    m.clone(".github", "Acme/.github");
+    m.clone("docs", "me/docs");
+    m.clone("tools", "Umbrella/tools");
+    expect(await m.t.ready()).toEqual([".github", "Web"]);
+    expect((await m.t.repos()).ready).toEqual([
+      { repo: ".github", path: join(m.home, ".github") },
+      { repo: "Web", path: join(m.home, "site") },
+    ]);
+    expect(await m.launch("web")).toBe("site");
+    expect(await m.launch("site")).toContain("Clone Acme/site");
+    // A fork, and one with the same name somewhere else.
+    expect(await m.launch("docs")).toContain("Clone Acme/docs");
+    expect(await m.launch("tools")).toContain("Clone Acme/tools");
+  });
+  test("are each used where they're called like the repo, and only then in a copy or a worktree", async () => {
+    const m = machine();
+    m.clone("a-worktree", "Acme/web", true);
+    expect(await m.launch("web")).toBe("a-worktree");
+    m.clone("copy", "Acme/web");
+    expect(await m.launch("web")).toBe("copy");
+    m.clone("web", "Acme/web");
+    expect(await m.launch("web")).toBe("web");
+    m.unknown.add("web");
+    expect(await m.launch("web")).toBe("copy");
+    for (const f of ["copy", "a-worktree"]) m.unknown.add(f);
+    expect(await m.launch("web")).toBe(`Add ${join(m.home, "web")} as a project in T3 Code first.`);
+    expect(await m.t.ready()).toEqual([]);
+  });
+  test("are looked at again and again without asking T3 Code about all of them", async () => {
+    try {
+      const m = machine();
+      setSystemTime(new Date("2026-01-01T10:00:00Z"));
+      const later = (minutes: number) => void setSystemTime(Date.now() + minutes * 60_000);
+      m.clone("web", "Acme/web");
+      for (let i = 0; i < 20; i++) {
+        m.clone(`new${i}`, `Acme/new${i}`);
+        m.unknown.add(`new${i}`);
+      }
+      expect(await m.t.ready()).toEqual(["web"]);
+      expect(m.asked().length).toBe(21);
+      // One that was added to T3 Code is found after a few looks.
+      m.unknown.delete("new8");
+      const seen: string[] = [];
+      for (let i = 0; i < 3; i++) {
+        later(1);
+        await m.t.ready();
+        const now = m.asked();
+        expect(now.length).toBeLessThanOrEqual(8);
+        seen.push(...now);
+      }
+      expect(new Set(seen).size).toBe(20);
+      expect(await m.t.ready()).toEqual(["new8", "web"]);
+      // A new clone doesn't have to wait behind the others until it's a project.
+      m.clone("api", "Acme/api");
+      m.unknown.add("api");
+      expect(await m.t.ready()).toEqual(["new8", "web"]);
+      later(1);
+      m.unknown.delete("api");
+      expect(await m.t.ready()).toEqual(["api", "new8", "web"]);
+      // One that is gone from the disk, too.
+      rmSync(join(m.home, "api"), { recursive: true });
+      expect(await m.t.ready()).toEqual(["new8", "web"]);
+      // And one that was taken out of T3 Code after a while.
+      m.unknown.add("web");
+      expect(await m.t.ready()).toEqual(["new8", "web"]);
+      for (let i = 0; i < 14; i++) {
+        later(1);
+        await m.t.ready();
+      }
+      expect(await m.t.ready()).toEqual(["new8"]);
+    } finally {
+      setSystemTime();
+    }
+  });
+  test("are told without the odd ones", async () => {
+    const m = machine();
+    m.clone("web", "Acme/web");
+    m.clone("odd", "Acme/web?x=1");
+    m.clone("bad", "Acme/bad");
+    m.broken.add("bad");
+    expect(await m.t.ready()).toEqual(["web"]);
+    m.broken.delete("bad");
+    expect(await m.t.ready()).toEqual(["bad", "web"]);
+  });
+  test("stay unknown while T3 Code doesn't answer", async () => {
+    const t = new T3({
+      org: "Acme",
+      roots: [root],
+      exec: async (cmd) => {
+        if (cmd[0] === "git") return "https://github.com/Acme/web";
+        throw new Error("Could not reach the T3 Code server");
+      },
+    });
+    expect(t.ready()).rejects.toThrow("Could not reach");
   });
 });
 describe("a thread that has started already", () => {

@@ -61,7 +61,7 @@ You need T3 Code running on that machine, and `gh` signed in with your account.
 1. On "Agents", press **Connect a machine**. Lines shows one command with a code that works once, for ten minutes:
 
    ```sh
-   npx --allow-remote=root https://lines.example.org/box-7.tgz link K7QF-29XM
+   npx --allow-remote=root https://lines.example.org/box-8.tgz link K7QF-29XM
    ```
 
 2. Run it on the machine. It checks what it needs, starts in the background and starts again after a reboot:
@@ -341,7 +341,7 @@ Each step is a pull request of its own again, and Naydra goes on as it is until 
 
 **4.5 Which repos are there.**
 
-- [ ] Repos by their remote, and "not on your machine" in the dialog.
+- [x] Repos by their remote, and "not on your machine" in the dialog.
 
 **4.6 Naydra moves over.**
 

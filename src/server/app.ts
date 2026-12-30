@@ -118,6 +118,7 @@ const Body = {
     priorComments: z.array(z.string()).optional(),
     threadRun: z.string().nullable().optional(),
   }),
+  repos: z.object({ repos: z.array(z.string().regex(/^[\w.-]{1,100}$/)).max(2000) }),
   sent: z.object({
     id: z.string(),
     busy: z.boolean().optional(),
@@ -176,6 +177,7 @@ export const ROUTES = {
   "POST /api/dispatch/attempt": ["agent"],
   "POST /api/dispatch/sent": ["agent"],
   "POST /api/dispatch/update": ["agent"],
+  "POST /api/dispatch/repos": ["agent"],
   "GET /api/world": ["user"],
   "GET /api/events": ["user"],
   // It names private repos that Lines leaves out. With a code from the server it's there for when nobody can sign in.
@@ -396,6 +398,8 @@ export function createApp(o: AppOptions) {
     return {
       org,
       name: my.box,
+      login: my.login,
+      github: my.github,
       jobs: list,
       watch: my
         .activeRuns()
@@ -481,6 +485,8 @@ export function createApp(o: AppOptions) {
     if (b.kind === "work" && b.on && m.issue(b.on)?.open === false) throw new Conflict("This issue is closed already");
     const t = b.on ? m.task(b.on) : undefined;
     if (!m.machine) throw new Conflict("No machine is connected to your account, so there is nothing that an agent could run on");
+    const missing = m.notHere(b.kind, b.on, b.follow);
+    if (missing) throw new Conflict(m.toHave(missing));
     const theirs = b.on && m.issue(b.on) && my.theirs(b.on);
     if (theirs) throw new Conflict(`${theirs}, and one is enough for an issue`);
     if (t && t.assignee !== my.login) throw new Conflict(t.assignee ? `${t.assignee} has this to-do` : "Take this to-do first");
@@ -523,8 +529,8 @@ export function createApp(o: AppOptions) {
     if (b.kind === "look-after") {
       if (p?.state !== "open" || p.author !== m.w.me) throw new Conflict("Agents only look after your own open pull requests");
       if (!stay) return my.addRun({ ...run, pr: p.key });
-      // The agent that wrote it knows it best, so its thread goes on. Without one, a new agent starts at the first thing to do.
-      const wrote = m.w.runs.find((r) => r.pr === p.key && r.thread && r.kind !== "review" && r.state !== "cancelled");
+      // Without that thread, a new agent starts at the first thing to do.
+      const wrote = m.wrote(p.key);
       const r = my.addRun({
         ...run,
         pr: p.key,
@@ -660,6 +666,10 @@ export function createApp(o: AppOptions) {
     },
     "POST /api/dispatch/sent": ({ my, req }) => sent(my, req),
     "POST /api/dispatch/update": ({ my, req }) => update(my, req),
+    "POST /api/dispatch/repos": async ({ my, req }) => {
+      my.hasRepos((await read(req, Body.repos)).repos);
+      return json({ ok: true });
+    },
     "GET /api/world": world,
     "GET /api/events": ({ my, req, still }) => events(my, req.signal, still),
     "GET /api/status": status,
