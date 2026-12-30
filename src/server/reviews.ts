@@ -41,7 +41,8 @@ export interface Start {
   why: NonNullable<Run["auto"]>;
 }
 
-const ready = (p: Pull) => p.state === "open" && !p.draft && !p.conflicts && p.checks !== "FAILURE";
+/** Apart from the time it needs to go quiet. */
+export const ready = (p: Pull) => p.state === "open" && !p.draft && !p.conflicts && p.checks !== "FAILURE";
 const reviewsOf = (m: Model, p: Pull) => m.w.runs.filter((r) => r.kind === "review" && (r.pr === p.key || r.on === p.key));
 /** On its way or at work. One that waits for an answer or for news does neither. */
 export const reviewing = (runs: Run[]) => runs.filter((r) => r.kind === "review" && ["queued", "working"].includes(r.state)).length;

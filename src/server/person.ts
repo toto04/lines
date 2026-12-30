@@ -6,12 +6,13 @@
 import type { Database } from "bun:sqlite";
 import type { Observation } from "../dispatcher/dispatch";
 import { BOX_VERSION } from "../shared/box";
-import { agentsOf, connected, hasAgent, isActive, Model, neverStarted, pushedBy, uniq } from "../shared/logic";
+import { agentsOf, connected, hasAgent, isActive, isFirst, Model, neverStarted, pushedBy, uniq } from "../shared/logic";
 import { atStart, finder, MACHINE } from "../shared/org";
 import type {
   AccountInfo,
   AutoReviews,
   Busy,
+  DefaultReviewer,
   Follow,
   Item,
   Key,
@@ -43,6 +44,8 @@ export const DISPATCHER_REVIEW_EVIDENCE = 4;
 export const DISPATCHER_ATTEMPTS = 5;
 /** Says which repos it has. What one said before somebody went back to an older version isn't true for long. */
 export const DISPATCHER_REPOS = 8;
+/** Asks the default reviewer: it makes sure that nobody was asked and nobody has reviewed. */
+export const DISPATCHER_FIRST_REVIEW = 9;
 /** A dispatcher that can't check a recorded message may hold it for this long. */
 export const DELIVERY_WAIT = 6 * 36e5;
 /** What the user allowed an agent while a message was on its way. If the message is taken back, the agent doesn't know yet. */
@@ -176,6 +179,19 @@ export class Person {
   }
   chooseReviews(mode: AutoReviews) {
     this.set("reviews", choose(this.model(), this.reviews, mode, now()));
+    this.tell();
+  }
+  /** Whom Lines asks to review their new pull requests. null: nobody. */
+  get reviewer() {
+    return this.setting<DefaultReviewer>("reviewer");
+  }
+  chooseReviewer(login: string | null) {
+    const was = this.reviewer;
+    if (login === (was?.login ?? null)) return;
+    if (login === this.login) throw new Conflict("Nobody can review their own pull requests");
+    if (login && !this.model().w.team.includes(login)) throw new Conflict(`${login} isn’t on the team`);
+    // With somebody else, what was opened since the first choice still counts.
+    this.set("reviewer", login ? { login, since: was?.since ?? now() } : null);
     this.tell();
   }
   /** All of it is saved or nothing: a review that starts without its mark would start again after a restart. */
@@ -395,6 +411,7 @@ export class Person {
         old: v < DISPATCHER,
         behind: v < DISPATCHER_TIDY,
         reviewEvidence: v >= DISPATCHER_REVIEW_EVIDENCE,
+        firstReview: v >= DISPATCHER_FIRST_REVIEW,
         none: !linked,
         since: linked?.since ?? null,
         repos: linked && v >= DISPATCHER_REPOS ? this.repos : null,
@@ -406,6 +423,7 @@ export class Person {
       items,
       openRoots,
       team,
+      reviewer: this.reviewer,
       reviewers,
       tasks,
       orders: saved.orders.filter((o) => open.has(o.first) || open.has(o.next)),
@@ -635,7 +653,7 @@ export class Person {
 
   /* Runs */
   getRun = (i: string) => this.own.one<Run>("runs", i);
-  private maybeRun = (i: string) => this.own.maybe<Run>("runs", i);
+  maybeRun = (i: string) => this.own.maybe<Run>("runs", i);
   addRun(r: { kind: RunKind; on: Key | null; title: string; brief: string } & Partial<Run>): Run {
     // "Something else" on a pull request can be asked for twice. Two agents on one issue would open two pull requests.
     const free = r.kind === "custom" || (r.kind === "work" && !!r.pr);
@@ -886,9 +904,14 @@ export class Person {
       return this.updateRun(i, { state: "cancelled" });
     })();
   }
+  /** A request to the default reviewer that didn't go out. Nobody chose it, so nobody has to hear of it, and it can come again. */
+  discardFirst = (r: Run) => this.updateRun(r.id, { state: "cancelled", seen: true, reviewRequest: "discarded" });
   /** They can't use Lines any more, or have no box. */
   stopAll() {
-    for (const r of this.activeRuns()) this.cancelRun(r.id);
+    for (const r of this.activeRuns()) {
+      if (r.state === "queued" && isFirst(r)) this.discardFirst(r);
+      else this.cancelRun(r.id);
+    }
     this.giveUp(() => true);
   }
   /**

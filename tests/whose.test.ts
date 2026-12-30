@@ -169,7 +169,8 @@ function two() {
   marco.rename(`${MARK} box`);
   marco.hasRepos(["web", `${MARK}-repo`]);
   marco.chooseReviews("asked");
-  s.db.run("UPDATE settings SET json=json_set(json, '$.marks', json(?)) WHERE owner=?", [
+  marco.chooseReviewer("bruno");
+  s.db.run("UPDATE settings SET json=json_set(json, '$.marks', json(?)) WHERE owner=? AND name='reviews'", [
     ...[JSON.stringify({ "web#2": { asked: `${MARK} asked`, at: `${MARK} at`, over: true } }), marco.id],
   ]);
   marco.seen(Date.parse("2001-02-03T04:05:06Z"));
@@ -236,7 +237,11 @@ describe("what one person has", () => {
       "POST /api/members/:id": () => [],
       "GET /api/account": () => [["/api/account"]],
       "POST /api/account/sign-out": () => [false, true].map((everywhere) => ["/api/account/sign-out", { body: { everywhere } }]),
-      "POST /api/settings": () => ["asked", "team", "off"].map((reviews) => ["/api/settings", { body: { reviews } }]),
+      "POST /api/settings": () =>
+        [...["asked", "team", "off"].map((reviews) => ({ reviews })), ...["bruno", null].map((reviewer) => ({ reviewer }))].map((body) => [
+          "/api/settings",
+          { body },
+        ]),
       "POST /api/tokens": () => ["widget", "agent"].map((kind) => ["/api/tokens", { body: { kind, name: "My phone" } }]),
       "POST /api/tokens/:id/revoke": (id) => [[`/api/tokens/${id("token")}/revoke`, { method: "POST" }]],
       "POST /api/seen": () => [["/api/seen", { method: "POST" }]],
@@ -313,6 +318,7 @@ describe("what one person has", () => {
       ...{ signOut: true, tokens: [], members: null },
       machine: { name: null, at: expect.any(String), since: null },
       reviews: "off",
+      reviewer: null,
     });
 
     x.s.change(x.marco, x.anna.id, { admin: true });

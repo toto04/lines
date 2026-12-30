@@ -10,6 +10,8 @@
 
 /** It certainly didn't happen. Any other error leaves that open. */
 export class Refused extends Error {}
+/** The dispatcher didn't even try: what it was for isn't there any more. */
+export class Changed extends Refused {}
 
 /** What a look at T3 Code or GitHub says. `later`: it can't be told yet. `never`: it can't be told at all. */
 export type Seen = "yes" | "no" | "later" | "never";

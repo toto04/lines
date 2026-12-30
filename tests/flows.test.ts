@@ -10,7 +10,7 @@ import { followTick } from "../src/server/follow";
 import type { Person } from "../src/server/person";
 import type { Store } from "../src/server/store";
 import { rabbitTick } from "../src/server/sync";
-import { isActive } from "../src/shared/logic";
+import { isActive, isFirst } from "../src/shared/logic";
 import type { Pull, Run, Task, Widget } from "../src/shared/types";
 import { dispatcher, issue, pull, store } from "./helpers";
 
@@ -188,6 +188,7 @@ class Sim {
             updated: p.updated ?? "",
             reviewedAt: p.reviews.find((r) => r.author?.login === reviewer)?.submittedAt ?? undefined,
             requested: reviewer ? p.requested?.includes(reviewer) : undefined,
+            taken: reviewer ? !!p.requested?.length || p.reviews.length > 0 : undefined,
           };
         },
         {
@@ -3999,8 +4000,12 @@ function check(x: Sim) {
     const ids = t.heard.flatMap((h) => /Message id: (\w+)/.exec(h)?.[1] ?? []);
     expect(ids.filter((i, n) => ids.indexOf(i) !== n)).toEqual([]);
   }
-  // Nobody asks by hand in these lives, so every request is for a commit that an agent said is its own.
-  expect(x.asked.filter((a) => !x.claimed.has(a.split(" ")[2] as string))).toEqual([]);
+  // The default reviewer is asked once for each pull request, whatever happens to it later.
+  const firsts = x.s.first.runs().filter((r) => isFirst(r) && r.state !== "queued");
+  expect(firsts.length).toBe(new Set(firsts.map((r) => r.on)).size);
+  // Nobody asks by hand in these lives, so every other request is for a commit that an agent said is its own.
+  const first = new Set(firsts.map((r) => `${r.on} ${r.brief} ${(r.reviewRequest as { head: string }).head}`));
+  expect(x.asked.filter((a) => !first.has(a) && !x.claimed.has(a.split(" ")[2] as string))).toEqual([]);
   // Whoever can merge something has it on their list, and everybody reads the same about it, whoever's agent is there.
   const anna = x.s
     .everybody()
@@ -4018,6 +4023,7 @@ function check(x: Sim) {
 
 async function live(seed: number, steps: number) {
   const x = new Sim();
+  x.version = 9;
   x.s.addUser("anna");
   const r = random(seed);
   // Every other life has a bad connection.
@@ -4146,6 +4152,7 @@ async function live(seed: number, steps: number) {
       if (k) Object.assign(x.pr(k), { decision: "APPROVED", reviews: [review("me", "APPROVED", x.pr(k).head as string)], updated: now() });
     },
     reviews: () => x.press("settings", { reviews: r.of(["off", "asked", "team", "team"]) }),
+    reviewer: () => x.press("settings", { reviewer: r.of(["anna", "anna", "bruno", null]) as string | null }),
     theyAskAgain: () => {
       const k = r.of([...open("anna"), ...open("bruno")]);
       if (k) Object.assign(x.pr(k), { requested: ["me"], updated: now() });
@@ -4397,6 +4404,138 @@ describe("automatic reviews", () => {
     await x.hand("review", a);
     for (let i = 0; i < 3; i++) await x.tick();
     expect(auto(x.s.first).at(-1)).toBe(`${b} ready working`);
+  });
+});
+
+describe("the default reviewer", () => {
+  /** Both machines are new enough, and mine asks anna. */
+  async function begin(version = 9) {
+    const x = new Sim();
+    const anna = x.join("anna");
+    x.version = version;
+    for (const p of [x.s.first, anna]) dispatcher(x.s, String(version), p);
+    await x.press("settings", { reviewer: "anna" });
+    await x.tick(1);
+    return { x, anna };
+  }
+  const requests = (x: Sim) =>
+    x.s.first
+      .runs()
+      .filter((r) => r.kind === "ask-review")
+      .map((r) => r.state)
+      .reverse();
+
+  test("from an agent's pull request to the other person's agent reviewing it, without a click", async () => {
+    const { x, anna } = await begin();
+    await x.press("settings", { reviews: "asked" }, true, "anna");
+    const issue = "web#900";
+    x.addIssue(issue);
+    x.read();
+    const run = (await x.hand("work", issue)).id;
+    await x.tick();
+    const k = x.addPull({ author: "me", closes: [issue] });
+    // It's still at work.
+    for (let i = 0; i < 3; i++) await x.tick();
+    expect(x.asked).toEqual([]);
+    x.report(run, { pr: k });
+    for (let i = 0; i < 4; i++) await x.tick();
+    expect(x.asked).toEqual([`${k} anna ${x.pr(k).head}`]);
+    expect(requests(x)).toEqual(["reported"]);
+    const hers = anna.activeRuns().filter((r) => r.kind === "review");
+    expect(hers).toMatchObject([{ on: k, auto: "asked", state: "working" }]);
+    expect(x.threads.get(`th-${hers[0]?.id}`)?.heard).toHaveLength(1);
+    for (let i = 0; i < 5; i++) await x.tick(10);
+    expect(x.asked).toHaveLength(1);
+  });
+
+  test("an unknown outcome is looked up before it's tried again", async () => {
+    for (const arrived of [true, false]) {
+      const { x } = await begin();
+      const k = x.addPull({ author: "me" });
+      // Lines records the attempt. Then either GitHub's answer gets lost, or the machine stops before it asks.
+      const plan = arrived ? [false, false, true] : [false, true];
+      x.online = false;
+      await x.tick();
+      expect(requests(x)).toEqual(["queued"]);
+      x.online = true;
+      x.drops = () => plan.shift() ?? false;
+      const { jobs } = await x.lines.poll();
+      await x.d.batch(jobs).catch(() => {});
+      expect(x.asked).toHaveLength(arrived ? 1 : 0);
+      x.restart();
+      for (let i = 0; i < 4; i++) await x.tick(2);
+      expect([arrived, x.asked, requests(x)]).toEqual([arrived, [`${k} anna ${x.pr(k).head}`], ["reported"]]);
+    }
+  });
+
+  test("somebody was asked on GitHub a moment before: nobody else is", async () => {
+    const { x } = await begin();
+    const k = x.addPull({ author: "me" });
+    x.online = false;
+    await x.tick();
+    const { jobs } = await x.lines.poll();
+    expect(jobs).toMatchObject([{ type: "ask-review", reviewRequest: { first: true } }]);
+    // Lines hasn't read this yet.
+    x.pr(k).requested = ["bruno"];
+    await x.d.batch(jobs);
+    expect([x.asked, requests(x)]).toEqual([[], ["cancelled"]]);
+    x.online = true;
+    for (let i = 0; i < 4; i++) await x.tick(5);
+    expect([x.asked, requests(x)]).toEqual([[], ["cancelled"]]);
+  });
+
+  test("the user does something after the machine took the job: that counts", async () => {
+    const acts: [string, (x: Sim, k: string) => Promise<unknown>, string[]][] = [
+      ["nobody", (x) => x.press("settings", { reviewer: null }), []],
+      ["somebody else", (x) => x.press("settings", { reviewer: "bruno" }), ["bruno"]],
+      ["asked by hand", (x, k) => x.hand("ask-review", k, { brief: "bruno" }), ["bruno"]],
+      ["an agent on it", (x, k) => x.hand("custom", k, { brief: "Hello" }), []],
+    ];
+    for (const [what, act, who] of acts) {
+      const { x } = await begin();
+      const k = x.addPull({ author: "me" });
+      x.online = false;
+      await x.tick();
+      const { jobs } = await x.lines.poll();
+      expect(jobs).toMatchObject([{ type: "ask-review", text: "anna" }]);
+      await act(x, k);
+      await x.d.batch(jobs);
+      expect([what, x.asked]).toEqual([what, []]);
+      x.online = true;
+      for (let i = 0; i < 4; i++) await x.tick(3);
+      expect([what, x.asked]).toEqual([what, who.map((u) => `${k} ${u} ${x.pr(k).head}`)]);
+    }
+  });
+
+  test("something small changed on GitHub: it asks from the next copy", async () => {
+    const { x } = await begin();
+    const k = x.addPull({ author: "me" });
+    x.online = false;
+    await x.tick();
+    const { jobs } = await x.lines.poll();
+    x.time(1);
+    x.pr(k).updated = now();
+    await x.d.batch(jobs);
+    expect(x.asked).toEqual([]);
+    x.online = true;
+    for (let i = 0; i < 4; i++) await x.tick();
+    expect(x.asked).toHaveLength(1);
+  });
+
+  test("an older machine leaves it alone, also a job that was already there", async () => {
+    const { x } = await begin();
+    const k = x.addPull({ author: "me" });
+    x.online = false;
+    await x.tick();
+    expect(requests(x)).toEqual(["queued"]);
+    x.online = true;
+    x.version = 7;
+    expect((await x.lines.poll()).jobs).toEqual([]);
+    for (let i = 0; i < 3; i++) await x.tick();
+    expect(x.asked).toEqual([]);
+    x.version = 9;
+    for (let i = 0; i < 3; i++) await x.tick();
+    expect(x.asked).toEqual([`${k} anna ${x.pr(k).head}`]);
   });
 });
 

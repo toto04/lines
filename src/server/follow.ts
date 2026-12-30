@@ -5,11 +5,11 @@
  * Only the team and CodeRabbit can wake an agent (see `Talk`), and a message never quotes what they wrote: anybody can
  * comment on a public repo, and an agent with the user's account can push.
  */
-import { isActive, type Model, NOTHING_LEFT } from "../shared/logic";
+import { hasAgent, isActive, isFirst, type Model, NOTHING_LEFT } from "../shared/logic";
 import { atStart } from "../shared/org";
 import type { Follow, Pull, Review, Run } from "../shared/types";
 import type { Person } from "./person";
-import { MAX_REVIEWS, nextReviews, quietFor, RABBIT_WAIT, reviewing, SETTLE, settled } from "./reviews";
+import { MAX_REVIEWS, nextReviews, quietFor, RABBIT_WAIT, ready, reviewing, SETTLE, settled } from "./reviews";
 
 const MIN = 60_000;
 const ASK_TIMEOUT = 5 * MIN;
@@ -171,7 +171,8 @@ export function followTick(my: Person, at = Date.now()) {
       : r.kind === "work" && r.on
         ? closed(r.on)
         : "open";
-    if (how !== "open")
+    if (how !== "open" && isFirst(r)) my.discardFirst(r);
+    else if (how !== "open")
       my.updateRun(r.id, {
         state: "reported",
         follow: null,
@@ -265,6 +266,7 @@ export function followTick(my: Person, at = Date.now()) {
   }
   reviewTick(my, at);
   againTick(my, at);
+  firstTick(my, at);
   settleTick(my);
 }
 
@@ -300,12 +302,47 @@ function againTick(my: Person, at: number) {
   }
 }
 
+/** Nobody was asked to review a new pull request of theirs, so Lines asks their default reviewer. */
+function firstTick(my: Person, at: number) {
+  const m = my.model();
+  for (const p of m.pulls) {
+    const brief = m.firstReviewer(p);
+    if (!brief || !p.head || m.asking(p.key).length || !canAskFirst(m, p, at) || !triedEnough(m, p, at)) continue;
+    const ask = { kind: "ask-review" as const, on: p.key, brief };
+    if (!my.sentByOthers(ask)) my.addRun({ ...ask, title: p.title, reviewRequest: { head: p.head, at: "", first: true } });
+  }
+}
+
+/** The machine saw something else on GitHub and asked nobody. That needs a newer copy, and more time after each one. */
+function triedEnough(m: Model, p: Pull, at: number): boolean {
+  const since = +new Date(p.lastCommit ?? 0);
+  const [last, ...more] = m.w.runs
+    .filter((r) => r.kind === "ask-review" && r.on === p.key && r.reviewRequest === "discarded" && +new Date(r.created) > since)
+    .map((r) => +new Date(r.updated))
+    .sort((a, b) => b - a);
+  return !last || (+new Date(m.w.sync.at ?? 0) > last && at - last >= Math.min(60 * MIN, SETTLE * 2 ** more.length));
+}
+
+/** It's ready, and none of the user's agents still has something to do on it. */
+function canAskFirst(m: Model, p: Pull, at: number): boolean {
+  const sync = m.w.sync.at;
+  // While GitHub doesn't answer, everything looks quiet.
+  if (!sync || !ready(p) || !settled(p, Math.min(at, +new Date(sync)))) return false;
+  const mine = m.w.runs.filter((r) => hasAgent(r) && (r.pr === p.key || r.on === p.key || (!!r.on && !r.pr && p.closes.includes(r.on))));
+  return mine.every((r) => {
+    if (isActive(r) && r.state !== "watching") return false;
+    // What it did last has to be in the copy of GitHub, and nothing may be left that wakes it again.
+    return sync >= r.updated && !(isActive(r) && r.follow && news(m, p, r.follow).length);
+  });
+}
+
 /** Whether an automatic request still rests on the same commit and review, and nothing came in between. */
 export function stillAsks(m: Model, job: Run, at = Date.now()): boolean {
   const request = job.reviewRequest;
   // Older jobs can't distinguish a click from a guess based on commit dates.
   if (!request || typeof request === "string") return false;
   const p = job.on ? m.pull(job.on) : undefined;
+  if (request.first) return !!p && p.head === request.head && m.firstReviewer(p) === job.brief && canAskFirst(m, p, at);
   const v = p?.reviews.find((x) => x.by === job.brief && x.at === request.at);
   return !!p && p.head === request.head && !!v && canAskAgain(m, p, v, at, job);
 }

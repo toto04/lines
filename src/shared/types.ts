@@ -155,6 +155,8 @@ export interface Pull extends Base {
   askedAt?: Record<string, string>;
   /** A whole team was asked for a review. Lines doesn't know who that is. */
   askedTeam?: boolean;
+  /** Somebody was asked at some point, also if the request was taken back. */
+  wasAsked?: boolean;
   reviews: Review[];
   /** Open review threads started by people. CodeRabbit's are in `rabbit`. */
   threads: number;
@@ -292,8 +294,11 @@ export interface Run {
   reviewRound?: { head: string; from: string };
   /** The newest commit the agent says it pushed, and the bounds of the turn that reported it. */
   pushed?: { sha: string; from: string; until: string };
-  /** The head and review that prompted an automatic request, or how a job without evidence got here. */
-  reviewRequest?: { head: string; at: string } | "manual" | "discarded";
+  /**
+   * The head and review that prompted an automatic request, or how a job without evidence got here. `first`: it goes to the
+   * default reviewer, and there is no review yet.
+   */
+  reviewRequest?: { head: string; at: string; first?: true } | "manual" | "discarded";
   /** Lines started it by itself: they were asked for the review, or the pull request was ready. */
   auto?: "asked" | "ready";
   /** When the user said that they go on with the issue it gave back. */
@@ -352,12 +357,14 @@ export interface World {
    * `old`: it runs a version that can't wake agents or ask for reviews yet. `behind`: it can't assign issues or settle
    * threads yet. `none`: this person has no machine. `since`: when it was linked with a code. `update`: Lines has a newer
    * `lines-box` for it, and which. `repos`: those on it that an agent can start in, or null if it hasn't said.
+   * `firstReview`: it can ask the default reviewer.
    */
   dispatcher: {
     at: string | null;
     old: boolean;
     behind?: boolean;
     reviewEvidence?: boolean;
+    firstReview?: boolean;
     none?: boolean;
     since?: string | null;
     update?: number | null;
@@ -371,6 +378,8 @@ export interface World {
   openRoots?: OpenRoadmapRoot[];
   /** People who can be asked for a review, the busiest reviewers first. */
   team: string[];
+  /** Whom Lines asks to review the user's new pull requests, and since when. null: nobody. */
+  reviewer?: DefaultReviewer | null;
   /** Who has reviewed in each repo lately, most often first. */
   reviewers: Record<string, string[]>;
   tasks: Task[];
@@ -405,6 +414,11 @@ export interface Token {
 }
 /** Which first reviews start without a click: none, those that somebody asks for, or all of the team's. */
 export type AutoReviews = "off" | "asked" | "team";
+/** `since`: what was open before doesn't count. */
+export interface DefaultReviewer {
+  login: string;
+  since: string;
+}
 /** Your own page. */
 export interface AccountInfo {
   /** false: nobody has to sign in here, on a development machine. */
@@ -417,6 +431,8 @@ export interface AccountInfo {
    */
   machine: { name: string | null; at: string | null; since: string | null } | null;
   reviews: AutoReviews;
+  /** The login of the default reviewer, also of one who has left. */
+  reviewer: string | null;
   /** Everybody with an account, for admins. */
   members: Member[] | null;
 }

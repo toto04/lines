@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { refused } from "../dispatcher/outcome.ts";
 import { BOX_FILE, BOX_VERSION } from "../shared/box";
-import { COMMIT_SHA, isActive, reviewsChanges } from "../shared/logic";
+import { COMMIT_SHA, isActive, isFirst, reviewsChanges } from "../shared/logic";
 import { atStart } from "../shared/org";
 import type { AccountInfo, Key, LinkCode, Run, StatusInfo } from "../shared/types";
 import { type Caller, Denied, type Front, type Role } from "./auth";
@@ -15,6 +15,7 @@ import {
   DELIVERY_WAIT,
   DISPATCHER,
   DISPATCHER_ATTEMPTS,
+  DISPATCHER_FIRST_REVIEW,
   DISPATCHER_REVIEW_EVIDENCE,
   DISPATCHER_TIDY,
   isCommand,
@@ -45,7 +46,8 @@ export interface Job {
   checkOnly?: boolean;
   priorComments?: string[];
   reviewRound?: boolean;
-  reviewRequest?: { head: string; at: string; updated: string };
+  /** `first`: nobody was asked and nobody has reviewed. */
+  reviewRequest?: { head: string; at: string; updated: string; first?: true };
 }
 
 export interface Watched {
@@ -96,7 +98,8 @@ const Body = {
       .default(null),
     plan: z.string().max(60).optional(),
   }),
-  settings: z.object({ reviews: z.enum(["off", "asked", "team"]) }),
+  /** Only what is there changes. */
+  settings: z.object({ reviews: z.enum(["off", "asked", "team"]).optional(), reviewer: z.string().max(60).nullable().optional() }),
   signOut: z.object({ everywhere: z.boolean().default(false) }),
   member: z.object({ admin: z.boolean().optional(), out: z.boolean().optional() }),
   goOn: z.object({ url: z.string().max(500) }),
@@ -108,6 +111,8 @@ const Body = {
     summary: z.string().max(4000).optional(),
     error: z.string().max(1000).optional(),
     waiting: z.boolean().optional(),
+    /** With `failed`: nobody was asked, because the pull request isn't what Lines saw. */
+    changed: z.boolean().optional(),
     reviewBase: z.string().regex(COMMIT_SHA).optional(),
     link: z
       .url({ protocol: /^https$/ })
@@ -317,6 +322,7 @@ export function createApp(o: AppOptions) {
           const request = r.reviewRequest;
           const mine = request === "manual";
           if (old || (r.state === "queued" && (!request || request === "discarded" || (!mine && !reviewEvidence)))) continue;
+          if (isFirst(r) && version < DISPATCHER_FIRST_REVIEW) continue;
           if (!mine) job.reviewRequest = automatic(my, r);
         }
         if (blind) {
@@ -568,8 +574,13 @@ export function createApp(o: AppOptions) {
   }
 
   async function update(my: Person, req: Request): Promise<Response> {
-    const { run, reviewBase, ...p } = await read(req, Body.update);
+    const { run, reviewBase, changed, ...p } = await read(req, Body.update);
     const r = my.getRun(run);
+    // Once the copy of GitHub is new, Lines looks again.
+    if (changed && p.state === "failed" && isActive(r) && isFirst(r)) {
+      o.poke();
+      return json(my.discardFirst(r));
+    }
     // Only now is an agent really on it: one that couldn't start leaves the issue as it was.
     if (p.thread && !r.thread && r.kind === "work" && r.on && r.state !== "cancelled") {
       const i = my.model().issue(r.on);
@@ -662,6 +673,12 @@ export function createApp(o: AppOptions) {
     },
     "POST /api/dispatch/attempt": async ({ my, req }) => {
       const { id, asks, previous, priorComments, threadRun } = await read(req, Body.attempt);
+      // The machine has it already, but they may have chosen or asked somebody else since.
+      const r = my.maybeRun(id);
+      if (r && isActive(r) && isFirst(r) && !stillAsks(my.model(), r)) {
+        my.discardFirst(r);
+        return json({ go: false });
+      }
       return json({ go: my.attempt(id, asks ?? false, previous, { priorComments, threadRun }) });
     },
     "POST /api/dispatch/sent": ({ my, req }) => sent(my, req),
@@ -679,6 +696,7 @@ export function createApp(o: AppOptions) {
         tokens: my.tokens(),
         machine: my.linked,
         reviews: my.reviews?.mode ?? "off",
+        reviewer: my.reviewer?.login ?? null,
         members: my.admin ? store.members() : null,
       } satisfies AccountInfo),
     "POST /api/account/sign-out": async ({ my, req }) => {
@@ -689,7 +707,9 @@ export function createApp(o: AppOptions) {
       return json({ ok: true }, 200, { "set-cookie": o.signOut(req, my.id, everywhere) });
     },
     "POST /api/settings": async ({ my, req }) => {
-      my.chooseReviews((await read(req, Body.settings)).reviews);
+      const { reviews, reviewer } = await read(req, Body.settings);
+      if (reviews) my.chooseReviews(reviews);
+      if (reviewer !== undefined) my.chooseReviewer(reviewer);
       return json({ ok: true });
     },
     "POST /api/tokens": async ({ my, req }) => {

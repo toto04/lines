@@ -4,7 +4,7 @@
  * The version of `src/dispatcher`, which it also says when it asks for work. It goes up with every change there: `npx` keeps
  * what it has downloaded under an address, and people only hear about a newer one if the number is higher.
  */
-export const BOX_VERSION = 8;
+export const BOX_VERSION = 9;
 export const BOX_FILE = `/box-${BOX_VERSION}.tgz`;
 /**
  * What to run on the machine. `lines`: the address of Lines. `version`: the one that the server has, since a page that has

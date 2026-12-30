@@ -1,6 +1,6 @@
 /** Takes jobs from Lines and gives them to T3 Code. It connects outward only, so its machine needs no open port. */
 import type { Job, Watched } from "../server/app";
-import { Refused, type Seen } from "./outcome.ts";
+import { Changed, Refused, type Seen } from "./outcome.ts";
 import { signature, type Threads } from "./t3.ts";
 
 export interface Lines {
@@ -20,6 +20,8 @@ export interface Lines {
     summary?: string;
     error?: string;
     waiting?: boolean;
+    /** With `failed`: the pull request isn't what Lines saw, so nobody was asked. */
+    changed?: boolean;
     link?: string;
     reviewBase?: string;
   }): Promise<void>;
@@ -30,11 +32,21 @@ export interface Lines {
 export class Unreachable extends Error {}
 export type Comment = (repo: string, number: number, body: string) => Promise<void>;
 export type AskReview = (repo: string, number: number, login: string) => Promise<void>;
+/** `requested`: that reviewer is asked now. `taken`: anybody is, or a team, or somebody has reviewed it. */
 export type ReadReviewPull = (
   repo: string,
   number: number,
   reviewer?: string,
-) => Promise<{ head: string; open: boolean; draft: boolean; updated: string; reviewedAt?: string; requested?: boolean; blocked?: boolean }>;
+) => Promise<{
+  head: string;
+  open: boolean;
+  draft: boolean;
+  updated: string;
+  reviewedAt?: string;
+  requested?: boolean;
+  blocked?: boolean;
+  taken?: boolean;
+}>;
 /** Gives an issue to the account that `gh` is signed in with, which has to be `me`. Nobody else can be assigned this way. */
 export type AssignMe = (repo: string, number: number, me: string) => Promise<void>;
 
@@ -269,7 +281,12 @@ export class Dispatcher {
       if (!(await this.deliver(j, o))) return;
     } catch (e) {
       if (!(e instanceof Refused)) throw e;
-      await this.lines.update({ run: j.run, state: "failed", error: `${failed} ${say(e)}` });
+      await this.lines.update({
+        run: j.run,
+        state: "failed",
+        error: `${failed} ${say(e)}`,
+        ...(e instanceof Changed && { changed: true }),
+      });
       this.attempts.delete(j.id);
       return;
     }
@@ -520,10 +537,11 @@ export class Dispatcher {
       current.blocked ||
       current.head !== want.head ||
       current.requested ||
+      (want.first && current.taken !== false) ||
       +new Date(current.updated) !== +new Date(want.updated) ||
-      +new Date(current.reviewedAt ?? "") !== +new Date(want.at)
+      (!want.first && +new Date(current.reviewedAt ?? "") !== +new Date(want.at))
     )
-      throw new Refused("The pull request changed since Lines prepared the request.");
+      throw new Changed("The pull request changed since Lines prepared the request.");
   }
 
   private async readRoundBase(j: Job): Promise<string | undefined> {

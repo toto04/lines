@@ -90,18 +90,23 @@ export class GitHub {
   };
   /** Not with GraphQL: it answers with an error if a team is asked too and the token can't see teams. */
   private async requested(repo: string, number: number, login: string): Promise<boolean> {
+    return names(await this.reviewers(repo, number), login);
+  }
+
+  /** One on each line. A team has an @ in front, which no login has. */
+  private reviewers(repo: string, number: number): Promise<string> {
     const path = `repos/${this.org}/${repo}/pulls/${number}/requested_reviewers`;
-    return names(await this.exec(["gh", "api", path, "--jq", ".users[].login"]), login);
+    return this.exec(["gh", "api", path, "--jq", '.users[].login, (.teams[] | "@" + .slug)']);
   }
 
   /** What an automatic request and an author's round rest on, as it is right now. */
   readReviewPull: ReadReviewPull = async (repo, number, reviewer) => {
     const query = `query($org:String!, $repo:String!, $number:Int!, $check:Boolean!) {
       repository(owner:$org, name:$repo) { pullRequest(number:$number) {
-        headRefOid state isDraft updatedAt
+        headRefOid state isDraft updatedAt author { login }
         mergeable @include(if:$check)
         statusCheckRollup @include(if:$check) { state }
-        latestReviews(first:15) @include(if:$check) { nodes { author { login } submittedAt } }
+        latestReviews(first:15) @include(if:$check) { nodes { author { __typename login } submittedAt } }
       } }
     }`;
     const result = JSON.parse(
@@ -128,14 +133,19 @@ export class GitHub {
             state: string;
             isDraft: boolean;
             updatedAt: string;
+            author?: { login: string } | null;
             mergeable?: string;
             statusCheckRollup?: { state: string } | null;
-            latestReviews?: { nodes: { author: { login: string } | null; submittedAt?: string }[] };
+            latestReviews?: { nodes: { author: { __typename?: string; login: string } | null; submittedAt?: string }[] };
           };
         };
       };
     };
     const pull = result.data.repository.pullRequest;
+    const asked = reviewer ? await this.reviewers(repo, number) : "";
+    const others = (pull.latestReviews?.nodes ?? []).filter(
+      (r) => r.author && r.author.__typename !== "Bot" && r.author.login !== pull.author?.login,
+    );
     return {
       head: pull.headRefOid,
       open: pull.state === "OPEN",
@@ -143,7 +153,7 @@ export class GitHub {
       updated: pull.updatedAt,
       blocked: !!reviewer && (pull.mergeable !== "MERGEABLE" || ["FAILURE", "ERROR"].includes(pull.statusCheckRollup?.state ?? "")),
       reviewedAt: pull.latestReviews?.nodes.find((r) => r.author?.login === reviewer)?.submittedAt,
-      requested: reviewer ? await this.requested(repo, number, reviewer) : undefined,
+      ...(reviewer ? { requested: names(asked, reviewer), taken: !!asked.trim() || others.length > 0 } : {}),
     };
   };
 
