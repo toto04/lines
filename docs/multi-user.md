@@ -2,7 +2,7 @@
 
 The plan for taking Lines from one person's dashboard to something any GitHub organization can use. PoliNetwork is the first one, on Nayru until it has proven itself.
 
-Status: [phase 1](#1-no-names-in-the-code) and [phase 2](#2-the-github-app) run. [Phase 3](#3-people) is built, and the second person is still to come. Of [phase 4](#4-boxes), the security review is done, and a machine can be linked. It doesn't start by itself yet. [How it should feel](#how-it-should-feel) is agreed, and everything else follows from it.
+Status: [phase 1](#1-no-names-in-the-code) and [phase 2](#2-the-github-app) run. [Phase 3](#3-people) is built, and the second person is still to come. Of [phase 4](#4-boxes), the security review is done, and a machine can be linked and looks after itself. [How it should feel](#how-it-should-feel) is agreed, and everything else follows from it.
 
 ## What Lines is, and isn't
 
@@ -59,7 +59,7 @@ You need T3 Code running on that machine, and `gh` signed in with your account.
 1. On "Agents", press **Connect a machine**. Lines shows one command with a code that works once, for ten minutes:
 
    ```sh
-   npx --allow-remote=root https://lines.example.org/box-6.tgz link K7QF-29XM
+   npx --allow-remote=root https://lines.example.org/box-7.tgz link K7QF-29XM
    ```
 
 2. Run it on the machine. It checks what it needs, starts in the background and starts again after a reboot:
@@ -322,8 +322,8 @@ Each step is a pull request of its own again, and Naydra goes on as it is until 
 
 **4.4 It looks after itself.**
 
-- [ ] The checks, and `status`.
-- [ ] The background service on macOS and Linux.
+- [x] The checks, and `status`.
+- [x] The background service on macOS and Linux. Nobody has tried the one for macOS on a real Mac yet.
 
 **4.5 Which repos are there.**
 

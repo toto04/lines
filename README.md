@@ -245,17 +245,33 @@ Lines then reads GitHub for about a minute, and you're on "Now", as the first ad
 On the machine where T3 Code runs and `gh` is signed in with your account, run the command that "Agents" shows under **Connect a machine**. It needs Node 22 or newer, on macOS or Linux:
 
 ```sh
-npx --allow-remote=root https://lines.example.org/box-6.tgz link K7QF-29XM
+npx --allow-remote=root https://lines.example.org/box-7.tgz link K7QF-29XM
 ```
 
-It downloads `lines-box` from your Lines (nothing is on npm, and npm 12 only allows that with `--allow-remote=root`), gets this machine a token of its own, and keeps both in `~/.lines-box`. Then it works until you stop it. `lines-box` starts it again, from `~/.local/bin`. It doesn't start by itself yet: that comes with [step 4.4](docs/multi-user.md#4-boxes). It never updates itself. "Agents" says when there is a newer one, with the command for it.
+It downloads `lines-box` from your Lines (nothing is on npm, and npm 12 only allows that with `--allow-remote=root`) and gets this machine a token of its own. Then it:
 
-**Your agents can't report to Lines or ask you there until they know its MCP server.** They work without it, but a run ends with whatever they said last. Until [step 4.4](docs/multi-user.md#4-boxes) does this for you, tell Claude Code and Codex once, whichever you use, and start `lines-box` with the same port:
+- checks T3 Code, `gh` and your repos, and says what to run if something is missing. The same command goes on from there, without a new code.
+- tells Claude Code and Codex, whichever you use, about the MCP server of Lines at `http://127.0.0.1:4870/mcp`. That's how agents report to Lines and ask you there. An MCP server of yours that is called `lines` already stays, and it says so.
+- works in the background, also after a reboot: a user service of systemd on Linux, a LaunchAgent on macOS. Without systemd, as in many containers, it works as long as the command runs.
+
+| Command            | What it does                                                    |
+| ------------------ | --------------------------------------------------------------- |
+| `lines-box status` | repeats the checks and says whether it works                    |
+| `lines-box stop`   | stops it, also for the next reboot                              |
+| `lines-box start`  | checks, then starts it again                                    |
+| `lines-box run`    | works in this terminal instead, for example to see what it says |
+
+They are in `~/.local/bin`. It never updates itself. "Agents" says when there is a newer one, with the command for it.
+
+**The background gets the `PATH` of the terminal you started it from**, and a few settings such as `CODEX_HOME` and the ones for a proxy, but no tokens. So `gh` has to be signed in with `gh auth login`: a `GH_TOKEN` in your terminal doesn't count. After you moved one of those programs, run `lines-box start` again. For another port, start it once with `LINES_MCP_PORT=<port>`, and it keeps that.
+
+To remove all of it, disconnect the machine on your page, then:
 
 ```sh
-claude mcp add --scope user --transport http lines http://127.0.0.1:4870/mcp
-codex mcp add lines --url http://127.0.0.1:4870/mcp
-LINES_MCP_PORT=4870 lines-box
+lines-box stop
+rm -r ~/.lines-box ~/.local/bin/lines-box
+claude mcp remove lines
+codex mcp remove lines
 ```
 
 **Connect a machine only to a Lines you trust.** Whoever controls the server can write to every agent on it, and those can push code with your account.
@@ -266,7 +282,7 @@ Either way, Lines tells it which organization this is about. It works in the clo
 
 The page calls the box by its hostname, until you give it a name: `--name` after the code, or `LINES_BOX` for one that runs from a clone.
 
-With `LINES_MCP_PORT` set, the dispatcher also serves the MCP server at `http://127.0.0.1:<port>/mcp` and adds the credentials itself, so agents on the same machine need only that address. It accepts local agents only, never browsers.
+`lines-box` always serves the MCP server for the agents on its machine, and one from a clone does with `LINES_MCP_PORT` set: at `http://127.0.0.1:<port>/mcp`. It adds the credentials itself, so they need only that address. It accepts local agents only, never browsers.
 
 An agent elsewhere can use `<LINES_URL>/mcp` with the header `Authorization: Bearer <token>`. Its owner makes that token on their own page. It opens nothing that is meant for the box. Behind Cloudflare Access it also needs `CF-Access-Client-Id` and `CF-Access-Client-Secret`.
 

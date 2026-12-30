@@ -59,6 +59,9 @@ test("says what to do when T3 Code doesn't know the repo", async () => {
   expect(t3.launch({ title: "T", message: "M", repo: "nope", run: "r4" })).rejects.toThrow("Clone Acme/nope");
   expect(t3.launch({ title: "T", message: "M", repo: "tools", run: "r5" })).rejects.toThrow("Clone Acme/tools");
 });
+test("knows which repos an agent can be sent to", async () => {
+  expect(await t3.repos()).toEqual({ ready: ["web"], unknown: [join(root, "docs")] });
+});
 test("finds the thread of a run by its first message, not by its title alone", async () => {
   const brief = (run: string) => message({ type: "launch", id: run, run, text: "Do it" });
   const says: Record<string, { role: string; text: string }[]> = {
