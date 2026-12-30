@@ -1,6 +1,5 @@
 /** What a machine needs before it can take work from Lines. Each line says what is there, or what to do about it. */
-import { basename } from "node:path";
-import type { Exec, T3 } from "./t3.ts";
+import type { Clone, Exec, T3 } from "./t3.ts";
 
 export interface Check {
   /** `no`: nothing works without it. `but`: the rest does. */
@@ -47,14 +46,14 @@ export async function signedIn(exec: Exec, login?: string, signIn = "gh auth log
 }
 
 /** An agent starts from what is on GitHub now, so each repo is fetched first. One for each way that git gets there is enough. */
-async function fetching(exec: Exec, paths: string[], org: string): Promise<Check[]> {
-  const ways = new Map<string, string>();
-  for (const path of paths) {
-    const from = await exec(["git", "-C", path, "remote", "get-url", "origin"]);
+async function fetching(exec: Exec, clones: Clone[], org: string): Promise<Check[]> {
+  const ways = new Map<string, Clone>();
+  for (const c of clones) {
+    const from = await exec(["git", "-C", c.path, "remote", "get-url", "origin"]);
     const way = /^https:/i.test(from) ? "https" : "ssh";
-    if (!ways.has(way)) ways.set(way, path);
+    if (!ways.has(way)) ways.set(way, c);
   }
-  const all = [...ways].map(async ([way, path]) => {
+  const all = [...ways].map(async ([way, { repo, path }]) => {
     try {
       await exec(["git", "-C", path, "ls-remote", "--quiet", "origin", "HEAD"]);
       return [];
@@ -62,8 +61,8 @@ async function fetching(exec: Exec, paths: string[], org: string): Promise<Check
       const how =
         way === "https"
           ? "Run: gh auth setup-git"
-          : `lines-box can't type a passphrase or use an SSH agent that only this terminal has. To use gh instead, run: gh auth setup-git && git -C ${quoted(path)} remote set-url origin https://github.com/${org}/${basename(path)}`;
-      return [but(`git can't fetch ${basename(path)} in the background: ${said(e)}. ${how}`)];
+          : `lines-box can't type a passphrase or use an SSH agent that only this terminal has. To use gh instead, run: gh auth setup-git && git -C ${quoted(path)} remote set-url origin https://github.com/${org}/${repo}`;
+      return [but(`git can't fetch ${repo} in the background: ${said(e)}. ${how}`)];
     }
   });
   return (await Promise.all(all)).flat();
@@ -74,10 +73,12 @@ export async function repos(exec: Exec, t3: T3, org: string): Promise<Check[]> {
     const { ready, unknown } = await t3.repos();
     const out: Check[] = [];
     if (ready.length)
-      out.push(yes(`${ready.length === 1 ? "1 repo is" : `${ready.length} repos are`} ready: ${list(ready.map((p) => basename(p)))}`));
+      out.push(yes(`${ready.length === 1 ? "1 repo is" : `${ready.length} repos are`} ready: ${list(ready.map((c) => c.repo))}`));
     out.push(...(await fetching(exec, ready, org)));
     if (unknown.length)
-      out.push(but(`T3 Code doesn't know ${list(unknown.map(quoted))} yet. Add each one you want with: t3 project add <folder>`));
+      out.push(
+        but(`T3 Code doesn't know ${list(unknown.map((c) => quoted(c.path)))} yet. Add each one you want with: t3 project add <folder>`),
+      );
     if (!out.length) out.push(but(`No repo of ${org} is here. Clone one, for example into ~/code, then run: t3 project add <folder>`));
     return out;
   } catch (e) {

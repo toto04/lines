@@ -1,7 +1,8 @@
 /** Automatic reviews, on your own page: which first reviews your agents start without a click. */
 import { useState } from "react";
+import { listed } from "../../shared/logic";
 import type { AutoReviews } from "../../shared/types";
-import { send } from "../state";
+import { send, useModel } from "../state";
 import { Section, Seg } from "../ui/bits";
 import { useDispatcher } from "./Agents";
 
@@ -17,6 +18,8 @@ export function Reviews({ mode, look }: { mode: AutoReviews; look: () => Promise
   /** Until the server has it, the page shows what was pressed. */
   const [next, setNext] = useState<AutoReviews | null>(null);
   const shown = next ?? mode;
+  const m = useModel();
+  const missing = m.reviewsNotHere(shown);
   const choose = async (reviews: AutoReviews) => {
     if (next || reviews === mode) return;
     setNext(reviews);
@@ -45,6 +48,13 @@ export function Reviews({ mode, look }: { mode: AutoReviews; look: () => Promise
           </p>
         )}
         {shown !== "off" && !link.on && <p className="note">Your machine isn’t connected, so these reviews wait until it is.</p>}
+        {missing.length > 0 && (
+          <p className="note">
+            Nothing starts in <b>{listed(missing)}</b> yet, because {missing.length > 1 ? "they aren’t" : "it isn’t"} on {m.w.box}. Clone{" "}
+            {missing.length > 1 ? "them there and add the folders as projects" : "it there and add the folder as a project"} in T3 Code.
+            Lines sees it within a few minutes.
+          </p>
+        )}
       </div>
     </Section>
   );

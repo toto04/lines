@@ -1,7 +1,7 @@
 /** What happens to a delivery when something breaks between Lines, the dispatcher, T3 Code and GitHub. */
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { Dispatcher, type Lines } from "../src/dispatcher/dispatch";
-import { GitHub } from "../src/dispatcher/github";
+import { GitHub, type Owner } from "../src/dispatcher/github";
 import { Refused } from "../src/dispatcher/outcome";
 import { T3, type Threads } from "../src/dispatcher/t3";
 import { createApp, type Job } from "../src/server/app";
@@ -714,6 +714,171 @@ describe("a dispatcher from before attempts", () => {
   });
 });
 
+describe("a machine has the last word", () => {
+  /** What it does and says when Lines sends it any job at all. `isOwner`: whether `gh` is the user's. */
+  const box = (isOwner = async () => {}) => {
+    const did: string[] = [];
+    const told: unknown[] = [];
+    const lines: Lines = {
+      poll: async () => ({ jobs: [], watch: [] }),
+      update: async (u) => void told.push(u),
+      sent: async (id, busy, error) => void told.push({ id, busy: !!busy, error }),
+      attempt: async () => true,
+      unclear: async (id, how) => void told.push({ id, unclear: how }),
+    };
+    const t3 = {
+      launch: async () => (did.push("launch"), "th"),
+      find: async () => null,
+      say: async (_: string, text: string) => void did.push(text),
+      status: async () => ({ running: false, waiting: false, link: null, failed: false, last: null }),
+      heard: async () => "no",
+      settle: async () => (did.push("settle"), true),
+    } as unknown as Threads;
+    const github = (what: string) => async () => void did.push(what);
+    const d = new Dispatcher(
+      lines,
+      t3,
+      github("comment"),
+      async () => (did.push("base"), "main"),
+      github("ask"),
+      github("assign"),
+      undefined,
+      undefined,
+      isOwner,
+    );
+    return { d, did, told };
+  };
+  const job = (o: object) => ({ id: "j1", run: "r1", text: "Go", ...o }) as Job;
+
+  test("and does nothing that it doesn't know, or that names something odd", async () => {
+    const error = (e: string) => ({ id: "j1", busy: false, error: expect.stringContaining(e) });
+    for (const [j, says] of [
+      // A message with another name would have been sent as one.
+      [{ type: "shell", thread: "th" }, error('doesn\'t know the job "shell"')],
+      [{ type: "constructor", thread: "th" }, error("doesn't know the job")],
+      [{ type: "shell" }, { run: "r1", state: "failed", error: expect.stringContaining("doesn't know the job") }],
+      [{ type: "say", thread: "--help" }, error("isn't a thread")],
+      [
+        { type: "comment", repo: "../other", number: 1 },
+        { run: "r1", state: "failed", error: expect.stringContaining("name of a repo") },
+      ],
+      [
+        { type: "launch", repo: "web/../../x" },
+        { run: "r1", state: "failed", error: expect.stringContaining("name of a repo") },
+      ],
+      [
+        { type: "launch", repo: ".." },
+        { run: "r1", state: "failed", error: expect.stringContaining("name of a repo") },
+      ],
+      [
+        { type: "find", repo: "a b" },
+        { id: "j1", unclear: "never" },
+      ],
+      [
+        { type: "assign", repo: "web", number: "1/../2" },
+        { id: "j1", busy: true, error: expect.stringContaining("isn't an issue") },
+      ],
+      [
+        { type: "settle", thread: "-x" },
+        { id: "j1", busy: true, error: expect.stringContaining("isn't a thread") },
+      ],
+    ] as [object, object][]) {
+      const x = box();
+      await x.d.batch([job(j)]);
+      expect([j, x.did, x.told]).toEqual([j, [], [says]]);
+    }
+  });
+  test("and slows down when Lines sends the same again, but does the rest", async () => {
+    const x = box();
+    const odd = job({ type: "shell", thread: "th1" });
+    await x.d.batch([odd]);
+    const say = job({ type: "say", id: "j2", run: "r2", thread: "th2" });
+    expect(x.d.batch([odd, say])).rejects.toThrow("doesn't know the job");
+    await Promise.resolve();
+    expect(x.told).toHaveLength(2);
+    expect(x.did).toEqual(["Go"]);
+  });
+  test("and answers the same each time about what Lines asks again by itself", async () => {
+    for (const [j, says] of [
+      [{ type: "find", repo: "a b" }, { unclear: "never" }],
+      [{ type: "settle", thread: "-x" }, { busy: true }],
+      [{ type: "assign", repo: "..", number: 1 }, { busy: true }],
+    ] as [object, object][]) {
+      const x = box();
+      for (let i = 0; i < 3; i++) await x.d.batch([job(j)]);
+      expect(x.told).toMatchObject([says, says, says]);
+    }
+  });
+  test("and looks at no thread with an odd name", async () => {
+    const x = box();
+    const w = { waiting: false, link: true };
+    for (let i = 0; i < 2; i++)
+      await x.d.watch([
+        { ...w, run: "r1", thread: "--help" },
+        { ...w, run: "r2", thread: "th" },
+      ]);
+    expect(x.told).toMatchObject([{ run: "r2", state: "reported" }]);
+  });
+  test("and doesn't say that a comment is missing while it can't see it", async () => {
+    let mine = false;
+    const x = box(async () => {
+      if (!mine) throw new Refused("gh is signed in as bot on this machine");
+    });
+    const tried = new Date(Date.now() - 2 * 60_000).toISOString();
+    const j = job({ type: "comment", repo: "web", number: 1, text: "@coderabbitai review", tried, tries: 1 });
+    await x.d.batch([j]);
+    expect([x.did, x.told]).toEqual([[], [{ id: "j1", unclear: "later" }]]);
+    mine = true;
+    await x.d.batch([j]);
+    expect(x.did).toEqual(["comment"]);
+  });
+  test("and does nothing in the name of another account", async () => {
+    const other = async () => {
+      throw new Refused("gh is signed in as bot on this machine");
+    };
+    for (const [j, says] of [
+      [
+        { type: "launch", repo: "web" },
+        { run: "r1", state: "failed", error: expect.stringContaining("signed in as bot") },
+      ],
+      [{ type: "launch" }, { run: "r1", state: "failed", error: expect.stringContaining("signed in as bot") }],
+      [
+        { type: "comment", repo: "web", number: 1, text: "@coderabbitai review" },
+        { run: "r1", state: "failed", error: expect.stringContaining("signed in as bot") },
+      ],
+      [
+        { type: "ask-review", repo: "web", number: 1, text: "anna" },
+        { run: "r1", state: "failed", error: expect.stringContaining("bot") },
+      ],
+      // The next round can wait.
+      [
+        { type: "wake", thread: "th" },
+        { id: "j1", busy: true, error: expect.stringContaining("signed in as bot") },
+      ],
+    ] as [object, object][]) {
+      const x = box(other);
+      await x.d.batch([job(j)]);
+      expect([j, x.did, x.told]).toEqual([j, [], [says]]);
+    }
+    // The user's own words, and a stop, still arrive.
+    const x = box(other);
+    await x.d.batch([job({ type: "say", thread: "th" })]);
+    expect(x.did).toEqual(["Go"]);
+  });
+  test("but doesn't stop agents because GitHub can't say whose account it is", async () => {
+    const down = async () => {
+      throw new Error("gh: Bad Gateway (HTTP 502)");
+    };
+    const x = box(down);
+    await x.d.batch([job({ type: "launch" }), job({ type: "wake", id: "j2", run: "r2", thread: "th2" })]);
+    expect(x.did).toEqual(["launch", "Go"]);
+    // With a repo it needs GitHub anyway, so it's tried again.
+    const y = box(down);
+    await y.d.batch([job({ type: "launch", repo: "web" })]);
+    expect([y.did, y.told]).toEqual([[], [{ id: "j1", unclear: "later" }]]);
+  });
+});
+
 describe("the GitHub commands", () => {
   const gh = (answer: (cmd: string) => string) => {
     const calls: string[] = [];
@@ -771,6 +936,37 @@ describe("the GitHub commands", () => {
     expect(await taken("@anna\n")).toEqual([true, false]);
     expect(await taken("", [["bruno"]])).toEqual([true, false]);
     expect(await taken("", [["me"], ["coderabbitai", "Bot"]])).toEqual([false, false]);
+  });
+  test("are only for the account that the machine works for, as it is right now", async () => {
+    let signedInAs = "Marco 7";
+    let owner: Owner = {};
+    const calls: string[] = [];
+    const client = new GitHub(
+      "Org",
+      async (cmd) => (calls.push(cmd.join(" ")), `${signedInAs}\n`),
+      () => owner,
+    );
+    const says = () =>
+      client.isOwner().then(
+        () => "yes",
+        (e) => (e instanceof Refused ? e.message : "?"),
+      );
+    // An older Lines doesn't say who that is.
+    expect([await says(), calls]).toEqual(["yes", []]);
+    owner = { login: "marco" };
+    expect(await says()).toBe("yes");
+    signedInAs = "bot 9";
+    expect(await says()).toBe(
+      "gh is signed in as bot on this machine, but in Lines you are marco. Run there: gh auth switch (or gh auth login, if it doesn't know marco yet).",
+    );
+    signedInAs = "marco 7";
+    expect(await says()).toBe("yes");
+    // A login can change, and somebody else can take it. The number stays.
+    owner = { login: "marco", github: 7 };
+    signedInAs = "marco-rossi 7";
+    expect(await says()).toBe("yes");
+    signedInAs = "marco 8";
+    expect(await says()).toContain("gh is signed in as marco");
   });
   test("find a comment only if the user's account wrote it", async () => {
     const by = (login: string) =>

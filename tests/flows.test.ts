@@ -695,7 +695,7 @@ describe("threads in T3 Code", () => {
     expect(x.s.first.outbox().map((o) => o.type)).toEqual(["wake"]);
     const heard = x.thread(run).heard.length;
     x.version = 1;
-    expect(await x.lines.poll()).toEqual({ org: "Acme", name: "Naydra", jobs: [], watch: [] });
+    expect(await x.lines.poll()).toEqual({ org: "Acme", name: "Naydra", login: "me", github: null, jobs: [], watch: [] });
     x.end(k, "MERGED");
     await x.tick();
     expect(x.s.first.getRun(run)).toMatchObject({ state: "reported", follow: null });
@@ -932,7 +932,7 @@ describe("when Naydra and Lines cross", () => {
       x.restart();
       await answer(x);
       x.version = 4;
-      expect(await x.lines.poll()).toEqual({ org: "Acme", name: "Naydra", jobs: [], watch: [] });
+      expect(await x.lines.poll()).toEqual({ org: "Acme", name: "Naydra", login: "me", github: null, jobs: [], watch: [] });
       x.version = 5;
       for (let i = 0; i < 2; i++) await x.tick(1);
       expect(answers(t)).toHaveLength(1);
@@ -3519,6 +3519,98 @@ describe("each other's agents", () => {
     x.time(24 * 60);
     expect(anna.model().commands("web#1")).toEqual(["work"]);
     expect((await x.call("POST", "/api/runs", { kind: "work", on: "web#1" }, "anna")).status).toBe(201);
+  });
+
+  test("an agent is only sent to a repo that is on the machine", async () => {
+    const x = new Sim();
+    const anna = x.join("anna");
+    x.addIssue("api#1");
+    x.addIssue("web#1");
+    const theirs = x.addPull({ author: "bruno" }, "api#50");
+    const mine = x.addPull({ author: "me" }, "api#51");
+    x.read();
+    const my = x.s.first;
+    my.heard("8");
+    const send = async (kind: string, on: string | null, o: object = {}, who = "me") => {
+      const r = await x.call("POST", "/api/runs", { kind, on, brief: "Go", ...o }, who);
+      return r.status === 201 ? "sent" : [r.status, error(r)];
+    };
+    const no = [409, expect.stringContaining("api isn’t on Naydra yet. Clone ")];
+    // As long as a machine hasn't said what it has, nothing is in the way.
+    expect([my.world().dispatcher.repos, my.model().notHere("work", "api#1")]).toEqual([null, null]);
+    my.hasRepos(["Web"]);
+    const m = my.model();
+    expect(m.notHere("work", "api#1")).toBe("api");
+    expect(m.notHere("work", "web#1")).toBeNull();
+    expect([await send("work", "api#1"), await send("review", theirs), await send("look-after", mine)]).toEqual([no, no, no]);
+    // Neither of these needs a clone.
+    expect(await send("ask-review", mine, { brief: "bruno" })).toBe("sent");
+    expect(await send("custom", null)).toBe("sent");
+    // A to-do is about the repo it comes from, or about none.
+    const todo = {
+      title: "x",
+      why: "",
+      detail: "",
+      asks: null,
+      plan: "other",
+      gates: [],
+      message: null,
+      origin: "person" as const,
+      run: null,
+    };
+    const from = my.addTask({ ...todo, assignee: "me", from: "api#1" });
+    const none = my.addTask({ ...todo, assignee: "me", from: null });
+    expect([await send("work", `task:${from.id}`), await send("work", `task:${none.id}`)]).toEqual([no, "sent"]);
+    // What is on one machine says nothing about another.
+    expect(anna.world().dispatcher.repos).toBeNull();
+    expect(await send("review", theirs, {}, "anna")).toBe("sent");
+    // It's cloned, and nobody links anything again.
+    my.hasRepos(["web", "api"]);
+    expect(await send("work", "api#1")).toBe("sent");
+    await x.tick();
+    expect(my.activeRuns().some((r) => r.on === "api#1" && r.thread)).toBe(true);
+  });
+
+  test("a pull request whose agent is still there can be looked after without a clone", async () => {
+    const x = new Sim();
+    x.addIssue("web#1");
+    x.read();
+    const run = (await x.hand("work", "web#1")).id;
+    await x.tick();
+    const k = x.addPull({ author: "me", closes: ["web#1"] });
+    x.report(run, { pr: k });
+    await x.tick();
+    x.version = 8;
+    await x.lines.poll();
+    x.s.first.hasRepos([]);
+    const m = x.s.first.model();
+    expect([m.notHere("look-after", k), m.notHere("look-after", k, false), m.notHere("review", k)]).toEqual([null, "web", "web"]);
+    // Another machine doesn't have its thread.
+    m.w.dispatcher.since = new Date(Date.now() + 1000).toISOString();
+    expect(m.notHere("look-after", k)).toBe("web");
+  });
+
+  test("what a machine said about its repos doesn't count after it went back to an older version", async () => {
+    const my = new Sim().s.first;
+    my.heard("8");
+    my.hasRepos(["web"]);
+    expect(my.model().notHere("work", "api#1")).toBe("api");
+    my.heard("7");
+    expect([my.world().dispatcher.repos, my.model().notHere("work", "api#1")]).toEqual([null, null]);
+  });
+
+  test("pages hear about the repos on a machine only when they change", async () => {
+    const x = new Sim();
+    const my = x.s.first;
+    my.heard("8");
+    let told = 0;
+    const tell = my.tell.bind(my);
+    my.tell = () => (told++, tell());
+    my.hasRepos(["web", "api", "web"]);
+    my.hasRepos(["api", "web"]);
+    expect([told, my.world().dispatcher.repos]).toEqual([1, ["api", "web"]]);
+    my.hasRepos([]);
+    expect([told, my.world().dispatcher.repos]).toEqual([2, []]);
   });
 
   test("an ignored order says by whom, to everybody and their agents", async () => {

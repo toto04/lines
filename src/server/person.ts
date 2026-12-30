@@ -6,7 +6,7 @@
 import type { Database } from "bun:sqlite";
 import type { Observation } from "../dispatcher/dispatch";
 import { BOX_VERSION } from "../shared/box";
-import { agentsOf, connected, hasAgent, isActive, Model, pushedBy, uniq } from "../shared/logic";
+import { agentsOf, connected, hasAgent, isActive, Model, neverStarted, pushedBy, uniq } from "../shared/logic";
 import { atStart, finder, MACHINE } from "../shared/org";
 import type {
   AccountInfo,
@@ -42,6 +42,8 @@ export const DISPATCHER_REVIEW_EVIDENCE = 4;
  * GitHub as soon as they are given it, so for them Lines has to assume that every one they got was begun.
  */
 export const DISPATCHER_ATTEMPTS = 5;
+/** Says which repos it has. What one said before somebody went back to an older version isn't true for long. */
+export const DISPATCHER_REPOS = 8;
 /** Asks the default reviewer: it makes sure that nobody was asked and nobody has reviewed. */
 export const DISPATCHER_FIRST_REVIEW = 9;
 /** A dispatcher that can't check a recorded message may hold it for this long. */
@@ -61,6 +63,8 @@ const TRIES = 8;
 const AWAY_AFTER = 45 * 60_000;
 /** A name fit for a sentence. */
 const BOX = /^[\p{L}\d][\p{L}\d ._’'-]{0,39}$/u;
+/** What Lines knows about somebody's machine. It goes when the machine does. */
+export const BOX_TABLES = ["boxes", "box_repos", "box_names"];
 const CANT_READ = "Lines can’t read GitHub right now. An admin can see why.";
 /** What the dispatcher does on GitHub by itself, where other people see it. */
 export const isCommand = (r: Pick<Run, "kind">) => r.kind === "ask-review" || r.kind === "rabbit-trigger";
@@ -118,6 +122,10 @@ export class Person {
   /** On GitHub. */
   get login() {
     return this.account.login;
+  }
+  /** Their number there. */
+  get github() {
+    return this.account.github;
   }
   get admin() {
     return !!this.account.admin;
@@ -191,7 +199,11 @@ export class Person {
     this.db.transaction(() => {
       if (JSON.stringify(setting) !== JSON.stringify(this.reviews)) this.set("reviews", setting);
       for (const r of drops) this.updateRun(r.id, { state: "cancelled", seen: true });
-      for (const r of runs) this.addRun(r);
+      for (const r of runs) {
+        // This is the next try, so the one that couldn't start is no news any more.
+        for (const x of this.runs()) if (x.on === r.on && neverStarted(x) && !x.seen) this.mark(x.id, { seen: true });
+        this.addRun(r);
+      }
     })();
   }
 
@@ -204,7 +216,7 @@ export class Person {
    */
   get linked(): AccountInfo["machine"] {
     const since = this.store.tokens.linked(this.id);
-    return since || this.machine?.at ? { name: this.machine?.name ?? null, at: this.polledAt(), since } : null;
+    return since || this.machine?.at ? { name: this.called ?? this.machine?.name ?? null, at: this.polledAt(), since } : null;
   }
   /**
    * Another machine from now on, or the same one again. The token of the one before opens nothing any more, but what its
@@ -225,12 +237,26 @@ export class Person {
             tries: 0,
             notBefore: null,
           });
+      // What its owner called the one before is no name for another one. If it's the same machine, it keeps it.
+      if (name !== this.machine?.name) this.db.query("DELETE FROM box_names WHERE owner=?").run(this.id);
       this.db.query("INSERT OR REPLACE INTO boxes(owner,name,version,at) VALUES(?,?,NULL,NULL)").run(this.id, BOX.test(name) ? name : null);
+      this.db.query("DELETE FROM box_repos WHERE owner=?").run(this.id);
       return this.store.tokens.link(this.id);
     })();
     // Also for the one before, which may be waiting for work right now.
     this.changed();
     return token;
+  }
+  /** What they call their machine from now on. An empty name gives it back the one that it calls itself. */
+  rename(name: string) {
+    if (!this.linked) throw new NotFound("No machine is connected to your account");
+    if (name && !BOX.test(name))
+      throw new Conflict(
+        "A name starts with a letter or a digit. It can have spaces, dots, hyphens, underscores and apostrophes too, and up to 40 characters.",
+      );
+    if (name) this.db.query("INSERT OR REPLACE INTO box_names(owner,name) VALUES(?,?)").run(this.id, name);
+    else this.db.query("DELETE FROM box_names WHERE owner=?").run(this.id);
+    this.tell();
   }
   /** Nothing of theirs runs any more, so what their agents were on is free. */
   disconnect(since: string) {
@@ -242,7 +268,7 @@ export class Person {
       this.store.linkCodes.end(this.id);
       this.stopAll();
       this.store.tokens.unlink(this.id);
-      this.db.query("DELETE FROM boxes WHERE owner=?").run(this.id);
+      for (const t of BOX_TABLES) this.db.query(`DELETE FROM ${t} WHERE owner=?`).run(this.id);
     })();
     this.changed();
   }
@@ -387,6 +413,7 @@ export class Person {
         firstReview: v >= DISPATCHER_FIRST_REVIEW,
         none: !linked,
         since: linked?.since ?? null,
+        repos: linked && v >= DISPATCHER_REPOS ? this.repos : null,
         // One with the token in the settings isn't updated this way, and one that was just linked hasn't said what it runs.
         update: linked?.since && this.machine?.version && v < BOX_VERSION ? BOX_VERSION : null,
       },
@@ -440,9 +467,13 @@ export class Person {
       at: string | null;
     } | null;
   }
+  /** The name that they gave their machine on the page. */
+  private get called() {
+    return (this.db.query("SELECT name FROM box_names WHERE owner=?").get(this.id) as { name: string } | null)?.name;
+  }
   /** What people call the machine with the agents. */
   get box() {
-    return this.machine?.name ?? MACHINE;
+    return this.called ?? this.machine?.name ?? MACHINE;
   }
   /** The version of its dispatcher. One that was just linked hasn't said it yet, and what is sent can wait for it. */
   get dispatcher() {
@@ -453,7 +484,8 @@ export class Person {
    * The dispatcher asks for work. Pages read the world again when it's back or runs another version. Its own poll waits for
    * `onChange`, which stays silent here: the poll would end itself, and the next one would do the same.
    *
-   * `name` is what the user calls the machine. Its hostname only fills in for that.
+   * `name` is what the machine was told to call itself. Its hostname only fills in for that, and what its owner calls it on
+   * the page (`rename`) comes before both.
    */
   heard(version: string, at = Date.now(), { name = "", host = "" } = {}) {
     const was = this.machine;
@@ -465,6 +497,18 @@ export class Person {
       )
       .run(this.id, said, version, new Date(at).toISOString());
     if (news) this.tell();
+  }
+  /** The repos on their machine that an agent can start in. Only theirs to know. Null: it hasn't said. */
+  private get repos(): string[] | null {
+    const r = this.db.query("SELECT json FROM box_repos WHERE owner=?").get(this.id) as { json: string } | null;
+    return r && (JSON.parse(r.json) as string[]);
+  }
+  /** Their machine says this all the time, so only a change is news. */
+  hasRepos(list: string[]) {
+    const json = JSON.stringify(uniq(list).sort());
+    if (json === JSON.stringify(this.repos)) return;
+    this.db.query("INSERT OR REPLACE INTO box_repos(owner,json) VALUES(?,?)").run(this.id, json);
+    this.tell();
   }
   private polledAt(at = Date.now()) {
     const last = this.machine?.at;
@@ -1017,6 +1061,10 @@ export class Person {
         follow: { ...x.was, nudge: r.follow.nudge ?? x.was.nudge, goOn: allowed(r.follow, x.was) },
         notBefore: new Date(at + BUSY_WAIT).toISOString(),
       });
+    // It tries again every few minutes, and the same thing holds up all their agents. So they hear about it once a day.
+    const day = new Date(at - 864e5).toISOString();
+    if (error && !this.own.where<Note>("notes", `${field("text")} = ? AND ${field("created")} > ?`, error, day).length)
+      this.addNote({ run: r.id, on: r.on, kind: "warning", text: error });
   }
 
   ask(run: Run, text: string, options: string[]): Question {

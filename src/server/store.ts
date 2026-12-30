@@ -13,7 +13,7 @@ import { Sessions } from "./door";
 import { Conflict, NotFound } from "./errors";
 import { type Layout, NO_LAYOUT } from "./layout";
 import { LinkCodes } from "./link-codes";
-import { Person } from "./person";
+import { BOX_TABLES, Person } from "./person";
 import { links, type Raw, rawKey, tidy } from "./raw";
 import { Tokens } from "./tokens";
 import { upgrade } from "./upgrade";
@@ -288,9 +288,8 @@ export class Store {
       this.tokens.revokeAll(id);
       this.linkCodes.end(id);
       this.persons.get(id)?.stopAll();
-      this.db.query("DELETE FROM boxes WHERE owner=?").run(id);
-      // Nothing may start by itself if they come back one day.
-      this.db.query("DELETE FROM settings WHERE owner=?").run(id);
+      // Nothing may start by itself if they come back one day, so the settings go too.
+      for (const t of [...BOX_TABLES, "settings"]) this.db.query(`DELETE FROM ${t} WHERE owner=?`).run(id);
     });
     this.changed();
   }

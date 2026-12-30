@@ -13,6 +13,7 @@ const now = () => new Date().toISOString();
 let clock: number;
 let s: Store;
 let my: Person;
+let version: string;
 let pulls: Map<string, P>;
 /** Minutes go by, GitHub is read, and the machine asks for work. */
 function look(min = 0, on = true) {
@@ -20,7 +21,7 @@ function look(min = 0, on = true) {
   setSystemTime(clock);
   s.saveRaw([...pulls].map(([k, o]) => pull(k, o)));
   s.sync = { at: now(), error: null, busy: false };
-  if (on) for (const p of s.everybody()) p.heard("5", clock);
+  if (on) for (const p of s.everybody()) p.heard(version, clock);
   for (const p of s.everybody()) followTick(p);
 }
 function put(k: string, o: P = {}) {
@@ -37,7 +38,10 @@ const auto = (p = my) =>
 const on = (p = my) => auto(p).map((r) => r.on);
 const run = (k: string) => auto().find((r) => r.on === k) as Run;
 /** Its agent has started. In a repo where none ever has, a second one waits for that. */
-const starts = (k: string) => my.updateRun(run(k).id, { state: "working", thread: `th-${run(k).id}` });
+const starts = (k: string) => {
+  const { id } = auto().findLast((r) => r.on === k) as Run;
+  my.updateRun(id, { state: "working", thread: `th-${id}` });
+};
 const review = (login: string, commit: string) => ({
   ...{ author: { login }, state: "COMMENTED", submittedAt: now(), url: "https://github.com/review", commit: { oid: commit } },
 });
@@ -51,6 +55,7 @@ beforeEach(() => {
   clock = Date.now();
   setSystemTime(clock);
   pulls = new Map();
+  version = "5";
   s = store();
   s.setTeam(["me", "anna", "bruno"]);
   my = s.first;
@@ -406,6 +411,99 @@ describe("how many", () => {
     my.updateRun(id, { state: "working", thread: "th" });
     look(3);
     expect(on().sort()).toEqual(["a#1", "a#2"]);
+  });
+});
+
+describe("in a repo that the machine", () => {
+  const fail = (r = auto().at(-1) as Run) => my.updateRun(r.id, { state: "failed", error: "Could not resolve host" });
+  /** The minutes after which another one starts, if each one fails right away. */
+  function tries(minutes: number, step = 1): number[] {
+    const at: number[] = [];
+    for (let min = step; min <= minutes; min += step) {
+      look(step);
+      if (auto().at(-1)?.state !== "queued") continue;
+      at.push(min);
+      fail();
+    }
+    return at;
+  }
+
+  test("doesn't have, none starts, and it isn't over: it does once the repo is there", () => {
+    version = "8";
+    my.hasRepos(["app"]);
+    begin("team");
+    put("web#1");
+    put("app#1");
+    look(30);
+    expect(on()).toEqual(["app#1"]);
+    expect([my.model().reviewsNotHere("team"), my.model().reviewsNotHere("asked"), my.model().reviewsNotHere("off")]).toEqual([
+      ["web"],
+      [],
+      [],
+    ]);
+    my.hasRepos(["app", "Web"]);
+    look();
+    expect(on()).toEqual(["app#1", "web#1"]);
+    expect(my.model().reviewsNotHere("team")).toEqual([]);
+  });
+
+  test("doesn't have any more, one that waits is taken back", () => {
+    version = "8";
+    my.hasRepos(["web"]);
+    begin("team");
+    put("web#1");
+    look(3);
+    my.hasRepos([]);
+    look(1);
+    expect(auto().map((r) => r.state)).toEqual(["cancelled"]);
+    my.hasRepos(["web"]);
+    look();
+    expect(auto().map((r) => r.state)).toEqual(["cancelled", "queued"]);
+  });
+
+  test("has, a start that failed is tried again, later each time, and the others get their turn", () => {
+    version = "8";
+    my.hasRepos(["web"]);
+    begin("team");
+    put("web#1");
+    look(2);
+    clock += 1000;
+    setSystemTime(clock);
+    put("web#2");
+    fail();
+    expect(tries(200)).toEqual([5, 10, 20, 40, 80, 160]);
+    expect(on().slice(0, 4)).toEqual(["web#1", "web#2", "web#1", "web#2"]);
+    // Only the last try of each is news.
+    expect(auto().filter((r) => !r.seen)).toHaveLength(2);
+    // It never takes longer than six hours, and one that starts ends it.
+    tries(3000, 30);
+    const last = tries(1440, 30);
+    expect(last.slice(1).map((min, i) => min - (last[i] as number))).toEqual([360, 360, 360]);
+    look(6 * 60);
+    starts(on().at(-1) as string);
+    look(3);
+    expect(on().slice(-2).sort()).toEqual(["web#1", "web#2"]);
+    expect(
+      auto()
+        .slice(-2)
+        .map((r) => r.state)
+        .sort(),
+    ).toEqual(["queued", "working"]);
+  });
+
+  test("hasn't told about, but where an agent has worked before, too", () => {
+    begin("team");
+    put("web#1");
+    look(3);
+    starts("web#1");
+    my.updateRun(run("web#1").id, { state: "reported" });
+    put("web#2");
+    look(3);
+    fail();
+    look(4);
+    expect(auto()).toHaveLength(2);
+    look(1);
+    expect(on()).toEqual(["web#1", "web#2", "web#2"]);
   });
 });
 
