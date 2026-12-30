@@ -1,4 +1,5 @@
 /** What a machine needs before it can take work from Lines. Each line says what is there, or what to do about it. */
+import { basename } from "node:path";
 import type { Exec, T3 } from "./t3.ts";
 
 export interface Check {
@@ -29,28 +30,52 @@ export async function t3Runs(t3: T3): Promise<Check> {
   }
 }
 
-/** `login`: who this machine works for, once that is known. */
-export async function signedIn(exec: Exec, login?: string): Promise<Check> {
+/** `login`: who this machine works for, once that is known. `signIn`: the command for that. */
+export async function signedIn(exec: Exec, login?: string, signIn = "gh auth login"): Promise<Check> {
   let me: string;
   try {
     me = (await exec(["gh", "api", "user", "--jq", ".login"])).trim();
   } catch (e) {
-    if (missing(e)) return no("There is no command gh here. Install it from https://cli.github.com, then run: gh auth login");
-    if (/gh auth login|HTTP 401/i.test(String(e))) return no("gh isn't signed in. Run: gh auth login");
+    if (missing(e)) return no(`There is no command gh here. Install it from https://cli.github.com, then run: ${signIn}`);
+    if (/gh auth login|HTTP 401/i.test(String(e))) return no(`gh isn't signed in. Run: ${signIn}`);
     return no(`gh can't ask GitHub who you are: ${said(e)}`);
   }
   if (!login) return yes(`gh is signed in as ${me}`);
   return me.toLowerCase() === login.toLowerCase()
     ? yes(`gh is signed in as ${me}, the same account as in Lines`)
-    : no(`gh is signed in as ${me}, but in Lines you are ${login}. Run: gh auth login (or gh auth switch, if it knows ${login})`);
+    : no(`gh is signed in as ${me}, but in Lines you are ${login}. Run: ${signIn} (or gh auth switch, if it knows ${login})`);
 }
 
+/** An agent starts from what is on GitHub now, so each repo is fetched first. One for each way that git gets there is enough. */
+async function fetching(exec: Exec, paths: string[], org: string): Promise<Check[]> {
+  const ways = new Map<string, string>();
+  for (const path of paths) {
+    const from = await exec(["git", "-C", path, "remote", "get-url", "origin"]);
+    const way = /^https:/i.test(from) ? "https" : "ssh";
+    if (!ways.has(way)) ways.set(way, path);
+  }
+  const all = [...ways].map(async ([way, path]) => {
+    try {
+      await exec(["git", "-C", path, "ls-remote", "--quiet", "origin", "HEAD"]);
+      return [];
+    } catch (e) {
+      const how =
+        way === "https"
+          ? "Run: gh auth setup-git"
+          : `lines-box can't type a passphrase or use an SSH agent that only this terminal has. To use gh instead, run: gh auth setup-git && git -C ${quoted(path)} remote set-url origin https://github.com/${org}/${basename(path)}`;
+      return [but(`git can't fetch ${basename(path)} in the background: ${said(e)}. ${how}`)];
+    }
+  });
+  return (await Promise.all(all)).flat();
+}
 /** Agents can also be sent without a repo, so none of this is in the way of anything else. */
-export async function repos(t3: T3, org: string): Promise<Check[]> {
+export async function repos(exec: Exec, t3: T3, org: string): Promise<Check[]> {
   try {
     const { ready, unknown } = await t3.repos();
     const out: Check[] = [];
-    if (ready.length) out.push(yes(`${ready.length === 1 ? "1 repo is" : `${ready.length} repos are`} ready: ${list(ready)}`));
+    if (ready.length)
+      out.push(yes(`${ready.length === 1 ? "1 repo is" : `${ready.length} repos are`} ready: ${list(ready.map((p) => basename(p)))}`));
+    out.push(...(await fetching(exec, ready, org)));
     if (unknown.length)
       out.push(but(`T3 Code doesn't know ${list(unknown.map(quoted))} yet. Add each one you want with: t3 project add <folder>`));
     if (!out.length) out.push(but(`No repo of ${org} is here. Clone one, for example into ~/code, then run: t3 project add <folder>`));
@@ -103,6 +128,9 @@ export async function agents(exec: Exec, url: string, tell: boolean): Promise<Ch
       }
     if (there === url) know.push(a.name);
     else if (there === undefined) out.push(but(`${a.name} can't use Lines yet. Run: lines-box start`));
+    // From before somebody asked for another port, most likely.
+    else if (/^http:\/\/127\.0\.0\.1:\d+\/mcp$/.test(there))
+      out.push(but(`${a.name} looks for Lines at ${there}, but it's at ${url} now. Run: ${a.remove} && lines-box start`));
     // Somebody put it there, so it's theirs to take away.
     else
       out.push(

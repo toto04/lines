@@ -41,9 +41,12 @@ export interface Threads {
 /** Runs a command and returns what it printed. Throws with its error text when it fails. */
 export type Exec = (cmd: string[], stdin?: string) => Promise<string>;
 
-export const exec: Exec = (cmd, stdin) =>
+export const exec: Exec = (cmd, stdin) => execute(cmd, stdin);
+/** Without this terminal, so that nothing can ask for a password there. In the background nobody would answer. */
+export const unattended: Exec = (cmd, stdin) => execute(cmd, stdin, { detached: true, timeout: 20_000 });
+const execute = (cmd: string[], stdin?: string, o: { detached?: boolean; timeout: number } = { timeout: 120_000 }): Promise<string> =>
   new Promise((resolve, reject) => {
-    const p = spawn(cmd[0] as string, cmd.slice(1), { stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"], timeout: 120_000 });
+    const p = spawn(cmd[0] as string, cmd.slice(1), { stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"], ...o });
     let out = "";
     let err = "";
     p.stdout?.setEncoding("utf8").on("data", (d: string) => {
@@ -161,7 +164,7 @@ export class T3 implements Threads {
   async reach(): Promise<void> {
     await this.listed(this.scratch);
   }
-  /** The repos that an agent can be sent to on this machine, and the folders of those that T3 Code doesn't know yet. */
+  /** The folders of the repos that an agent can be sent to on this machine, and of those that T3 Code doesn't know yet. */
   async repos(): Promise<{ ready: string[]; unknown: string[] }> {
     const clones = new Map<string, string[]>();
     for (const path of new Set(this.roots().flatMap(inside))) {
@@ -173,10 +176,10 @@ export class T3 implements Threads {
     }
     const ready: string[] = [];
     const unknown: string[] = [];
-    for (const [repo, paths] of [...clones].sort(([a], [b]) => a.localeCompare(b))) {
-      let known = false;
-      for (const path of paths) known ||= !!(await this.listed(path));
-      if (known) ready.push(repo);
+    for (const [, paths] of [...clones].sort(([a], [b]) => a.localeCompare(b))) {
+      let known: string | undefined;
+      for (const path of paths) known ??= (await this.listed(path)) ? path : undefined;
+      if (known) ready.push(known);
       else unknown.push(paths[0] as string);
     }
     return { ready, unknown };

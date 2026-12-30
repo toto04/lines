@@ -31,7 +31,7 @@ import { agents, type Check, repos, signedIn, t3Runs } from "./checks.ts";
 import { claim, type Now, working } from "./now.ts";
 import { Gone, host, run } from "./run.ts";
 import { asInBackground, environment, launchd, node, type Service, systemd } from "./service.ts";
-import { exec, T3 } from "./t3.ts";
+import { exec, T3, unattended } from "./t3.ts";
 
 const HOME = join(homedir(), ".lines-box");
 /** With the token in it, so it's only for this user. */
@@ -149,12 +149,15 @@ function installed(): number {
 function install() {
   mkdirSync(APP, { recursive: true, mode: 0o700 });
   // An old command that somebody runs again doesn't undo an update.
-  const newer = installed() > BOX_VERSION;
-  if (newer) say(`! lines-box ${installed()} is here already, so it stays. This is ${BOX_VERSION}.`);
+  const had = installed();
+  const newer = had > BOX_VERSION;
+  if (newer) say(`! lines-box ${had} is here already, so it stays. This is ${BOX_VERSION}.`);
   else if (!settled()) {
     for (const f of FILES) put(join(APP, f), (to) => copyFileSync(join(here, f), to));
     chmodSync(join(APP, "lines-box.js"), 0o755);
   }
+  // The first one works in a terminal, and nothing can ask it whether it still does.
+  if (had > 0 && had < 7) say(`! lines-box ${had} may still work in a terminal. Stop it there with Ctrl+C, or there are two.`);
   const target = join(APP, "lines-box.js");
   try {
     mkdirSync(BIN, { recursive: true });
@@ -241,9 +244,9 @@ async function check(way: Link, tell: boolean): Promise<boolean> {
   const t3 = new T3({ org: way.org });
   const runs = await t3Runs(t3);
   show(runs);
-  const me = await signedIn(exec, way.login);
+  const me = await signedIn(exec, way.login, signIn);
   show(me);
-  if (runs.is === "yes") (await repos(t3, way.org)).forEach(show);
+  if (runs.is === "yes") (await repos(unattended, t3, way.org)).forEach(show);
   (await agents(exec, `http://127.0.0.1:${port(way)}/mcp`, tell)).forEach(show);
   return runs.is === "yes" && me.is === "yes";
 }
@@ -277,12 +280,17 @@ async function serve() {
   process.exit(0);
 }
 
+/** A token in the terminal has to be out of the way: with one, `gh` doesn't sign anybody in. */
+let signIn = "gh auth login";
 /** From here on this process has what the background will have, so what is checked is what works there. */
 async function prepare(): Promise<Service | null> {
   const s = await service();
   if (!s) return null;
   const token = ["GH_TOKEN", "GITHUB_TOKEN"].find((k) => process.env[k]);
-  if (token) say(`! ${token} is only set in this terminal, so it doesn't count: lines-box works in the background.`);
+  if (token) {
+    say(`! ${token} is only set in this terminal, so it doesn't count: lines-box works in the background.`);
+    signIn = "env -u GH_TOKEN -u GITHUB_TOKEN gh auth login";
+  }
   asInBackground(process.env);
   return s;
 }
@@ -306,8 +314,9 @@ async function start(link: Link, s: Service | null, again: string) {
   let now: Now | null = null;
   const heard = await until(async () => {
     now = await working(NOW);
-    return !!now?.name || !!now?.trouble;
+    return !!now?.name || !!now?.trouble || over(way);
   }, 30_000);
+  if (over(way)) throw new Stop(OVER_SAID);
   const { name, trouble, mcp } = (now ?? {}) as Partial<Now>;
   if (trouble) throw new Stop(`✗ It works in the background and goes on trying, but ${trouble}`);
   if (!heard) throw new Stop(`✗ It doesn't come up. This shows why: ${s.log}`);
@@ -370,7 +379,7 @@ async function main() {
     port();
     const s = await prepare();
     // A code is only good once, so what nothing works without comes first.
-    const before = await Promise.all([t3Runs(new T3({ org: "" })), signedIn(exec)]);
+    const before = await Promise.all([t3Runs(new T3({ org: "" })), signedIn(exec, undefined, signIn)]);
     const lacks = before.filter((c) => c.is === "no");
     if (lacks.length) {
       lacks.forEach(show);

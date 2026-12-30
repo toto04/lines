@@ -42,7 +42,12 @@ export function house(home = mkdtempSync(join(tmpdir(), "lines-home-"))) {
       chmodSync(join(bin, name), 0o755);
     };
     symlinkSync(NODE, join(bin, "node"));
-    for (const name of ["git", "cat", "sed"]) symlinkSync(real(name), join(bin, name));
+    for (const name of ["cat", "sed"]) symlinkSync(real(name), join(bin, name));
+    // Only what would reach GitHub is made up.
+    put(
+      "git",
+      `#!/bin/sh\ncase "$*" in *ls-remote*) [ ! -f "$HOME/git.no" ] || { cat "$HOME/git.no" >&2; exit 1; } ;; *) exec "${real("git")}" "$@" ;; esac\n`,
+    );
     for (const [name, answer] of Object.entries(COMMANDS)) put(name, script(name, answer));
     for (const name of ["systemctl", "launchctl"])
       put(name, `#!/bin/sh\nexec "${NODE}" "${join(import.meta.dir, "stand-ins/service.mjs")}" ${name} "$@"\n`);

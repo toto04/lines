@@ -28,6 +28,8 @@ describe("what goes along into the background", () => {
     expect(environment(env)).toEqual({ PATH: "/usr/bin", T3CODE_HOME: "/srv/t3", HTTPS_PROXY: "http://proxy:3128" });
     if (process.platform === "linux")
       expect(environment({ SSH_AUTH_SOCK: "/run/user/1000/keyring/ssh" })).toEqual({ SSH_AUTH_SOCK: "/run/user/1000/keyring/ssh" });
+    // One that came along over SSH leaves with it, wherever it is.
+    expect(environment({ SSH_AUTH_SOCK: `${process.env.HOME}/.ssh/agent/s.1`, SSH_CONNECTION: "1 2 3 4" })).toEqual({});
     asInBackground(env);
     expect(env as object).toEqual({ PATH: "/usr/bin", T3CODE_HOME: "/srv/t3", HTTPS_PROXY: "http://proxy:3128", HOME: "/home/marco" });
   });
@@ -52,6 +54,11 @@ describe("what goes along into the background", () => {
     const path = ["/none", join(folder(), "other"), join(folder(), "bin")].join(":");
     expect(node(path, join(at, "node"))).toBe(join(folder(), "bin/node"));
     expect(node("/none", join(at, "node"))).toBe(join(at, "node"));
+    // fnm has a folder for each terminal, and it's gone after a reboot.
+    const shell = join(folder(), "fnm_multishells/123");
+    mkdirSync(join(folder(), "fnm_multishells"));
+    symlinkSync(join(folder(), "Cellar/node/26.1"), shell);
+    expect(node(join(shell, "bin"), join(at, "node"))).toBe(join(at, "node"));
   });
 });
 

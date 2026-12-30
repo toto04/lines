@@ -273,6 +273,11 @@ Then run the same command again. Its code is good for ten minutes, and it hasn't
     expect(text).toContain("! Claude Code has another MCP server with the name lines (https://lines.example.org/mcp)");
     expect(text).not.toContain("Codex");
     expect(readFileSync(join(m.home, ".config/systemd/user/lines-box.service"), "utf8")).not.toContain("secret");
+    // The terminal's token would be in the way of signing in.
+    m.breaks("gh", "To get started with GitHub CLI, please run:  gh auth login");
+    const { text: signedOut } = await begin(m.installed, m.home, ["status"], { GITHUB_TOKEN: "secret" }).end();
+    expect(signedOut).toContain("✗ gh isn't signed in. Run: env -u GH_TOKEN -u GITHUB_TOKEN gh auth login");
+    m.breaks("gh", null);
     m.without("claude", "loginctl");
     rmSync(join(m.home, "src"), { recursive: true });
     const status = (await m.command("status").end()).text;
@@ -280,6 +285,17 @@ Then run the same command again. Its code is good for ten minutes, and it hasn't
     expect(status).toContain(
       `! Neither Claude Code nor Codex is here. Any other agent finds Lines at the MCP server http://127.0.0.1:${m.port}/mcp`,
     );
+  }, 30_000);
+
+  test("says when git can only fetch in a terminal", async () => {
+    const l = await ready();
+    const m = await machine(l.lines, l.url);
+    m.clone("code/api", "git@github.com:acme/api.git");
+    m.breaks("git", "git@github.com: Permission denied (publickey).");
+    const { code, text } = await m.start("link", await l.code()).end();
+    expect(code).toBe(0);
+    expect(text).toContain("✓ 1 repo is ready: api\n! git can't fetch api in the background: git@github.com: Permission denied");
+    expect(text).toContain(`git -C ${join(m.home, "code/api")} remote set-url origin https://github.com/Acme/api`);
   }, 30_000);
 
   test("works in the terminal where nothing looks after it", async () => {
@@ -334,6 +350,8 @@ Then run the same command again. Its code is good for ten minutes, and it hasn't
     expect([code, text]).toEqual([0, expect.stringContaining("Claude Code and Codex can use Lines")]);
     await begin(m.installed, m.home, ["start"]).end();
     expect(m.journal().split(`MCP: http://127.0.0.1:${m.port}/mcp`)).toHaveLength(3);
+    const other = (await begin(m.installed, m.home, ["status"], { LINES_MCP_PORT: "4999" }).end()).text;
+    expect(other).toContain(`! Codex looks for Lines at http://127.0.0.1:${m.port}/mcp, but it's at http://127.0.0.1:4999/mcp now.`);
   }, 30_000);
 
   test("stops when it was disconnected, and says what to do", async () => {
@@ -351,6 +369,18 @@ Then run the same command again. Its code is good for ten minutes, and it hasn't
     // The old code is good for nothing any more, and a new one is.
     expect((await m.start("link", code).end()).text).toContain("This code is wrong or too old");
     expect((await m.start("link", await l.code()).end()).text).toContain("Done.");
+  }, 30_000);
+
+  test("says at once that it was disconnected while it was stopped", async () => {
+    const l = await ready();
+    const m = await machine(l.lines, l.url);
+    await m.start("link", await l.code()).end();
+    await m.command("stop").end();
+    const { machine: x } = await l.marco.account();
+    await l.marco.call("POST", "/api/box/disconnect", { since: x?.since });
+    const from = Date.now();
+    expect(await m.command("start").end()).toMatchObject({ code: 1, text: expect.stringContaining("Connect it again") });
+    expect(Date.now() - from).toBeLessThan(10_000);
   }, 30_000);
 
   test("asks again when it's refused and Lines doesn't say that it's over", async () => {
@@ -466,6 +496,9 @@ Then run the same command again. Its code is good for ten minutes, and it hasn't
     expect(await start("update").end()).toMatchObject({ code: 0, text: expect.stringContaining("Done.") });
     expect((await l.marco.world()).dispatcher.update).toBe(null);
     expect(readFileSync(there, "utf8")).toBe(program);
+    // The first one doesn't answer anybody, so nobody knows whether it still works.
+    writeFileSync(join(home, ".lines-box/app/package.json"), JSON.stringify({ version: "6.0.0", type: "module" }));
+    expect((await start("update").end()).text).toContain("! lines-box 6 may still work in a terminal. Stop it there with Ctrl+C");
     // A command from before the update doesn't undo it.
     writeFileSync(join(home, ".lines-box/app/package.json"), JSON.stringify({ version: `${BOX_VERSION + 1}.0.0`, type: "module" }));
     writeFileSync(there, `${program}\n// The next one.`);

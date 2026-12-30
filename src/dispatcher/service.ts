@@ -40,7 +40,7 @@ export function environment(env: Env): Record<string, string> {
     if (v && !/[\r\n\0]/.test(v)) out[k] = v;
   }
   // The one from a terminal over SSH is gone when that closes. macOS sets it by itself.
-  const agent = env.SSH_AUTH_SOCK;
+  const agent = env.SSH_CONNECTION ? undefined : env.SSH_AUTH_SOCK;
   if (agent && process.platform === "linux" && (agent.startsWith("/run/") || agent.startsWith(homedir()))) out.SSH_AUTH_SOCK = agent;
   return out;
 }
@@ -51,7 +51,7 @@ export function asInBackground(env: Env) {
   Object.assign(env, keep);
 }
 
-/** This Node, by a path that an upgrade leaves in place if there is one. Homebrew's own has the version in it. */
+/** This Node, by a path that is there tomorrow and that an upgrade leaves in place. Homebrew's own has the version in it. */
 export function node(path = process.env.PATH ?? "", me = process.execPath): string {
   const real = realpathSync(me);
   const same = (p: string) => {
@@ -62,7 +62,7 @@ export function node(path = process.env.PATH ?? "", me = process.execPath): stri
     }
   };
   return (
-    path
+    lasting(path)
       .split(delimiter)
       .map((d) => join(d, "node"))
       .find(same) ?? me

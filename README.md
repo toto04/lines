@@ -263,7 +263,7 @@ It downloads `lines-box` from your Lines (nothing is on npm, and npm 12 only all
 
 They are in `~/.local/bin`. It never updates itself. "Agents" says when there is a newer one, with the command for it.
 
-**The background gets the `PATH` of the terminal you started it from**, and a few settings such as `CODEX_HOME` and the ones for a proxy, but no tokens. So `gh` has to be signed in with `gh auth login`: a `GH_TOKEN` in your terminal doesn't count. After you moved one of those programs, run `lines-box start` again. For another port, start it once with `LINES_MCP_PORT=<port>`, and it keeps that.
+**The background gets the `PATH` of the terminal you started it from**, and a few settings such as `CODEX_HOME` and the ones for a proxy, but no tokens. So `gh` has to be signed in with `gh auth login`: a `GH_TOKEN` in your terminal doesn't count. An SSH key with a passphrase only works there with an agent that is always running. Without one, let `git` use `gh`: `gh auth setup-git`, and clones with an `https` address. After you moved one of those programs, run `lines-box start` again. For another port, start it once with `LINES_MCP_PORT=<port>`, and it keeps that. Agents that knew the old one don't know the new one until you run what it says then.
 
 To remove all of it, disconnect the machine on your page, then:
 
