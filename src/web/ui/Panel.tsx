@@ -18,6 +18,7 @@ import {
   HandOff,
   Mark,
   Md,
+  MERGE_TOO,
   Mini,
   PlanButton,
   planStyle,
@@ -666,6 +667,7 @@ function PullBody({ p }: { p: Pull }) {
           {others.length && !n.by.includes(m.w.me) ? `${others.join(", ")}: ` : ""}
           {n.why}
           {n.act === "merge" && left.length > 0 && `. Then ${listed(left)}`}
+          {m.approveAndMerge(p) && `. ${MERGE_TOO}`}
         </Banner>
       ) : (
         <Banner act={p.merged ? "done" : "stop"} title={p.merged ? "Merged" : "Closed without merging"}>

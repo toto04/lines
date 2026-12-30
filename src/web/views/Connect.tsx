@@ -11,7 +11,7 @@ import { Icon } from "../ui/icons";
 type Way = LinkCode & { was: string | null };
 
 export function useConnect() {
-  const since = useModel().w.dispatcher.since ?? null;
+  const { since = null, at } = useModel().w.dispatcher;
   const [way, setWay] = useState<Way | null>(null);
   const [busy, setBusy] = useState(false);
   const start = async () => {
@@ -20,7 +20,9 @@ export function useConnect() {
     if (got) setWay({ ...got, was: since });
     setBusy(false);
   };
-  return { way, busy, start: () => void start(), close: () => setWay(null), there: !!way && !!since && since !== way.was };
+  /** It has used the code. That comes before the checks, so it may not work yet. */
+  const linked = !!way && !!since && since !== way.was;
+  return { way, busy, start: () => void start(), close: () => setWay(null), linked, there: linked && !!at };
 }
 
 /** What is in the card, once there is a `way`. */
@@ -40,6 +42,14 @@ export function Connect({ c }: { c: ReturnType<typeof useConnect> }) {
         <div className="made" role="status">
           <p>
             <b>{atStart(m.w.box)} is connected.</b> Your agents work there from now on.
+          </p>
+          <div className="btns">{close}</div>
+        </div>
+      ) : c.linked ? (
+        <div className="made" role="status">
+          <p>
+            <b>{atStart(m.w.box)} has used the code, and is getting ready.</b> If something is missing there, the terminal says what to do.
+            The same command goes on from there, without a new code.
           </p>
           <div className="btns">{close}</div>
         </div>

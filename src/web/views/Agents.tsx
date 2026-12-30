@@ -252,7 +252,7 @@ export function Agents() {
           <Item key="update" className="way glass card connect">
             <div className="made">
               <p>
-                <b>There is a newer lines-box for {m.w.box}.</b> Run this there, then stop the one that runs and start it again.
+                <b>There is a newer lines-box for {m.w.box}.</b> Run this there. It goes on by itself after that.
               </p>
               <Command text={boxCommand(location.origin, m.w.dispatcher.update, "update")} />
             </div>
