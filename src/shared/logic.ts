@@ -90,6 +90,17 @@ const isBusy = (r: Run) => ["queued", "working", "question"].includes(r.state);
 export const hasAgent = (r: Pick<Run, "kind">) => r.kind !== "ask-review" && r.kind !== "rabbit-trigger";
 /** An automatic review that found no way to start, for example because the machine doesn't have the repo. */
 export const neverStarted = (r: Run) => !!r.auto && r.state === "failed" && !r.thread && !r.unsure;
+/**
+ * If the machine can start agents in this repo, going by the last one that began there. "failed": the last automatic review never
+ * got a thread, for example because the repo isn't there. The next one would end the same way, so they wait until an agent
+ * has started there or another machine is linked. "new": nobody knows yet, so one goes first. `runs`: newest first.
+ */
+export function startsIn(runs: Run[], since: string | null | undefined, repo?: string): "known" | "new" | "failed" {
+  const last = runs.find(
+    (r) => r.on?.split("#")[0] === repo && hasAgent(r) && (!since || r.created > since) && (r.thread || neverStarted(r)),
+  );
+  return !last ? "new" : last.thread ? "known" : "failed";
+}
 /** Agents that push to a pull request. */
 const writes = (r: Run) => ["work", "look-after", "rabbit-fix", "custom"].includes(r.kind);
 

@@ -171,9 +171,10 @@ export class Person {
     this.tell();
   }
   /** All of it is saved or nothing: a review that starts without its mark would start again after a restart. */
-  startReviews(setting: ReviewSetting, runs: Parameters<Person["addRun"]>[0][]) {
+  startReviews(setting: ReviewSetting | null, drops: Run[], runs: Parameters<Person["addRun"]>[0][]) {
     this.db.transaction(() => {
       if (JSON.stringify(setting) !== JSON.stringify(this.reviews)) this.set("reviews", setting);
+      for (const r of drops) this.updateRun(r.id, { state: "cancelled", seen: true });
       for (const r of runs) this.addRun(r);
     })();
   }

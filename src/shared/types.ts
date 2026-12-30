@@ -151,6 +151,8 @@ export interface Pull extends Base {
   outside: boolean;
   talk: Talk[];
   requested: string[];
+  /** When each of them was asked last. */
+  askedAt?: Record<string, string>;
   /** A whole team was asked for a review. Lines doesn't know who that is. */
   askedTeam?: boolean;
   reviews: Review[];

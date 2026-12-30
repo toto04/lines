@@ -1,6 +1,6 @@
 import type { Role } from "../src/server/auth";
 import type { Layout } from "../src/server/layout";
-import { LATEST, type RawIssue, type RawPull, type RawReview } from "../src/server/raw";
+import { LATEST, type RawIssue, type RawPull, type RawReview, tidy } from "../src/server/raw";
 import { Store } from "../src/server/store";
 import { orgOf } from "../src/shared/org";
 
@@ -60,6 +60,8 @@ export function pull(
     conflicts: boolean;
     decision: string;
     requested: string[];
+    /** When somebody was asked for a review. Whoever is asked now was asked as it was opened, unless this says otherwise. */
+    asks: { login: string; at: string }[];
     rabbit: RabbitOptions;
     draft: boolean;
     branch: string;
@@ -95,7 +97,8 @@ export function pull(
     ]),
   });
   const done = o.state === "MERGED";
-  return {
+  // As it is after it was read.
+  return tidy({
     __typename: "PullRequest",
     id: k,
     ...ref(k),
@@ -114,7 +117,15 @@ export function pull(
     reviewDecision: o.decision ?? null,
     closingIssuesReferences: nodes((o.closes ?? []).map(ref)),
     reviewRequests: nodes((o.requested ?? []).map((login) => ({ requestedReviewer: { login } }))),
-    latestReviews: nodes(o.reviews ?? []),
+    // GitHub leaves out whoever is asked again.
+    latestReviews: nodes((o.reviews ?? []).filter((r) => !o.requested?.includes(r.author?.login ?? ""))),
+    looks: nodes(o.reviews ?? []),
+    asks: nodes(
+      (o.asks ?? (o.requested ?? []).map((login) => ({ login, at: o.created ?? "2026-09-10T10:00:00Z" }))).map((a) => ({
+        createdAt: a.at,
+        requestedReviewer: { login: a.login },
+      })),
+    ),
     opinions: nodes(o.opinions ?? []),
     headRefName: o.branch ?? "feature",
     headRefOid: o.head ?? "aaaaaaaaaa",
@@ -159,7 +170,7 @@ export function pull(
         },
       },
     ]),
-  };
+  }) as RawPull;
 }
 export const LIMITED = "<!-- rate limited by coderabbit.ai -->\n**Next included review available in 59 minutes.**";
 

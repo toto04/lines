@@ -204,6 +204,17 @@ function reviews(p: RawPull): Review[] {
     });
 }
 
+/** When each person whose review is still open was asked for it. */
+function askedAt(p: RawPull): Record<string, string> {
+  const asked = new Set(some(p.reviewRequests).map((q) => q.requestedReviewer?.login));
+  const at: Record<string, string> = {};
+  for (const { requestedReviewer, createdAt } of some(p.asks ?? { nodes: [] })) {
+    const who = requestedReviewer?.login;
+    if (who && createdAt && asked.has(who) && createdAt > (at[who] ?? "")) at[who] = createdAt;
+  }
+  return at;
+}
+
 /**
  * The last comment in a thread that counts. CodeRabbit answers anybody who mentions it, so its answer to a stranger is
  * passed over like the stranger's own comment. It answers whoever spoke before it, or nobody if it opened the thread.
@@ -543,6 +554,7 @@ export function derive(
       // Lines doesn't read who is in it, and GitHub may not even say which one it is.
       askedTeam: open && some(r.reviewRequests).some((q) => !q.requestedReviewer?.login),
       reviews: open ? reviews(r) : [],
+      ...(open ? { askedAt: askedAt(r) } : {}),
       threads: open ? some(r.reviewThreads).filter((t) => !t.isResolved && t.comments.nodes[0]?.author?.login !== RABBIT).length : 0,
       rabbit: open && hasRabbit && login(r) !== "dependabot" ? rabbit(r) : null,
       warning: open ? warning(org, r.body) : null,

@@ -12,7 +12,7 @@ const FULL_EVERY = 24 * 36e5;
 const FULL_RETRY = 2 * 60_000;
 const FULL_RETRY_MAX = 36e5;
 /** Raise it when the fragments in github.ts ask for something new, so that everything is read again once. */
-const SHAPE = "6";
+const SHAPE = "7";
 const TRIGGER_TIMEOUT = 20 * 60_000;
 /** Webhooks come in crowds, a dozen for one push. Reading for each would use up GitHub's limit. */
 const HOOK_GAP = 10_000;

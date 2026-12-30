@@ -11,6 +11,8 @@ closingIssuesReferences(first:20){nodes{number repository{name}}}
 reviewRequests(first:10){nodes{requestedReviewer{... on User{login}}}}
 latestReviews(first:15){nodes{author{login} state submittedAt url body commit{oid}}}
 opinions:latestOpinionatedReviews(first:15){nodes{author{login} state submittedAt}}
+asks:timelineItems(last:20,itemTypes:[REVIEW_REQUESTED_EVENT]){nodes{... on ReviewRequestedEvent{createdAt requestedReviewer{... on User{login}}}}}
+looks:reviews(last:30){nodes{author{login} state submittedAt url body commit{oid}}}
 reviewThreads(first:100){nodes{isResolved path line comments(first:1){nodes{author{login} body url}} latest:comments(last:${LATEST}){nodes{author{login} createdAt publishedAt body}}}}
 comments(first:12){nodes{author{login} body updatedAt}}
 recent:comments(last:15){nodes{author{login} createdAt url}}
@@ -109,7 +111,8 @@ interface Page<T> {
 /** For a read that decides what is gone: nothing may be missing from the answer. */
 const complete = (errors: Problem[]) => !errors.length;
 /**
- * GitHub can hide a single requested team. Require the pull request and the rest of its review requests to be present.
+ * GitHub can hide a single requested team, among the requests that are open and those from before. Require the pull request and
+ * the rest of its review requests to be present.
  */
 const readable = <T>(errors: Problem[], data: T) =>
   errors.every(({ type, path = [] }) => {
@@ -120,7 +123,7 @@ const readable = <T>(errors: Problem[], data: T) =>
       path.length !== from + 6 ||
       nodes !== "nodes" ||
       typeof item !== "number" ||
-      requests !== "reviewRequests" ||
+      (requests !== "reviewRequests" && requests !== "asks") ||
       entries !== "nodes" ||
       typeof entry !== "number" ||
       reviewer !== "requestedReviewer"

@@ -270,12 +270,11 @@ export function followTick(my: Person, at = Date.now()) {
 
 /** Automatic reviews, for whoever wants them. A round that an agent has to finish goes before a new one. */
 function reviewTick(my: Person, at: number) {
-  const was = my.reviews;
-  if (!was) return;
   const m = my.model();
-  const { setting, starts } = nextReviews(m, was, my.runs(), at);
+  const { setting, starts, drops } = nextReviews(m, my.reviews, my.runs(), at);
   my.startReviews(
     setting,
+    drops,
     starts.flatMap(({ on, why }) => {
       const p = m.pull(on);
       return p ? { ...reviewOf(m, p), auto: why } : [];

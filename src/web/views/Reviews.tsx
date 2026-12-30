@@ -7,7 +7,7 @@ import { useDispatcher } from "./Agents";
 
 const SAYS: Record<AutoReviews, string> = {
   off: "Nothing starts by itself. You send an agent with the button on a pull request.",
-  asked: "When somebody asks for your review, your agent starts as soon as the pull request is ready.",
+  asked: "When somebody asks you by name for a review, your agent starts as soon as the pull request is ready.",
   team: "Your agent reviews each pull request by the rest of the team as soon as it’s ready. Everybody who chooses this sends an agent to the same pull request.",
 };
 

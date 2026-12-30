@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { followTick } from "../src/server/follow";
 import type { Person } from "../src/server/person";
-import type { Store } from "../src/server/store";
+import { Store } from "../src/server/store";
 import type { AutoReviews, Run } from "../src/shared/types";
-import { dispatcher, pull, store } from "./helpers";
+import { dispatcher, pull, SETTINGS, store } from "./helpers";
 
 type P = NonNullable<Parameters<typeof pull>[1]>;
 const now = () => new Date().toISOString();
@@ -22,7 +25,9 @@ function look(min = 0, on = true) {
 }
 function put(k: string, o: P = {}) {
   const was = pulls.get(k) ?? { author: "anna", created: now(), head: "a1", reviews: [] };
-  pulls.set(k, { ...was, updated: now(), ...o });
+  // Asking is an event of its own, and GitHub keeps those that were answered or taken back.
+  const asks = [...(was.asks ?? []), ...(o.requested ?? []).map((login) => ({ login, at: now() }))];
+  pulls.set(k, { ...was, updated: now(), asks, ...o });
 }
 const auto = (p = my) =>
   p
@@ -222,9 +227,132 @@ describe("one start for each pull request", () => {
     s.setTeam(["renamed", "anna", "bruno"]);
     expect(my.login).toBe("renamed");
     look(3);
-    put("a#1", { requested: ["renamed"] });
+    // The events are about the person, so the old one has the new login now.
+    const asks = pulls.get("a#1")?.asks?.map((a) => ({ ...a, login: "renamed" }));
+    put("a#1", { requested: ["renamed"], asks });
     look(3);
     expect(auto()).toHaveLength(1);
+  });
+
+  test("nor does one that GitHub's copy shows before Lines knows about it", () => {
+    begin("team");
+    put("a#1", { requested: ["me"] });
+    look(3);
+    my.updateRun(run("a#1").id, { state: "cancelled" });
+    s.setTeam(["renamed", "anna", "bruno"]);
+    const asks = pulls.get("a#1")?.asks?.map((a) => ({ ...a, login: "renamed" }));
+    put("a#1", { requested: ["renamed"], asks });
+    look(30);
+    s.renamed(my.id, "renamed");
+    look(30);
+    expect(on()).toEqual(["a#1"]);
+  });
+
+  test("their own pull request isn't somebody else's while Lines has their old login", () => {
+    const anna = s.addUser("anna");
+    dispatcher(s, "5", anna);
+    look();
+    anna.chooseReviews("team");
+    look(1);
+    s.setTeam(["me", "renamed", "bruno"]);
+    put("a#1", { author: "renamed" });
+    look(30);
+    s.renamed(anna.id, "renamed");
+    look(30);
+    expect(on(anna)).toEqual([]);
+    put("a#2", { author: "bruno" });
+    look(3);
+    expect(on(anna)).toEqual(["a#2"]);
+  });
+
+  test("whoever is asked again has still reviewed it", () => {
+    s.saveRaw([pull("a#1", { author: "anna", requested: ["me"], reviews: [review("me", "a0"), review("me", "a1")] })]);
+    const [p] = my.model().pulls;
+    expect(p?.reviews.map((r) => [r.by, r.commit])).toEqual([["me", "a1"]]);
+  });
+
+  test("one that never began wasn't the start, and it waits until the machine finds the repo", () => {
+    begin("asked");
+    put("a#1", { requested: ["me"] });
+    look(3);
+    my.updateRun(run("a#1").id, { state: "failed", error: "Clone it first" });
+    look(30);
+    expect(auto()).toHaveLength(1);
+    const { id } = my.addRun({ kind: "review", on: "a#9", pr: "a#9", title: "By hand", brief: "Look" });
+    my.updateRun(id, { state: "working", thread: "th" });
+    look(3);
+    expect(on()).toEqual(["a#1", "a#1"]);
+  });
+
+  test("Lines can restart in between", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lines-reviews-"));
+    try {
+      s = new Store(join(dir, "lines.db"), SETTINGS);
+      s.setTeam(["me", "anna", "bruno"]);
+      my = s.first;
+      dispatcher(s, "5");
+      begin("asked");
+      put("a#1", { requested: ["me"] });
+      look(3);
+      my.updateRun(run("a#1").id, { state: "cancelled" });
+      s.db.close();
+      s = new Store(join(dir, "lines.db"), SETTINGS);
+      s.setTeam(["me", "anna", "bruno"]);
+      my = s.first;
+      look(30);
+      expect(auto()).toHaveLength(1);
+      expect(my.reviews?.mode).toBe("asked");
+      s.db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("one that the machine hasn't taken yet", () => {
+  test.each<[string, () => void, () => void]>([
+    ["becomes a draft", () => put("a#1", { draft: true }), () => put("a#1", { draft: false })],
+    ["gets conflicts", () => put("a#1", { conflicts: true }), () => put("a#1", { conflicts: false })],
+    ["isn't asked for any more", () => put("a#1", { requested: [] }), () => put("a#1", { requested: ["me"] })],
+    [
+      "was reviewed by hand",
+      () => put("a#1", { requested: [], reviews: [review("me", "a1")] }),
+      () => put("a#1", { head: "a2", requested: ["me"] }),
+    ],
+  ])("is taken back when it %s, and that wasn't its start", (_, away, back) => {
+    begin("asked");
+    put("a#1", { requested: ["me"] });
+    look(3);
+    expect(run("a#1").state).toBe("queued");
+    away();
+    look(3);
+    expect(auto().map((r) => [r.state, r.seen])).toEqual([["cancelled", true]]);
+    back();
+    look(3);
+    expect(auto().map((r) => r.state)).toEqual(["cancelled", "queued"]);
+  });
+
+  test("stays while somebody pushes, and one that the machine has stays too", () => {
+    begin("asked");
+    put("a#1", { requested: ["me"] });
+    look(3);
+    put("a#1", { head: "a2" });
+    look(1);
+    expect(run("a#1").state).toBe("queued");
+    my.attempt(run("a#1").id);
+    put("a#1", { draft: true });
+    look(3);
+    expect(auto().map((r) => r.state)).toEqual(["queued"]);
+  });
+
+  test("goes with the setting", () => {
+    begin("asked");
+    put("a#1", { requested: ["me"] });
+    look(3);
+    my.chooseReviews("off");
+    look();
+    expect(auto().map((r) => r.state)).toEqual(["cancelled"]);
+    expect(my.reviews).toBeNull();
   });
 });
 

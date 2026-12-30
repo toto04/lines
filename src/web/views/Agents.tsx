@@ -2,7 +2,7 @@ import { motion } from "motion/react";
 import type { MouseEvent, Ref } from "react";
 import { flushSync } from "react-dom";
 import { boxCommand } from "../../shared/box";
-import { age, connected, isActive, type Model, neverStarted, refText } from "../../shared/logic";
+import { age, connected, isActive, type Model, neverStarted, refText, startsIn } from "../../shared/logic";
 import { atStart } from "../../shared/org";
 import type { Action, Run } from "../../shared/types";
 import { select, send, set, useModel, useUI } from "../state";
@@ -137,7 +137,7 @@ export function RunCard({ r, plain, ref }: { r: Run; plain?: boolean; ref?: Ref<
         {q && <Md className="note ask" text={q.text} />}
         {!q && r.summary && r.state !== "failed" && <Md className={cx("note", !plain && "clamp")} text={r.summary} />}
         {r.error && <p className="note warn">{r.error}</p>}
-        {neverStarted(r) && r.on && (
+        {neverStarted(r) && r.on && startsIn(m.w.runs, m.w.dispatcher.since, r.on.split("#")[0]) === "failed" && (
           <p className="soft">
             Lines starts no other review in {r.on.split("#")[0]} by itself until an agent has started there or you link another machine.
           </p>
