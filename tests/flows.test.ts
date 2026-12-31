@@ -10,7 +10,7 @@ import { followTick } from "../src/server/follow";
 import type { Person } from "../src/server/person";
 import type { Store } from "../src/server/store";
 import { rabbitTick } from "../src/server/sync";
-import { isActive, isFirst } from "../src/shared/logic";
+import { isActive, isFirst, PHASES } from "../src/shared/logic";
 import type { Pull, Run, Task, Widget } from "../src/shared/types";
 import { dispatcher, issue, pull, store } from "./helpers";
 
@@ -3963,6 +3963,26 @@ function check(x: Sim) {
     .flat()
     .map((d) => d.key);
   expect(keys.filter((k, i) => keys.indexOf(k) !== i)).toEqual([]);
+  // The board has all of it once, and what the user has to do there is what "Now" says.
+  const { going, parked } = m.work();
+  const cards = [...going, ...parked].map((w) => w.key);
+  expect(cards.filter((k, i) => cards.indexOf(k) !== i)).toEqual([]);
+  for (const p of m.pulls)
+    if (p.state === "open" && p.author !== "dependabot") expect([p.key, cards.includes(p.key)]).toEqual([p.key, true]);
+  for (const t of m.w.tasks) expect([t.id, going.some((w) => w.key === `task:${t.id}`)]).toEqual([t.id, t.state !== "done"]);
+  for (const d of b.todo) {
+    const r = m.run(d.key);
+    const on = [r?.pr, r?.on].find((k) => k && (m.task(k) || m.isOpen(k))) ?? d.key;
+    expect([d.key, going.filter((w) => w.key === on && w.duty && w.who.includes("me")).length]).toEqual([d.key, 1]);
+  }
+  for (const w of going)
+    if (w.duty) expect([w.key, b.todo.includes(w.duty) || b.todo.some((d) => d.key === w.duty?.key)]).toEqual([w.key, true]);
+  for (const w of [...going, ...parked])
+    expect([w.key, w.group, PHASES.some((p) => p.id === w.phase && (p.groups as readonly string[]).includes(w.group))]).toEqual([
+      w.key,
+      w.group,
+      true,
+    ]);
   // An order leaves something to merge first: whatever waits only for merges has one before it that doesn't.
   for (const p of m.pulls) {
     const top = m.steps(p).before.filter((k) => m.pull(k))[0];

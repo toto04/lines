@@ -254,7 +254,7 @@ export function Now() {
           <kbd>j</kbd>
           <kbd>k</kbd> move <kbd>o</kbd> open on GitHub {m.machine && <kbd>a</kbd>} {m.machine && "hand to an agent "}
           <kbd>[</kbd>
-          <kbd>]</kbd> back and forward <kbd>1</kbd> to <kbd>5</kbd> switch view <kbd>/</kbd> find
+          <kbd>]</kbd> back and forward <kbd>1</kbd> to <kbd>6</kbd> switch view <kbd>/</kbd> find
         </motion.p>
       </Flow>
     </>

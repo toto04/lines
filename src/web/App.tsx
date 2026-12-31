@@ -9,6 +9,7 @@ import { Sparks, Tracks, useSteadyTaps } from "./ui/effects";
 import { Icon } from "./ui/icons";
 import { Panel } from "./ui/Panel";
 import { Agents } from "./views/Agents";
+import { Board } from "./views/Board";
 import { Now } from "./views/Now";
 import { People } from "./views/People";
 import { Plans } from "./views/Plans";
@@ -19,6 +20,7 @@ import { You } from "./views/You";
 
 const VIEW: Record<View, () => React.ReactNode> = {
   now: Now,
+  board: Board,
   plans: Plans,
   time: Time,
   people: People,
@@ -38,7 +40,7 @@ function keys(e: KeyboardEvent) {
   const v = VIEWS[Number(e.key) - 1];
   if (v) return go(v.id);
   if (e.key === "j" || e.key === "k") {
-    const rows = [...document.querySelectorAll<HTMLElement>("main .row")];
+    const rows = [...document.querySelectorAll<HTMLElement>("main :is(.row, .job)")];
     const i = rows.findIndex((r) => r.dataset.key === s.sel);
     const n = rows[Math.max(0, Math.min(rows.length - 1, i + (e.key === "j" ? 1 : -1)))];
     if (!n) return;

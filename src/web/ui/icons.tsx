@@ -58,6 +58,7 @@ const P: Record<string, ReactNode> = {
     </>
   ),
   time: <path d="M4 4v16h16M8 15v1M12 9v7M16 12v4" />,
+  board: <path d="M4 5h4v14H4zM10 5h4v9h-4zM16 5h4v6h-4z" />,
   people: (
     <>
       <circle cx="8.500" cy="8" r="3.300" />
