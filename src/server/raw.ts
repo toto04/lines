@@ -25,6 +25,8 @@ export interface RawIssue extends RawBase {
   subIssues: { totalCount: number };
   blockedBy: Nodes<Ref>;
 }
+/** How many checks Lines reads of a commit. */
+export const CHECKS = 60;
 export interface RawContext {
   __typename: string;
   name?: string;

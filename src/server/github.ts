@@ -1,7 +1,7 @@
 /** Reads the organization from GitHub. Nothing here writes to GitHub. */
 
 import type { Key } from "../shared/types";
-import { LATEST, links, type Raw, type RawIssue, type Ref, tidy } from "./raw";
+import { CHECKS, LATEST, links, type Raw, type RawIssue, type Ref, tidy } from "./raw";
 
 const BASE = "id number title createdAt updatedAt closedAt body author{login} repository{name isPrivate}";
 const ISSUE = `fragment I on Issue{__typename ${BASE} state assignees(first:6){nodes{login}} parent{number repository{name}} subIssues{totalCount} blockedBy(first:30){nodes{number repository{name}}}}`;
@@ -16,14 +16,14 @@ looks:reviews(last:30){nodes{author{login} state submittedAt url body commit{oid
 reviewThreads(first:100){nodes{isResolved path line comments(first:1){nodes{author{login} body url}} latest:comments(last:${LATEST}){nodes{author{login} createdAt publishedAt body}}}}
 comments(first:12){nodes{author{login} body updatedAt}}
 recent:comments(last:15){nodes{author{login} createdAt url}}
-commits(last:1){nodes{commit{committedDate statusCheckRollup{state contexts(first:60){nodes{__typename ... on CheckRun{name title status conclusion} ... on StatusContext{context description state}}}}}}}}`;
+commits(last:1){nodes{commit{committedDate statusCheckRollup{state contexts(first:${CHECKS}){nodes{__typename ... on CheckRun{name title status conclusion} ... on StatusContext{context description state}}}}}}}}`;
 /** Merged and closed ones are history: who reviewed them, and what they closed. */
 const PAST = `fragment P on PullRequest{__typename ${BASE} ${HEAD}
 closingIssuesReferences(first:20){nodes{number repository{name}}}
 latestReviews(first:10){nodes{author{login} state submittedAt}}}`;
 /** What can change on an open PR without counting as an update on GitHub: checks, conflicts, resolved threads. */
 const PULSE = `... on PullRequest{id updatedAt mergeable headRefOid reviewDecision reviewThreads(first:100){nodes{isResolved}}
-statusCheckRollup{state contexts(first:60){nodes{... on CheckRun{title status conclusion} ... on StatusContext{description state}}}}}`;
+statusCheckRollup{state contexts(first:${CHECKS}){nodes{... on CheckRun{title status conclusion} ... on StatusContext{description state}}}}}`;
 
 export class GitHubError extends Error {}
 /** How Lines gets in: with its GitHub App, or with a person's token. */
