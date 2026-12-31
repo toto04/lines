@@ -214,7 +214,7 @@ export function followTick(my: Person, at = Date.now()) {
       if (my.sync.at && +new Date(my.sync.at) > +new Date(r.updated) + MIN) my.updateRun(r.id, { state: "reported" });
       continue;
     }
-    const approved = f.as === "reviewer" && p.reviews.some((v) => v.by === me && v.state === "APPROVED" && v.decided > f.from);
+    const approved = f.as === "reviewer" && m.letGo(p, f.from);
     if (p.state !== "open" || approved || p.outside || (f.as === "author" && p.author !== me)) {
       my.updateRun(r.id, { state: "reported", follow: null });
       continue;
@@ -363,29 +363,36 @@ function canAskAgain(m: Model, p: Pull, v: Review, at: number, job?: Run): boole
 
 /**
  * T3 Code settles a thread when the pull request of its own branch is merged. It can't know about reviews, pull requests
- * from another branch, or issues that were closed another way. Lines does.
+ * from another branch, or issues that were closed another way. Lines does. A reviewer's thread doesn't wait for the merge:
+ * the user's approval ends it.
  */
 function settleTick(my: Person) {
+  const m = my.model();
   const threads = new Map<string, Run[]>();
-  for (const r of my.unsettled()) {
+  const approved = m.pulls.filter((p) => p.state === "open" && m.letGo(p, "")).map((p) => p.key);
+  for (const r of my.unsettled(approved)) {
     if (!r.thread) continue;
     const runs = threads.get(r.thread);
     if (runs) runs.push(r);
     else threads.set(r.thread, [r]);
   }
   for (const runs of threads.values()) {
-    if (canSettle(my, runs)) my.settle(runs);
+    if (canSettle(my, runs, () => m)) my.settle(runs);
   }
 }
 
-export function canSettle(my: Person, runs: Run[]): boolean {
+/** Every run on the thread is over, and so is what it was about. */
+export function canSettle(my: Person, runs: Run[], model = () => my.model()): boolean {
   if (runs.some((r) => isActive(r) || (r.state !== "cancelled" && my.hasQuestion(r.id)))) return false;
-  const targets = runs.flatMap((r) => r.pr ?? r.on ?? []);
+  const about = runs.filter((r) => r.pr ?? r.on);
   return (
-    targets.length > 0 &&
-    targets.every((key) => {
+    about.length > 0 &&
+    about.every((r) => {
+      const key = r.pr ?? r.on ?? "";
       const state = my.githubState(key);
-      return state === "CLOSED" || state === "MERGED";
+      if (state === "CLOSED" || state === "MERGED") return true;
+      const p = roleOf(r) === "reviewer" ? model().pull(key) : undefined;
+      return !!p && model().letGo(p, r.created);
     })
   );
 }

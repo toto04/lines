@@ -511,6 +511,19 @@ describe("an old run whose agent is done", () => {
     s.saveRaw([pull("web#1", { state: "CLOSED" })]);
     expect((await call("GET", "dispatch/poll?v=3")).body.jobs).toMatchObject([{ type: "settle", thread: "th" }]);
   });
+  test("an approval that is taken back before the box heard of it keeps the thread", async () => {
+    const said = (state: string) =>
+      pull("web#1", { author: "anna", reviews: [{ author: { login: "me" }, state, submittedAt: at(5), url: "", commit: { oid: "c1" } }] });
+    const s = store(said("APPROVED"));
+    write(s.db, "runs", run("done", 0, { kind: "review", thread: "th", pr: "web#1" }), ...later(run));
+    const call = app(s);
+    expect((await call("GET", "dispatch/poll?v=2")).body.jobs).toEqual([]);
+    expect(s.first.outbox()).toMatchObject([{ type: "settle", thread: "th" }]);
+    s.saveRaw([said("DISMISSED")]);
+    expect((await call("GET", "dispatch/poll?v=3")).body.jobs).toEqual([]);
+    expect(s.first.outbox()).toEqual([]);
+    expect(s.first.getRun("done").settled).toBeNull();
+  });
   test("an already settled thread isn't sent again when an older run missed its marker", async () => {
     const s = store(pull("web#1", { state: "CLOSED" }));
     write(

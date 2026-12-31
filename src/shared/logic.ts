@@ -752,6 +752,11 @@ export class Model {
       ? p.decision === "APPROVED"
       : p.reviews.some((r) => r.state === "APPROVED" && this.w.team.includes(r.by) && r.by !== p.author);
   /**
+   * The user has approved it since then. That ends what their agents do there as reviewers, also when new commits come later:
+   * those need a new review. Their own pull requests can't get here, because nobody approves their own.
+   */
+  letGo = (p: Pull, since: string): boolean => p.reviews.some((r) => r.by === this.w.me && r.state === "APPROVED" && r.decided > since);
+  /**
    * Who has a merge on their list: the author, and everybody on the team who approved the newest commit. An author from
    * outside can't merge, so then it's whoever approved it at all.
    */

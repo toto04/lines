@@ -588,16 +588,72 @@ describe("threads in T3 Code", () => {
     await x.tick(400);
     expect(x.thread(run).settled).toBe(true);
   });
-  test("a reviewer's is settled when somebody merges what it approved", async () => {
+  const says = (x: Sim, k: string, who: string, state: string) =>
+    Object.assign(x.pr(k), {
+      requested: [],
+      decision: state === "APPROVED" ? state : "REVIEW_REQUIRED",
+      reviews: [review(who, state, x.pr(k).head as string)],
+      updated: now(),
+    });
+  async function reviewed() {
     const x = new Sim();
     const k = x.addPull({ author: "anna", requested: ["me"] });
     x.read();
     const run = (await x.hand("review", k)).id;
     await x.tick();
-    Object.assign(x.pr(k), { requested: [], decision: "APPROVED", reviews: [review("me", "APPROVED", x.pr(k).head as string)] });
+    says(x, k, "me", "COMMENTED");
     x.report(run);
     await x.tick();
-    expect(x.s.first.getRun(run).state).toBe("reported");
+    return { x, run, k };
+  }
+  test("a reviewer's is settled when the user approves, not before, and without waiting for the merge", async () => {
+    const { x, run, k } = await reviewed();
+    expect(x.s.first.getRun(run).state).toBe("watching");
+    expect(x.thread(run).settled).toBe(false);
+    // Somebody else's approval says nothing about what the user still wants from their agent.
+    says(x, k, "bruno", "APPROVED");
+    await x.tick();
+    expect(x.thread(run).settled).toBe(false);
+    says(x, k, "me", "APPROVED");
+    await x.tick();
+    expect(x.s.first.getRun(run)).toMatchObject({ state: "reported", follow: null });
+    expect(x.thread(run).settled).toBe(true);
+    expect(x.pr(k).state).not.toBe("MERGED");
+    // The user brings it back. Lines doesn't argue, not at the merge either.
+    x.thread(run).settled = false;
+    x.end(k, "MERGED");
+    await x.tick(600);
+    expect(x.thread(run).settled).toBe(false);
+  });
+  test("a reviewer's that is busy when the user approves is settled when it's free", async () => {
+    const { x, run, k } = await reviewed();
+    x.thread(run).running = true;
+    says(x, k, "me", "APPROVED");
+    await x.tick();
+    expect(x.thread(run).settled).toBe(false);
+    x.thread(run).running = false;
+    await x.tick(6);
+    expect(x.thread(run).settled).toBe(true);
+  });
+  test("a reviewer that is sent after the approval stays until the next one", async () => {
+    const { x, run, k } = await reviewed();
+    says(x, k, "me", "APPROVED");
+    await x.tick();
+    expect(x.thread(run).settled).toBe(true);
+    const again = (await x.hand("review", k)).id;
+    await x.tick();
+    x.report(again);
+    await x.tick();
+    expect(x.thread(again).settled).toBe(false);
+    says(x, k, "me", "APPROVED");
+    await x.tick();
+    expect(x.thread(again).settled).toBe(true);
+  });
+  test("the author's stays when its pull request is approved: it may still have to be fixed before the merge", async () => {
+    const { x, run, k } = await merged();
+    says(x, k, "anna", "APPROVED");
+    await x.tick();
+    expect(x.s.first.getRun(run).state).toBe("watching");
     expect(x.thread(run).settled).toBe(false);
     x.end(k, "MERGED");
     await x.tick();
