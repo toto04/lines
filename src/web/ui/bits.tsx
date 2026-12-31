@@ -599,7 +599,7 @@ export function Row({ d, min, side, ref }: { d: Duty; min?: boolean; side?: Reac
             {min && d.on && !byAgent && <b>{d.on} </b>}
             {byAgent && ["works", "waits"].includes(doing(run, m.w.box).tone) ? about : d.why}
             {!min && p?.lines ? `, ${p.lines.toLocaleString("en")} lines` : ""}
-            {!min && d.act === "review" && p && m.approveAndMerge(p) && `. ${MERGE_TOO}`}
+            {!min && (d.act === "review" || d.verb === "Approve") && p && m.approveAndMerge(p) && `. ${MERGE_TOO}`}
           </span>
         </div>
         {/* What waits on a to-do is named below. The number is for what comes on top of that. */}
@@ -609,7 +609,7 @@ export function Row({ d, min, side, ref }: { d: Duty; min?: boolean; side?: Reac
         {!min && d.verb === "Decide" && p && <Stuck p={p} />}
         {!min && d.act === "merge" && (
           <div className="btns">
-            <GitHubLink k={d.key}>Merge on GitHub</GitHubLink>
+            <GitHubLink k={d.key}>{d.verb === "Approve" ? "Approve" : "Merge"} on GitHub</GitHubLink>
           </div>
         )}
         {!min && d.act === "decide" && m.issue(d.key) && <GaveBack k={d.key} />}

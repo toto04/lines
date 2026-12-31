@@ -3150,7 +3150,12 @@ describe("each other's agents", () => {
         says("COMMENTED");
         await x.tick();
         const t = turn();
-        expect(t.her.todo).toMatchObject({ verb: "Approve", why: "your review left nothing to fix" });
+        expect(t.her.todo).toMatchObject({ act: "merge", verb: "Approve", why: "your review left nothing to fix" });
+        // Her page, its panel and her widget all count it as a merge, and nobody takes it for approved.
+        const m = anna.model();
+        expect([m.status(m.pull(k) as Pull)?.act, m.widget().counts]).toEqual(["merge", { merge: 1 }]);
+        const mine = x.s.first.model();
+        expect(mine.status(mine.pull(k) as Pull)?.act).toBe("review");
         expect(t.me.wait).toMatchObject({ on: "anna", why: "has to approve it" });
         // Her agent goes on watching, and her approval ends that.
         expect(anna.getRun(hers).state).toBe("watching");
