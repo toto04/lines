@@ -262,7 +262,7 @@ function Neighbour({ k, p }: { k: Key; p: Pull }) {
   const n = m.status(m.pull(k) as Pull);
   const o = m.between(k, p.key);
   const stage =
-    n?.act === "merge" ? "ready to merge" : n && !["wait", "decide"].includes(n.act) ? `not ready yet (${n.verb.toLowerCase()})` : "";
+    n?.verb === "Merge" ? "ready to merge" : n && !["wait", "decide"].includes(n.act) ? `not ready yet (${n.verb.toLowerCase()})` : "";
   return (
     <div>
       <Go k={k}>

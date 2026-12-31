@@ -809,12 +809,14 @@ export class Model {
     p.talk.filter((t) => t.stuck?.some((s) => s.by === this.w.me) && (this.w.dispatcher.old || !this.goesOn(t, f)));
   /**
    * What to say about a pull request: its need, but not "Merge" while the agent on it isn't done. Nobody should merge it under
-   * its hands. The board, the panel and the agents have to say the same.
+   * its hands. When only the user's approval is missing, that belongs to the merge. The board, the panel and the agents have
+   * to say the same.
    */
   status(p: Pull): Need | null {
     const n = this.need(p);
     const h = n && this.notYet(p, n);
-    return h ? { act: "wait", verb: "Don’t merge yet", why: `${h.on} ${h.why}`, by: [] } : n;
+    if (h) return { act: "wait", verb: "Don’t merge yet", why: `${h.on} ${h.why}`, by: [] };
+    return n?.verb === "Approve" && n.by.includes(this.w.me) ? { ...n, act: "merge" } : n;
   }
   /** What went in before this one, as planned, and its agent hasn't been told yet. */
   news = (p: Pull, f: Follow): Key[] =>
@@ -955,7 +957,9 @@ export class Model {
       } else if (n.by.includes(u)) {
         const own = p.reviews.find((r) => r.by === u);
         if (n.act === "review" && own && this.content(p, own))
+          // Nothing is left to read, so for them it's the first half of the merge.
           Object.assign(x, {
+            act: "merge",
             verb: "Approve",
             why: `your review left nothing to fix${own.state === "CHANGES_REQUESTED" ? ", but it stays blocked by the changes you asked for until you approve it" : ""}`,
           });
@@ -1095,7 +1099,7 @@ export class Model {
     const be = (l: Key[], one: string, more: string) => `${listed(l.map(refText))} ${l.length === 1 ? one : more}`;
     if (first.length) {
       const p = first.length === 1 ? this.pull(first[0] as Key) : undefined;
-      const ready = p && this.status(p)?.act === "merge";
+      const ready = p && this.status(p)?.verb === "Merge";
       return `${be(first, "has", "have")} to be ${over(first)} first${ready ? ", and that can happen now" : ""}`;
     }
     if (circle.length) return `With ${listed(circle.map(refText))} the order goes in a circle, so decide what comes first`;
