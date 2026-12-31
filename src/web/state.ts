@@ -5,12 +5,13 @@ import { Model, refText } from "../shared/logic";
 import type { Action, Key, RunKind, World } from "../shared/types";
 import { createFeed, parseWorld } from "./feed";
 
-export type View = "now" | "plans" | "time" | "people" | "agents" | "status" | "you";
+export type View = "now" | "board" | "plans" | "time" | "people" | "agents" | "status" | "you";
 /** They open from their own corner. */
 const CORNER: readonly string[] = ["status", "you"] satisfies View[];
 /** What the bar at the top offers. */
 export const VIEWS: { id: View; name: string }[] = [
   { id: "now", name: "Now" },
+  { id: "board", name: "Board" },
   { id: "plans", name: "Plans" },
   { id: "time", name: "Time" },
   { id: "people", name: "People" },
@@ -32,6 +33,9 @@ export interface State {
   plan: string | null;
   filter: Action | null;
   by: "plan" | "person" | "repo";
+  /** How the board is sorted, and whose work it shows. null: everybody's. */
+  board: "phase" | "person";
+  whose: string | null;
   days: number;
   showDone: boolean;
   /** The finished plans are unfolded. */
@@ -74,6 +78,8 @@ let s: State = {
   plan: null,
   filter: null,
   by: "plan",
+  board: "phase",
+  whose: null,
   days: 7,
   showDone: false,
   past: false,
@@ -83,15 +89,17 @@ let s: State = {
   find: false,
   compose: null,
   toast: null,
-  ...(({ by, days, plan }) => ({ ...(by && { by }), ...(days && { days }), ...(plan && { plan }) }))(stored<State>(PREFS)),
+  ...(({ by, days, plan, board }) => ({ ...(by && { by }), ...(days && { days }), ...(plan && { plan }), ...(board && { board }) }))(
+    stored<State>(PREFS),
+  ),
 };
 const subs = new Set<() => void>();
 export const get = () => s;
 export function set(p: Partial<State>) {
   s = { ...s, ...p };
-  if ("by" in p || "days" in p || "plan" in p)
+  if ("by" in p || "days" in p || "plan" in p || "board" in p)
     try {
-      localStorage.setItem(PREFS, JSON.stringify({ by: s.by, days: s.days, plan: s.plan }));
+      localStorage.setItem(PREFS, JSON.stringify({ by: s.by, days: s.days, plan: s.plan, board: s.board }));
     } catch {
       // Preferences can still apply to this page.
     }

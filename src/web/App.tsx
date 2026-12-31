@@ -1,7 +1,7 @@
-import { AnimatePresence, LayoutGroup, MotionConfig, motion } from "motion/react";
+import { AnimatePresence, LayoutGroup, MotionConfig, MotionGlobalConfig, motion } from "motion/react";
 import { useEffect, useRef } from "react";
 import { age } from "../shared/logic";
-import { back, close, get, github, go, select, set, start, useModel, useUI, VIEWS, type View, wide } from "./state";
+import { back, calm, close, get, github, go, select, set, start, useModel, useUI, VIEWS, type View, wide } from "./state";
 import { Ambient } from "./ui/Ambient";
 import { Face } from "./ui/bits";
 import { Compose, Finder } from "./ui/Dialogs";
@@ -9,6 +9,7 @@ import { Sparks, Tracks, useSteadyTaps } from "./ui/effects";
 import { Icon } from "./ui/icons";
 import { Panel } from "./ui/Panel";
 import { Agents } from "./views/Agents";
+import { Board } from "./views/Board";
 import { Now } from "./views/Now";
 import { People } from "./views/People";
 import { Plans } from "./views/Plans";
@@ -17,8 +18,16 @@ import { Status as StatusView } from "./views/Status";
 import { Time } from "./views/Time";
 import { You } from "./views/You";
 
+// Without this, Motion only leaves out what moves, and everything still fades.
+const still = () => {
+  MotionGlobalConfig.skipAnimations = calm.matches;
+};
+still();
+calm.addEventListener("change", still);
+
 const VIEW: Record<View, () => React.ReactNode> = {
   now: Now,
+  board: Board,
   plans: Plans,
   time: Time,
   people: People,
@@ -38,7 +47,7 @@ function keys(e: KeyboardEvent) {
   const v = VIEWS[Number(e.key) - 1];
   if (v) return go(v.id);
   if (e.key === "j" || e.key === "k") {
-    const rows = [...document.querySelectorAll<HTMLElement>("main .row")];
+    const rows = [...document.querySelectorAll<HTMLElement>("main :is(.row, .job, .piece)")];
     const i = rows.findIndex((r) => r.dataset.key === s.sel);
     const n = rows[Math.max(0, Math.min(rows.length - 1, i + (e.key === "j" ? 1 : -1)))];
     if (!n) return;

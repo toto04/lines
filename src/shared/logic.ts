@@ -70,6 +70,69 @@ export interface Duty extends Need {
   on?: string;
 }
 /** taken: nothing blocks it, but it's assigned to others, so they have probably started. */
+/** Where a piece of work is on the board, from the first draft to what a person does after the merge. */
+export type Phase = "make" | "review" | "change" | "merge" | "hand";
+/** The phases in the order that work goes through them, and the groups in each. */
+export const PHASES = [
+  { id: "make", name: "Working", says: "drafts and issues", groups: ["Drafts", "Issues taken", "Others wait for it", "Agents"] },
+  { id: "review", name: "Review", says: "somebody has to read it", groups: ["Asked", "Nobody was asked"] },
+  { id: "change", name: "Changes", says: "back with whoever wrote it", groups: ["To decide", "Approved, something left", "To fix"] },
+  { id: "merge", name: "Merge", says: "nothing left to fix", groups: ["Ready", "Only the approval is missing", "Held up"] },
+  {
+    id: "hand",
+    name: "By hand",
+    says: "only a person can do it",
+    groups: ["Yours", "Nobody has it", "With the others", "Waiting for an answer", "After a merge"],
+  },
+] as const satisfies { id: Phase; name: string; says: string; groups: string[] }[];
+type Group = (typeof PHASES)[number]["groups"][number];
+/** One thing on the board. */
+export interface Work {
+  key: Key;
+  phase: Phase;
+  group: Group;
+  /** Who can move it on. Nobody: it lies there until somebody takes it. */
+  who: string[];
+  /** The start of the sentence that `what` ends: whom it waits for. Empty if `what` says it all. */
+  on: string;
+  what: string;
+  /** Everything the user has to do about it, as on "Now", with the first thing first. */
+  duties: Duty[];
+  /** The last commit, review or answer, or when a to-do could be done. */
+  since: string;
+  /** It has waited longer than usual for its phase. */
+  late: boolean;
+  /** The user's agents with a thread for it, also those that are done. The first one is the one that matters most. */
+  agents: { run: Run; tone: "asks" | "works" | "waits" | "watches"; text: string }[];
+  /** What can't move before this. */
+  holds: Key[];
+  /** What comes after it, in words. */
+  next: string;
+}
+/** A row of the board by person: one of them, nobody, or what more than one person can move on. */
+export interface Row {
+  who: string | "nobody" | "several";
+  own: Work[];
+}
+/**
+ * The board by person. Each piece is there once: with the user if they are one of those who can move it on, and else in a
+ * row for several people. `only` is a login, for all that this person has a part in.
+ */
+export function rowsOf(l: Work[], me: string, only?: string | null): Row[] {
+  if (only) return l.length ? [{ who: only, own: l }] : [];
+  const rows = new Map<string, Work[]>();
+  for (const w of l) {
+    const who = w.who.includes(me) ? me : w.who.length > 1 ? "several" : (w.who[0] ?? "nobody");
+    const own = rows.get(who);
+    if (own) own.push(w);
+    else rows.set(who, [w]);
+  }
+  const top = [me, "nobody", "several"];
+  const rank = (u: string) => (top.includes(u) ? top.indexOf(u) : top.length);
+  return [...rows]
+    .map(([who, own]) => ({ who, own }))
+    .sort((a, b) => rank(a.who) - rank(b.who) || b.own.length - a.own.length || a.who.localeCompare(b.who));
+}
 export type IssueState = "done" | "pr" | "taken" | "ready" | "blocked";
 export interface Stop {
   issue: Issue;
@@ -157,6 +220,9 @@ export function doing(r: Run, box: string): { tone: "asks" | "works" | "waits" |
   };
 }
 
+/** The same for a run that is over, as long as its thread is open. */
+const over = (r: Run) => (r.state === "failed" ? "Agent couldn’t do it" : r.state === "cancelled" ? "Agent was stopped" : "Agent is done");
+
 const RANK: Action[] = ["agent", "merge", "review", "ask", "fix", "decide", "hand"];
 
 /** Why something has to wait for other pull requests. A reason only fits if there is one of them. */
@@ -173,6 +239,11 @@ export const NOTHING_LEFT = "Nothing left to fix.";
 export const ANSWERS = 3;
 
 /** Indexes a world once and answers every question about it. */
+/** After this many days without news, something is late. */
+const LATE: Record<Phase, number> = { make: 14, review: 3, change: 7, merge: 2, hand: 5 };
+/** Hours without a commit after which a pull request is parked. */
+const PARKED = 720;
+
 export class Model {
   readonly byKey = new Map<Key, Item>();
   readonly plans = new Map<string, Plan>();
@@ -182,6 +253,8 @@ export class Model {
   readonly org: Org;
   readonly pulls: Pull[] = [];
   readonly issues: Issue[] = [];
+  private runsFor = new Map<Key, Run[]>();
+  private workCache: { going: Work[]; parked: Work[] } | null = null;
   private openRoots = new Map<Key, OpenRoadmapRoot>();
   private questions = new Map<string, Question>();
   private opens = new Map<Key, Key[]>();
@@ -228,6 +301,7 @@ export class Model {
       push(this.ordersFrom, o.first, o);
       push(this.ordersTo, o.next, o);
     }
+    for (const r of w.runs) for (const k of uniq([`run:${r.id}`, r.on, r.pr])) if (k) push(this.runsFor, k, r);
     // An agent's pull request doesn't always say which issue it closes, but the run knows.
     for (const r of w.runs) {
       const p = r.pr && r.on && r.on !== r.pr && this.issue(r.on) ? this.pull(r.pr) : undefined;
@@ -441,7 +515,7 @@ export class Model {
     const last = p.lastCommit ?? p.updated;
     const lastAge = `last commit ${age(last, this.now)}`;
     if (p.draft) return A("draft", "Draft", lastAge);
-    if ((this.now - +new Date(last)) / HOUR > 720) return A("stop", "Parked", `${p.conflicts ? "has conflicts, " : ""}${lastAge}`);
+    if ((this.now - +new Date(last)) / HOUR > PARKED) return A("stop", "Parked", `${p.conflicts ? "has conflicts, " : ""}${lastAge}`);
     const cr = this.wanting(p);
     const stuck = p.talk.filter((t) => t.stuck);
     // All that is left of what they want is what the two don't agree on.
@@ -677,14 +751,15 @@ export class Model {
     p.decision
       ? p.decision === "APPROVED"
       : p.reviews.some((r) => r.state === "APPROVED" && this.w.team.includes(r.by) && r.by !== p.author);
-  /** Who has a merge on their list: the author, and everybody on the team who approved the newest commit. */
-  private mergers = (p: Pull) =>
-    uniq([
-      p.author,
-      ...p.reviews
-        .filter((r) => r.state === "APPROVED" && !!r.commit && r.commit === p.head && this.w.team.includes(r.by))
-        .map((r) => r.by),
-    ]);
+  /**
+   * Who has a merge on their list: the author, and everybody on the team who approved the newest commit. An author from
+   * outside can't merge, so then it's whoever approved it at all.
+   */
+  private mergers(p: Pull): string[] {
+    const yes = p.reviews.filter((r) => r.state === "APPROVED" && this.w.team.includes(r.by));
+    const now = yes.filter((r) => !!r.commit && r.commit === p.head);
+    return uniq([...(p.outside ? [] : [p.author]), ...(p.outside && !now.length ? yes : now).map((r) => r.by)]);
+  }
   /**
    * The user is the last one who is asked, and nothing else holds it up. So whoever approves it can merge it in the same
    * visit to GitHub.
@@ -739,8 +814,7 @@ export class Model {
   /** The agents on something, the one that matters most first: it asks, it works, it waits for its machine, it watches. */
   agentsOn(k: Key): Run[] {
     const rank = (r: Run) => (asks(r) ? 0 : r.state === "working" ? 1 : r.state === "watching" ? 3 : 2);
-    const on = k.startsWith("run:") ? (r: Run) => `run:${r.id}` === k : (r: Run) => r.on === k || r.pr === k;
-    return this.w.runs.filter((r) => isActive(r) && hasAgent(r) && on(r)).sort((a, b) => rank(a) - rank(b));
+    return (this.runsFor.get(k) ?? []).filter((r) => isActive(r) && hasAgent(r)).sort((a, b) => rank(a) - rank(b));
   }
   /** The author's agent, if it's somebody else's and not done. That it's on it is all that anybody else gets to know. */
   private holding = (p: Pull): { on: string; why: string } | null =>
@@ -1187,6 +1261,20 @@ export class Model {
     return { before, after, also };
   }
 
+  /** The pull request is where the work of a run is. Once it's closed, whatever is still open is. */
+  private whereIs = (r: Run): Key => [r.pr, r.on].find((k) => k && (this.task(k) || this.isOpen(k))) ?? `run:${r.id}`;
+  /** It has just reported, and Lines hasn't read its pull request yet. */
+  private landing = (r: Run) => r.state === "watching" && !(r.pr && this.pull(r.pr));
+  /** What the user's agent does, as the rest of a sentence that starts with it. */
+  private busyWith = (r: Run) =>
+    this.landing(r)
+      ? "is done, and Lines looks for its pull request"
+      : r.state === "queued" || r.state === "scheduled"
+        ? `starts when ${this.w.box} takes it`
+        : r.kind === "review"
+          ? "is reviewing it"
+          : "is working on it";
+
   /**
    * The user's page: everything that is theirs or their agents', each thing in one place only.
    * `mine` holds the issues assigned to the user that nothing moves forward. The ones an agent gave back are in `todo`
@@ -1197,21 +1285,12 @@ export class Model {
     const agents = wait.filter((d) => d.on === AGENT);
     const shown = new Set([...todo, ...wait, ...later, ...parked].map((d) => d.key));
     for (const r of this.w.runs) {
-      // It has just reported, and Lines hasn't read its pull request yet.
-      const landing = r.state === "watching" && !(r.pr && this.pull(r.pr));
+      const landing = this.landing(r);
       if (!(isBusy(r) || landing) || !hasAgent(r) || this.needsAnswer(r)) continue;
-      // The pull request is where the work is. Once it's closed, whatever is still open is.
-      const key = [r.pr, r.on].find((k) => k && (this.task(k) || this.isOpen(k))) ?? `run:${r.id}`;
+      const key = this.whereIs(r);
       if (shown.has(key)) continue;
       shown.add(key);
-      const why = landing
-        ? "is done, and Lines looks for its pull request"
-        : r.state === "queued"
-          ? `starts when ${this.w.box} takes it`
-          : r.kind === "review"
-            ? "is reviewing it"
-            : "is working on it";
-      agents.push({ key, act: "wait", verb: "", on: AGENT, why, by: [], weight: this.behind(key) });
+      agents.push({ key, act: "wait", verb: "", on: AGENT, why: this.busyWith(r), by: [], weight: this.behind(key) });
     }
     return {
       todo,
@@ -1254,21 +1333,238 @@ export class Model {
       } else {
         const still = n.act === "stop" || n.act === "draft";
         const on = n.by.join(", ") || p.author;
-        const has: Partial<Record<Action, string>> = {
-          ask: "hasn’t asked anybody for a review since you looked at it",
-          fix: `has to ${n.verb.toLowerCase()}: ${n.why}`,
-          merge: `can merge it: ${n.why}`,
-          decide: n.verb === "Decide" ? `have to decide: ${n.why}` : `has to decide the order: ${n.why}`,
-          review: this.turnOf(n),
-          wait: `can’t merge it yet: ${n.why}`,
-          draft: `has it as a draft, ${n.why}`,
-          stop: `has parked it: ${n.why}`,
-        };
-        elsewhere.push({ ...x, act: still ? n.act : "wait", on, why: has[n.act] ?? n.why, ...this.notYet(p, n) });
+        elsewhere.push({ ...x, act: still ? n.act : "wait", on, why: this.does(n), ...this.notYet(p, n) });
       }
     }
     const still = (d: Duty) => Number(d.act !== "wait");
     return { unasked, elsewhere: elsewhere.sort((a, b) => still(a) - still(b)) };
+  }
+
+  /** What whoever has a pull request has to do, as the rest of a sentence that starts with them. */
+  private does(n: Need): string {
+    const has: Partial<Record<Action, string>> = {
+      ask: "hasn’t asked anybody for a review since you looked at it",
+      fix: `has to ${n.verb.toLowerCase()}: ${n.why}`,
+      merge: `can merge it: ${n.why}`,
+      decide: n.verb === "Decide" ? `have to decide: ${n.why}` : `has to decide the order: ${n.why}`,
+      review: this.turnOf(n),
+      wait: `can’t merge it yet: ${n.why}`,
+      draft: `has it as a draft, ${n.why}`,
+      stop: `has parked it: ${n.why}`,
+    };
+    return has[n.act] ?? n.why;
+  }
+
+  /**
+   * The board: everything that is open, by phase and with whoever can move it on, not only what is the user's. What they have
+   * to do is the same as on "Now", and each of those is here once. `parked` has what nobody has touched for a month.
+   */
+  work(): { going: Work[]; parked: Work[] } {
+    this.workCache ??= this.computeWork();
+    return this.workCache;
+  }
+  private computeWork(): { going: Work[]; parked: Work[] } {
+    const { me } = this.w;
+    const { todo, wait } = this.duties(me);
+    // The questions of agents come first there, and an agent stands still until it has its answer.
+    const duties = new Map<Key, Duty[]>();
+    for (const d of todo) {
+      const r = this.run(d.key);
+      const k = r ? this.whereIs(r) : d.key;
+      duties.set(k, [...(duties.get(k) ?? []), d]);
+    }
+    const waits = new Map(wait.map((d) => [d.key, d]));
+    const threads = this.threads();
+    const going: Work[] = [];
+    const parked: Work[] = [];
+    const shown = new Set<Key>();
+    const add = (
+      w: Omit<Work, "late" | "duties" | "since" | "agents" | "holds" | "next"> & { since: (string | null | undefined)[] },
+      old = false,
+    ) => {
+      const own = duties.get(w.key) ?? [];
+      const held = waits.get(w.key);
+      const agents = threads.get(w.key) ?? [];
+      const last = Math.min(this.now, Math.max(...w.since.map((t) => +new Date(t ?? 0))));
+      const days = (this.now - last) / HOUR / 24;
+      shown.add(w.key);
+      const is = old && !own.length && held?.on !== AGENT && !agents.some((a) => isBusy(a.run));
+      (is ? parked : going).push({
+        ...w,
+        // The user's own part is said in the same words as on "Now".
+        ...(own[0]
+          ? { who: uniq([me, ...own.flatMap((d) => d.by)]), on: "", what: own[0].why }
+          : held?.on === AGENT && { who: [me], on: "Your agent", what: held.why }),
+        since: new Date(last).toISOString(),
+        late: !is && days >= LATE[w.phase],
+        duties: own,
+        agents,
+        ...this.after(w.key),
+      });
+    };
+    // The user comes first, so that the sentence can start with them.
+    const names = (who: string[]) => listed([...who.filter((u) => u === me).map(() => "You"), ...who.filter((u) => u !== me)]);
+    const say = (who: string[], what: string) => ({
+      who,
+      on: names(who),
+      what: who.length > 1 || who[0] === me ? what.replace(/^has /, "have ").replace(/^hasn’t /, "haven’t ") : what,
+    });
+    const month = (t: string) => (this.now - +new Date(t)) / HOUR > PARKED;
+
+    for (const p of this.pulls) {
+      const n = this.need(p);
+      const own = duties.get(p.key)?.find((d) => d.act !== "agent");
+      if (!n || (p.author === DEPENDABOT && !duties.has(p.key) && !threads.has(p.key))) continue;
+      const last = p.lastCommit ?? p.updated;
+      const said = [...p.reviews.flatMap((r) => [r.at, r.decided]), ...p.talk.map((t) => t.at)];
+      const base = { key: p.key, since: [last, ...Object.values(p.askedAt ?? {}), ...said] };
+      const by = (who = n.by) => (who.length ? say(who, this.does(n)) : { who, on: "", what: `Nobody has it: ${n.why}` });
+      // The ball may be with somebody else for a moment although it's the user's pull request: they have an answer to read.
+      const other = n.by.includes(me) && !own ? waits.get(p.key) : undefined;
+      // What the card asks for has to fit where it lies.
+      if (own?.act === "decide" || n.act === "decide") add({ ...base, phase: "change", group: "To decide", ...by() });
+      else if (own?.verb === "Approve" || n.verb === "Approve")
+        add({ ...base, phase: "merge", group: "Only the approval is missing", ...by() });
+      else if (n.act === "draft" || n.act === "stop") add({ ...base, phase: "make", group: "Drafts", ...by([p.author]) }, month(last));
+      else if (other?.on && other.on !== AGENT && (n.act === "ask" || n.act === "fix"))
+        add({ ...base, phase: "review", group: "Asked", who: other.on.split(", "), on: other.on, what: other.why });
+      else if (n.act === "ask")
+        add({
+          ...base,
+          phase: "review",
+          group: "Nobody was asked",
+          who: [],
+          on: "",
+          what: `Nobody has it. Opened ${age(p.created, this.now)}`,
+        });
+      else if (n.act === "review") add({ ...base, phase: "review", group: "Asked", ...by() });
+      else if (n.act === "fix") add({ ...base, phase: "change", group: this.approved(p) ? "Approved, something left" : "To fix", ...by() });
+      else if (n.act === "merge") {
+        const h = this.notYet(p, n);
+        if (!h) add({ ...base, phase: "merge", group: "Ready", ...by() });
+        else if (h.on === AGENT) add({ ...base, phase: "merge", group: "Held up", who: [me], on: "Your agent", what: h.why });
+        else add({ ...base, phase: "merge", group: "Held up", who: [p.author], on: h.on, what: h.why });
+      } else {
+        const gates = this.gatesOn(p.key).flatMap((t) => t.assignee ?? []);
+        const first = this.held(p).flatMap((o) => {
+          const f = this.pull(o.first);
+          return f ? (this.need(f)?.by.length ? (this.need(f)?.by ?? []) : [f.author]) : [];
+        });
+        const why = `${n.why.slice(0, 1).toUpperCase()}${n.why.slice(1)}`;
+        add({ ...base, phase: "merge", group: "Held up", who: uniq([...gates, ...first]), on: "", what: why });
+      }
+    }
+
+    const addIssue = (i: Issue) => {
+      const theirs = this.theirAgents(i.key).map((b) => b.who);
+      const agent = threads.get(i.key)?.find((a) => isActive(a.run))?.run;
+      const who = uniq([...(agent ? [me] : []), ...i.assignees, ...theirs]);
+      const first = [...this.gatesOn(i.key).map((t) => `task:${t.id}`), ...this.blockers(i)].map(this.name);
+      const before = first.length ? `can’t go on before ${listed(first)}` : "";
+      const base = { key: i.key, phase: "make" as const, since: [i.updated, this.theirsSince(i.key), agent?.updated] };
+      if (!who.length)
+        return add({ ...base, group: "Others wait for it", who, on: "", what: `Nobody has it${before && `, and it ${before}`}` });
+      const is = agent
+        ? { who, on: "Your agent", what: this.busyWith(agent) }
+        : say(who, before || (theirs.length ? "has an agent on it" : "has it, without a pull request yet"));
+      add({ ...base, group: "Issues taken", ...is }, !theirs.length && month(i.updated));
+    };
+    for (const i of this.issues) {
+      if (!i.open) continue;
+      if (duties.has(i.key) || waits.get(i.key)?.on === AGENT || threads.has(i.key)) addIssue(i);
+      else if (this.state(i) !== "pr" && i.assignees.length + this.theirAgents(i.key).length) addIssue(i);
+    }
+
+    for (const t of this.w.tasks) {
+      if (t.state === "done") continue;
+      const { first, done, dropped } = this.order(t);
+      const who = t.assignee ? [t.assignee] : [];
+      // Somebody on the team who was asked is the one to move it on. Anybody else has to be reminded by whoever asked them.
+      const asked = t.state === "asked" && !!t.asks && this.w.team.includes(t.asks);
+      const group =
+        t.state === "asked"
+          ? "Waiting for an answer"
+          : first.length
+            ? "After a merge"
+            : !t.assignee
+              ? "Nobody has it"
+              : t.assignee === me
+                ? "Yours"
+                : "With the others";
+      const does =
+        t.state === "asked"
+          ? {
+              who: asked && t.asks ? [t.asks] : who,
+              on: t.asks === me ? "You" : (t.asks ?? "Somebody"),
+              what: `${t.asks === me ? "have" : "has"} to answer${t.assignee && t.assignee !== t.asks ? ` ${t.assignee === me ? "you" : t.assignee}` : ""}`,
+            }
+          : first.length
+            ? { who, on: "", what: this.when(t) }
+            : t.assignee
+              ? say(who, t.asks ? `has to ask ${t.asks}` : "has to do it")
+              : { who, on: "", what: [t.asks && `Ask ${t.asks}`, t.why].filter(Boolean).join(": ") };
+      add({
+        key: `task:${t.id}`,
+        phase: "hand",
+        group,
+        ...does,
+        since: [t.created, t.assignee && t.updated, this.ended([...done, ...dropped])],
+      });
+    }
+
+    // An issue that nobody has isn't in the works, unless something here can't go on without it.
+    const queue = going.map((w) => w.key);
+    for (const k of queue) {
+      const [i, t] = [this.issue(k), this.task(k)];
+      for (const b of i ? this.blockers(i) : t ? this.order(t).first : []) {
+        const x = this.issue(b);
+        if (!x || shown.has(b) || this.state(x) === "pr") continue;
+        addIssue(x);
+        queue.push(b);
+      }
+    }
+
+    // Agents on something that isn't there by itself, or on nothing that Lines knows. Their threads are open all the same.
+    for (const [key, [a]] of threads) {
+      if (!a || shown.has(key)) continue;
+      const on = isActive(a.run)
+        ? { on: "Your agent", what: this.busyWith(a.run) }
+        : { on: "", what: `${a.text}, and its thread is still open` };
+      add({ key, phase: "make", group: "Agents", who: [me], ...on, since: [a.run.updated] }, month(a.run.updated));
+    }
+    const first = (a: Work, b: Work) => Number(!!b.duties.length) - Number(!!a.duties.length) || (a.since < b.since ? -1 : 1);
+    return { going: going.sort(first), parked: parked.sort((a, b) => (a.since < b.since ? 1 : -1)) };
+  }
+  /** What comes after something. A better order is worth knowing, but holds nothing up. */
+  private after(k: Key): { holds: Key[]; next: string } {
+    const next = this.issue(k) ? this.dependents(k) : this.task(k) ? this.order(this.task(k) as Task).next : this.following(k);
+    const holds = next.filter((n) => {
+      const p = this.pull(k) && this.pull(n);
+      return !p || this.held(p).some((o) => o.first === k);
+    });
+    const l = holds.length ? holds : next;
+    const more = l.length > 1 ? ` and ${l.length - 1} more` : "";
+    return { holds, next: l[0] ? `${holds.length ? "Holds up" : "Goes before"} ${this.name(l[0])}${more}` : "" };
+  }
+  /** The user's agents with a thread that Lines hasn't settled, by what they are on. Each thread is there once. */
+  private threads(): Map<Key, Work["agents"]> {
+    const l = new Map<Key, Work["agents"]>();
+    const seen = new Set<string>();
+    const open = this.w.runs.filter((r) => hasAgent(r) && (isActive(r) || this.needsAnswer(r) || (!!r.thread && !r.settled)));
+    const rank = (r: Run) => (this.needsAnswer(r) ? 0 : isBusy(r) ? 1 : isActive(r) ? 2 : 3);
+    for (const run of open.sort((a, b) => rank(a) - rank(b))) {
+      // One that goes on in the thread of an older one says it all.
+      if (run.thread && rank(run) === 3 && seen.has(run.thread)) continue;
+      if (run.thread) seen.add(run.thread);
+      const key = this.whereIs(run);
+      const is = this.needsAnswer(run)
+        ? ({ tone: "asks", text: "Agent needs your answer" } as const)
+        : isActive(run)
+          ? doing(run, this.w.box)
+          : ({ tone: "watches", text: over(run) } as const);
+      l.set(key, [...(l.get(key) ?? []), { run, ...is }]);
+    }
+    return l;
   }
 
   /** Open issues assigned to the user, without a pull request or an agent on them, and the last agent that was. */

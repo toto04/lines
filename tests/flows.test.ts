@@ -10,7 +10,7 @@ import { followTick } from "../src/server/follow";
 import type { Person } from "../src/server/person";
 import type { Store } from "../src/server/store";
 import { rabbitTick } from "../src/server/sync";
-import { isActive, isFirst } from "../src/shared/logic";
+import { hasAgent, isActive, isFirst, PHASES, rowsOf } from "../src/shared/logic";
 import type { Pull, Run, Task, Widget } from "../src/shared/types";
 import { dispatcher, issue, pull, store } from "./helpers";
 
@@ -3963,6 +3963,34 @@ function check(x: Sim) {
     .flat()
     .map((d) => d.key);
   expect(keys.filter((k, i) => keys.indexOf(k) !== i)).toEqual([]);
+  // The board has all of it once, and what the user has to do there is what "Now" says.
+  const { going, parked } = m.work();
+  const cards = [...going, ...parked].map((w) => w.key);
+  expect(cards.filter((k, i) => cards.indexOf(k) !== i)).toEqual([]);
+  for (const p of m.pulls)
+    if (p.state === "open" && p.author !== "dependabot") expect([p.key, cards.includes(p.key)]).toEqual([p.key, true]);
+  for (const t of m.w.tasks) expect([t.id, going.some((w) => w.key === `task:${t.id}`)]).toEqual([t.id, t.state !== "done"]);
+  // Each thing to do is on exactly one card, the one of what it is about, in the words of "Now".
+  const said = (d: { key: string; verb: string; why: string }) => [d.key, d.verb, d.why].join("|");
+  expect(going.flatMap((w) => w.duties.map(said)).sort()).toEqual(b.todo.map(said).sort());
+  for (const w of [...going, ...parked]) {
+    if (w.duties.length) expect([w.key, w.who.includes("me")]).toEqual([w.key, true]);
+    for (const d of w.duties) {
+      const r = m.run(d.key);
+      expect([r?.pr, r?.on].find((k) => k && (m.task(k) || m.isOpen(k))) ?? d.key).toBe(w.key);
+    }
+  }
+  const rows = rowsOf(going, "me").flatMap((r) => r.own.map((w) => w.key));
+  expect(rows.sort()).toEqual(going.map((w) => w.key).sort());
+  // Every thread that is still open in T3 Code is named somewhere.
+  const named = new Set([...going, ...parked].flatMap((w) => w.agents.map((a) => a.run.thread)));
+  for (const r of m.w.runs) if (hasAgent(r) && r.thread && !r.settled) expect([r.id, named.has(r.thread)]).toEqual([r.id, true]);
+  for (const w of [...going, ...parked])
+    expect([w.key, w.group, PHASES.some((p) => p.id === w.phase && (p.groups as readonly string[]).includes(w.group))]).toEqual([
+      w.key,
+      w.group,
+      true,
+    ]);
   // An order leaves something to merge first: whatever waits only for merges has one before it that doesn't.
   for (const p of m.pulls) {
     const top = m.steps(p).before.filter((k) => m.pull(k))[0];
