@@ -26,6 +26,28 @@ test("a pull request goes to the plan of the issue it closes, then to its scope,
     ["deps", "deps"],
   ]);
 });
+test("a cancelled check doesn't count when another run of it went on", () => {
+  const checks = (runs: [string, string?][], state = "FAILURE") => get([pull("web#1", { checks: state, runs })], "web#1").checks;
+  const ok: [string, string] = ["Lint", "SUCCESS"];
+  expect(checks([ok, ["Preview", "CANCELLED"], ["Preview", "SUCCESS"]])).toBe("SUCCESS");
+  expect(checks([ok, ["Preview", "SUCCESS"], ["Preview", "CANCELLED"], ["Docs", "SKIPPED"]])).toBe("SUCCESS");
+  expect(checks([ok, ["Preview", "CANCELLED"], ["Preview"]])).toBe("PENDING");
+  // Nothing took its place, or something else failed.
+  expect(checks([ok, ["Preview", "CANCELLED"]])).toBe("FAILURE");
+  expect(checks([ok, ["Preview", "CANCELLED"], ["Preview", "FAILURE"]])).toBe("FAILURE");
+  expect(
+    checks([
+      ["Lint", "TIMED_OUT"],
+      ["Preview", "CANCELLED"],
+      ["Preview", "SUCCESS"],
+    ]),
+  ).toBe("FAILURE");
+  // What failed may be further down than Lines reads.
+  const many = Array.from({ length: 60 }, (_, i): [string, string] => [`c${i}`, "SUCCESS"]);
+  expect(checks([["c1", "CANCELLED"], ...many])).toBe("FAILURE");
+  expect(checks([])).toBe("FAILURE");
+  expect(checks([ok, ["Preview"]], "PENDING")).toBe("PENDING");
+});
 test("an issue with sub-issues becomes a plan without any setup", () => {
   const d = derive([issue("web#1", { title: "[Epic] New shop roadmap", subs: 3 }), issue("web#2", { parent: "web#1" })], { org: ORG });
   expect(d.plans.find((p) => p.id === "web-1")).toMatchObject({ name: "New shop", code: "NS", road: true, root: "web#1" });

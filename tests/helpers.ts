@@ -84,6 +84,8 @@ export function pull(
     reviews: RawReview[];
     opinions: RawReview[];
     comments: { from: string; at?: string }[];
+    /** Its single checks, as name and outcome. One without an outcome still runs. */
+    runs: [name: string, outcome?: string][];
   }> = {},
 ): RawPull {
   const r = o.rabbit;
@@ -161,11 +163,17 @@ export function pull(
           committedDate: o.committed ?? day(1),
           statusCheckRollup: {
             state: o.checks ?? "SUCCESS",
-            contexts: nodes(
-              r?.title
+            contexts: nodes([
+              ...(r?.title
                 ? [{ __typename: "CheckRun", name: "CodeRabbit", title: r.title, status: r.status ?? "COMPLETED", conclusion: "SUCCESS" }]
-                : [],
-            ),
+                : []),
+              ...(o.runs ?? []).map(([name, outcome]) => ({
+                __typename: "CheckRun",
+                name,
+                status: outcome ? "COMPLETED" : "IN_PROGRESS",
+                conclusion: outcome ?? null,
+              })),
+            ]),
           },
         },
       },

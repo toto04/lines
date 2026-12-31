@@ -17,7 +17,7 @@ import type {
   Task,
 } from "../shared/types";
 import { DEPS, type Layout, MIN_SUB_ISSUES, NO_LAYOUT, OTHER, type PlanConfig, SPARE_COLORS } from "./layout";
-import { LATEST, type Raw, type RawAnswer, type RawIssue, type RawPull, type RawThread, rawKey } from "./raw";
+import { CHECKS, LATEST, type Raw, type RawAnswer, type RawContext, type RawIssue, type RawPull, type RawThread, rawKey } from "./raw";
 
 const RABBIT = "coderabbitai";
 /** The key as Lines has it, if it knows the record. */
@@ -179,6 +179,25 @@ export function rabbit(p: RawPull): Rabbit {
       .slice(0, 40),
     extra: wrote?.commit && wrote.commit.oid === p.headRefOid ? (wrote.findings ?? 0) : 0,
   };
+}
+
+/**
+ * How the checks went. A new run often cancels the one before it, and GitHub's summary stays a failure even when the new one
+ * succeeds. So a cancelled run doesn't count when another one with its name succeeded or still goes on.
+ */
+export function checks(p: RawPull): Pull["checks"] {
+  const all = p.commits.nodes[0]?.commit.statusCheckRollup;
+  if (!all) return null;
+  if (all.state === "SUCCESS") return "SUCCESS";
+  if (all.state !== "FAILURE" && all.state !== "ERROR") return "PENDING";
+  const runs = all.contexts.nodes.filter((c) => c !== null);
+  const goes = (c: RawContext) => (c.status && c.status !== "COMPLETED") || c.state === "PENDING" || c.state === "EXPECTED";
+  const good = (c: RawContext) => ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(c.conclusion ?? c.state ?? "");
+  const replaced = (c: RawContext) =>
+    c.conclusion === "CANCELLED" && !!c.name && runs.some((x) => x.name === c.name && (goes(x) || x.conclusion === "SUCCESS"));
+  // Lines reads only the first ones, so a failure that it can't see stays one.
+  if (!runs.some(replaced) || runs.length >= CHECKS || !runs.every((c) => goes(c) || good(c) || replaced(c))) return "FAILURE";
+  return runs.some(goes) ? "PENDING" : "SUCCESS";
 }
 
 /** The latest review of each person. Commenting after an approval or a request for changes doesn't take it back. */
@@ -529,7 +548,6 @@ export function derive(
       .filter((c) => all.has(c));
     const [plan, via] = place(r, refs, closes);
     const commit = r.commits.nodes[0]?.commit;
-    const checks = commit?.statusCheckRollup?.state;
     items.push({
       ...base(r),
       type: "pull",
@@ -541,7 +559,7 @@ export function derive(
       closes,
       refs: refs.slice(0, 10),
       draft: r.isDraft,
-      checks: checks === "SUCCESS" ? "SUCCESS" : checks === "FAILURE" || checks === "ERROR" ? "FAILURE" : checks ? "PENDING" : null,
+      checks: checks(r),
       conflicts: r.mergeable === "CONFLICTING",
       decision: r.reviewDecision,
       lastCommit: commit?.committedDate ?? null,
