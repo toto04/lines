@@ -932,8 +932,9 @@ export class Person {
   /** Those of these runs that have no pull request yet. The plus keeps SQLite from going through all that have none. */
   withoutPull = (ids: string[]) =>
     this.own.where<Run>("runs", `id IN (SELECT value FROM json_each(?)) AND +${field("pr")} IS NULL`, JSON.stringify(ids));
-  /** All runs on threads with unsettled work whose closure we know about. */
-  unsettled() {
+  /** All runs on threads with unsettled work about something that is closed, or that `also` names. */
+  unsettled(also: Key[] = []) {
+    const more = new Set(also);
     const targets = this.db.query(`SELECT DISTINCT ${THREAD_TARGET} AS key FROM runs WHERE ${UNSETTLED} AND owner = ?`).all(this.id) as {
       key: Key;
     }[];
@@ -941,7 +942,7 @@ export class Person {
       .map((t) => t.key)
       .filter((key) => {
         const state = this.githubState(key);
-        return state === "CLOSED" || state === "MERGED";
+        return state === "CLOSED" || state === "MERGED" || more.has(key);
       });
     if (!closed.length) return [];
     return this.own.where<Run>(

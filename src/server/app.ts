@@ -2,7 +2,7 @@
 import { z } from "zod";
 import { refused } from "../dispatcher/outcome.ts";
 import { BOX_FILE, BOX_VERSION } from "../shared/box";
-import { COMMIT_SHA, isActive, isFirst, reviewsChanges } from "../shared/logic";
+import { COMMIT_SHA, isActive, isFirst, type Model, reviewsChanges } from "../shared/logic";
 import { atStart } from "../shared/org";
 import type { AccountInfo, Key, LinkCode, Run, StatusInfo } from "../shared/types";
 import { type Caller, Denied, type Front, type Role } from "./auth";
@@ -258,6 +258,7 @@ export function createApp(o: AppOptions) {
     const now = new Date().toISOString();
     const out: Job[] = [];
     const last: Job[] = [];
+    let seen: Model | undefined;
     const threads = new Set<string>();
     for (const x of my.outbox()) {
       // Older servers left answers in the outbox when a run was cancelled.
@@ -297,7 +298,7 @@ export function createApp(o: AppOptions) {
       else if (x.type === "settle") {
         if (last.length >= SETTLES) continue;
         const runs = my.onThread(thread);
-        if (canSettle(my, runs)) last.push(job);
+        if (canSettle(my, runs, () => (seen ??= my.model()))) last.push(job);
         else my.withdrawSettlement(x, runs);
       } else {
         const r = my.getRun(x.run);
